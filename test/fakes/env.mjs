@@ -1,0 +1,68 @@
+// 在隔離的 vm 環境載入 gas/Logic.gs 與 gas/Code.gs，模擬 Apps Script 全域。
+import vm from 'node:vm';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { FakeSheet, FakeSpreadsheet, createFakeGlobals } from './google.mjs';
+
+const gasDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../gas');
+
+export const TEST_SPEC_ID = 'TEST_SPEC_SHEET';
+export const GOOD_ID = '123e4567-e89b-42d3-a456-426614174000';
+
+export function loadGas(globals) {
+  const ctx = vm.createContext({ ...globals });
+  vm.runInContext(readFileSync(resolve(gasDir, 'Logic.gs'), 'utf8'), ctx, { filename: 'Logic.gs' });
+  vm.runInContext(readFileSync(resolve(gasDir, 'Code.gs'), 'utf8'), ctx, { filename: 'Code.gs' });
+  return ctx;
+}
+
+// 建立完整測試環境（機台 H2、G1；人員甲／乙（乙停用）；兩個品名）
+export function makeEnv(overrides = {}) {
+  const records = new FakeSheet('檢查紀錄', [overrides.recordHeaders || ['紀錄ID']]);
+  const machines = new FakeSheet('機台清單', [['機台號碼', '區域'], ['H2', ''], ['G1', ''], [61, '']]);
+  const people = new FakeSheet('人員', [['姓名', '啟用'], ['測試甲', 'Y'], ['測試乙', 'N'], ['測試丙', 'y']]);
+  const active = new FakeSpreadsheet([records, machines, people]);
+  const specSheet = new FakeSheet('表單回覆 1', overrides.specRows || [
+    ['時間戳記', '品名', '下限', '上限'],
+    [new Date('2026-12-01T01:00:00Z'), 'ABC-1', 1.5, 2.0],
+    [new Date('2026-12-03T01:00:00Z'), 'abc-1', 1.6, 2.1],
+    ['2026-12-02T01:00:00Z', 'XYZ-9', 3, 4],
+  ]);
+  const byId = { [TEST_SPEC_ID]: new FakeSpreadsheet([specSheet]) };
+  const props = { SPEC_SHEET_ID: TEST_SPEC_ID, FORM_URL: 'https://example.invalid/form', ...(overrides.props || {}) };
+  const fake = createFakeGlobals({ active, byId, props, lockFails: overrides.lockFails });
+  const ctx = loadGas(fake.globals);
+  return { ctx, records, machines, people, active, specSheet, props, ...fake };
+}
+
+export function goodInput(extra = {}) {
+  return {
+    action: 'submit',
+    recordId: GOOD_ID,
+    machine: 'H2',
+    inspector: '測試甲',
+    category: '巡檢',
+    product: 'abc-1',
+    mold: 'twg-10g5by11-6',
+    tempUpper: '150',
+    tempLower: '148.5',
+    thickness: '1.80',
+    defects: ['塞孔', '針孔拉傷'],
+    judgment: 'OK',
+    abnormal: '',
+    clientTime: '2026-12-04T09:30:00+08:00',
+    ...extra,
+  };
+}
+
+export function post(env, body) {
+  const contents = typeof body === 'string' ? body : JSON.stringify(body);
+  const out = env.ctx.doPost({ postData: { contents } });
+  return JSON.parse(out.getContent());
+}
+
+export function get(env, params) {
+  const out = env.ctx.doGet({ parameter: params });
+  return JSON.parse(out.getContent());
+}
