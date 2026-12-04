@@ -13,6 +13,8 @@ var SHEET_MACHINES = '機台清單';
 var SHEET_PEOPLE = '人員';
 var DEFAULT_SPEC_SHEET_NAME = '表單回覆 1';
 var LOCK_WAIT_MS = 10000;
+// 「檢查紀錄」的文字欄（1 起算）：紀錄ID、機台、檢查人員、檢驗類別、模號、品名、外觀檢查、判定、異常內容、改善處置措施、用戶端時間
+var TEXT_COLUMNS = [1, 3, 4, 5, 6, 7, 14, 15, 16, 17, 18];
 
 function jsonOut_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj))
@@ -68,12 +70,23 @@ function readSpecs_() {
 function setupSheets() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   function ensure(name, headers, freeze) {
-    if (ss.getSheetByName(name)) return; // 已存在的分頁一律不動
-    var sheet = ss.insertSheet(name);
+    var sheet = ss.getSheetByName(name);
+    if (sheet) return sheet; // 已存在的分頁不動內容
+    sheet = ss.insertSheet(name);
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     if (freeze) sheet.setFrozenRows(1);
+    return sheet;
   }
-  ensure(SHEET_RECORDS, InspectionLogic.RECORD_HEADERS, true);
+  var records = ensure(SHEET_RECORDS, InspectionLogic.RECORD_HEADERS, true);
+  // 既有但完全空白的紀錄分頁：補標題列並凍結（已有任何資料則不動）
+  if (records.getLastRow() === 0) {
+    records.getRange(1, 1, 1, InspectionLogic.RECORD_HEADERS.length).setValues([InspectionLogic.RECORD_HEADERS]);
+    records.setFrozenRows(1);
+  }
+  // 文字欄整欄設為純文字，避免 001、1E5、1-2、TRUE 被自動轉型。只設格式，不動資料。
+  TEXT_COLUMNS.forEach(function (c) {
+    records.getRange(1, c, records.getMaxRows(), 1).setNumberFormat('@');
+  });
   ensure(SHEET_MACHINES, ['機台號碼', '區域'], false);
   ensure(SHEET_PEOPLE, ['姓名', '啟用'], false);
 }
@@ -87,16 +100,19 @@ function doGet(e) {
       return fail_('機台號碼無效或不在機台清單');
     }
     var inspectors = Array.from(readInspectors_());
-    var specs = readSpecs_().specs;
+    var specResult = readSpecs_();
+    var specs = specResult.specs;
     var list = Object.keys(specs).map(function (k) { return specs[k]; });
     return jsonOut_({
       ok: true,
       machine: machine,
       inspectors: inspectors,
       specs: list,
+      skipped: specResult.skipped,
       formUrl: prop_('FORM_URL', '')
     });
   } catch (err) {
+    console.error(String(err && err.stack ? err.stack : err));
     return fail_('伺服器錯誤，請稍後再試');
   }
 }
@@ -150,6 +166,7 @@ function doPost(e) {
     sheet.appendRow(InspectionLogic.buildRecordRow(result.value, specs[result.value.product], new Date()));
     return jsonOut_({ ok: true, recordId: result.value.recordId });
   } catch (err) {
+    console.error(String(err && err.stack ? err.stack : err));
     return fail_('伺服器錯誤，請稍後再試');
   } finally {
     if (lock && locked) {

@@ -66,11 +66,30 @@
     return isFinite(n) ? n : null;
   }
 
+  // zh-TW 字串，例如「2026/12/4 下午 1:54:05」「2026/12/04 09:05:00」，視為 Asia/Taipei（UTC+8）。
+  // 其他格式（例如 ISO 8601）交給 Date.parse。
+  var ZH_TIME = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})[ T]+(?:(上午|下午)\s*)?(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
+  function parseTaipeiString(v) {
+    var t = toHalfWidth(v).trim();
+    var m = ZH_TIME.exec(t);
+    if (!m) return Date.parse(v.trim());
+    var y = +m[1], mo = +m[2], d = +m[3], h = +m[5], mi = +m[6], sec = m[7] ? +m[7] : 0;
+    if (m[4]) {
+      if (h < 1 || h > 12) return NaN;
+      h = h % 12 + (m[4] === '下午' ? 12 : 0);
+    }
+    if (h > 23 || mi > 59 || sec > 59 || mo < 1 || mo > 12 || d < 1) return NaN;
+    var ms = Date.UTC(y, mo - 1, d, h, mi, sec) - 8 * 3600 * 1000;
+    var back = new Date(ms + 8 * 3600 * 1000);
+    if (back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d) return NaN;
+    return ms;
+  }
+
   // 回傳毫秒數；無法解析回傳 null
   function parseTimestamp(v) {
     var ms;
     if (isDate(v)) ms = v.getTime();
-    else if (typeof v === 'string' && v.trim() !== '') ms = Date.parse(v.trim());
+    else if (typeof v === 'string' && v.trim() !== '') ms = parseTaipeiString(v);
     else return null;
     return isFinite(ms) ? ms : null;
   }
@@ -113,6 +132,14 @@
       };
     });
     return { specs: specs, skipped: skipped };
+  }
+
+  // 控制字元（C0/C1）、零寬字元、雙向控制字元。allowNewline 時允許 \n 與 \r。
+  function hasBadChars(s, allowNewline) {
+    var re = allowNewline
+      ? /[\u0000-\u0009\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200D\uFEFF\u202A-\u202E\u2066-\u2069]/
+      : /[\u0000-\u001F\u007F-\u009F\u200B-\u200D\uFEFF\u202A-\u202E\u2066-\u2069]/;
+    return re.test(s);
   }
 
   function validateSubmission(input, ctx) {
@@ -163,7 +190,9 @@
 
     // 模號
     var mold = normalizeText(input.mold);
-    if (mold === '') {
+    if (typeof input.mold === 'string' && hasBadChars(input.mold, false)) {
+      err('mold', '模號含不允許的控制或不可見字元');
+    } else if (mold === '') {
       err('mold', '模號必填');
     } else if (mold.length > MAX_MOLD) {
       err('mold', '模號長度不得超過 ' + MAX_MOLD + ' 字');
@@ -217,6 +246,7 @@
       var v = input[p[0]];
       if (v == null) { value[p[0]] = ''; return; }
       if (typeof v !== 'string') { err(p[0], p[1] + '必須為文字'); return; }
+      if (hasBadChars(v, true)) { err(p[0], p[1] + '含不允許的控制或不可見字元'); return; }
       v = v.trim();
       if (v.length > MAX_TEXT) err(p[0], p[1] + '長度不得超過 ' + MAX_TEXT + ' 字');
       else value[p[0]] = v;
@@ -239,11 +269,18 @@
     return v;
   }
 
+  // 規格時間戳記存成 Date；無法解析時保留原值
+  function specTime(ts) {
+    if (isDate(ts)) return ts;
+    var ms = parseTimestamp(ts);
+    return ms === null ? ts : new Date(ms);
+  }
+
   function buildRecordRow(value, spec, serverTime) {
     var row = [
       value.recordId, serverTime, value.machine, value.inspector, value.category,
       value.mold, value.product, value.tempUpper, value.tempLower, value.thickness,
-      spec.lower, spec.upper, spec.timestamp,
+      spec.lower, spec.upper, specTime(spec.timestamp),
       value.defects.join('、'), value.judgment, value.abnormal, value.measure, value.clientTime
     ];
     return row.map(escapeCell);
