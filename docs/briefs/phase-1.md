@@ -89,7 +89,7 @@
 
 1. `gas-sync`：用 build 邏輯在記憶體產生 Logic.gs，與 `gas/Logic.gs` 比對須一致。
 2. `tests`：`node --test test/`，統計通過、失敗數。
-3. `repo-scan`：掃描所有 git 追蹤的檔案（排除 `reference/`）：不得出現 `C:\Users`、`/Users/`、看起來像 Google 檔案 ID 的字串（`[A-Za-z0-9_-]{40,}`，測試用假 ID 請用明顯的 `TEST_` 開頭且少於 40 字元）。
+3. `repo-scan`：掃描所有 git 追蹤的檔案（只排除 `reference/`）：不得出現 Windows 或 macOS 使用者家目錄的絕對路徑、看起來像 Google 檔案 ID 的字串（連續 30 個以上的 `[A-Za-z0-9_-]`；測試用假 ID 請用明顯的 `TEST_` 開頭且少於 30 字元）。
 4. 最後一行輸出一行 JSON：`{"pass":true|false,"checks":{"gas-sync":"pass","tests":{"pass":N,"fail":0},"repo-scan":"pass"}}`。
 
 ## 6. `docs/deploy-gas.md`
