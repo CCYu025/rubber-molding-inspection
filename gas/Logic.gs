@@ -1,0 +1,268 @@
+// 此檔由 scripts/build-gas.mjs 從 shared/logic.js 自動產生，請勿手改。
+// 修改請編輯 shared/logic.js，再執行 npm run build:gas。
+
+/*
+ * 橡膠成型檢查紀錄表：共用邏輯（純函式，無外部相依）。
+ * 瀏覽器：全域 InspectionLogic；Node：module.exports；Apps Script：全域 InspectionLogic。
+ * 修改本檔後須執行 npm run build:gas 重新產生 gas/Logic.gs。
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module && module.exports) {
+    module.exports = factory();
+  } else {
+    root.InspectionLogic = factory();
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  var CATEGORIES = ['首模', '巡檢'];
+  var JUDGMENTS = ['OK', 'NG'];
+  var DEFECTS = [
+    '針孔拉傷', '製品壓痕', '側邊成型不良', '塞孔', '毛刺過長', '膠屑', '製品剝離',
+    '異物', '模具受損', '模髒', '透氣不良', '成型不良', '起泡', '針裂', '厚度不良',
+    '撕破', '防爆孔缺損', '首模', '針孔油漬', '壓料', '針孔壓痕'
+  ];
+  var RECORD_HEADERS = [
+    '紀錄ID', '伺服器時間', '機台', '檢查人員', '檢驗類別', '模號', '品名',
+    '上模溫度', '下模溫度', '產品厚度', '厚度下限', '厚度上限', '規格時間戳記',
+    '外觀檢查', '判定', '異常內容', '改善處置措施', '用戶端時間'
+  ];
+  var MAX_TEXT = 500;
+  var MAX_MOLD = 50;
+
+  var UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  var ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/;
+  var NUMBER_RE = /^-?\d+(\.\d+)?$/;
+  var MACHINE_RE = /^[A-Z0-9]{1,8}$/;
+
+  function hasOwn(obj, key) {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  }
+
+  function isDate(v) {
+    return Object.prototype.toString.call(v) === '[object Date]';
+  }
+
+  // 全形 U+FF01–FF5E 轉半形、全形空白轉半形空白
+  function toHalfWidth(s) {
+    return s.replace(/[！-～]/g, function (c) {
+      return String.fromCharCode(c.charCodeAt(0) - 0xFEE0);
+    }).replace(/　/g, ' ');
+  }
+
+  function normalizeText(s) {
+    if (typeof s !== 'string') return '';
+    return toHalfWidth(s).trim().toUpperCase();
+  }
+
+  function normalizeMachine(s) {
+    var t = normalizeText(s);
+    return MACHINE_RE.test(t) ? t : null;
+  }
+
+  function parseNumber(s) {
+    if (typeof s === 'number') return isFinite(s) ? s : null;
+    if (typeof s !== 'string') return null;
+    var t = toHalfWidth(s).trim();
+    if (!NUMBER_RE.test(t)) return null;
+    var n = Number(t);
+    return isFinite(n) ? n : null;
+  }
+
+  // 回傳毫秒數；無法解析回傳 null
+  function parseTimestamp(v) {
+    var ms;
+    if (isDate(v)) ms = v.getTime();
+    else if (typeof v === 'string' && v.trim() !== '') ms = Date.parse(v.trim());
+    else return null;
+    return isFinite(ms) ? ms : null;
+  }
+
+  /**
+   * rows: 規格 Sheet 資料列（不含標題列）[時間戳記, 品名, 下限, 上限, ...]
+   * skipped 的 row 為 Sheet 列號（資料第 1 列 = 第 2 列）。
+   */
+  function latestSpecs(rows) {
+    var specs = {};
+    var best = {}; // key -> {ms, idx}
+    var skipped = [];
+    (rows || []).forEach(function (r, idx) {
+      var row = idx + 2;
+      r = r || [];
+      var key = normalizeText(typeof r[1] === 'string' ? r[1] : (r[1] == null ? '' : String(r[1])));
+      if (key === '') {
+        skipped.push({ row: row, reason: '品名空白' });
+        return;
+      }
+      var lower = parseNumber(r[2]);
+      var upper = parseNumber(r[3]);
+      if (lower === null || upper === null) {
+        skipped.push({ row: row, reason: '上下限不是數字' });
+        return;
+      }
+      var ms = parseTimestamp(r[0]);
+      if (ms === null) {
+        skipped.push({ row: row, reason: '時間戳記無法解析' });
+        return;
+      }
+      if (hasOwn(best, key) && ms < best[key].ms) return; // 相同時間取較後列
+      best[key] = { ms: ms, idx: idx };
+      specs[key] = {
+        product: key,
+        lower: lower,
+        upper: upper,
+        timestamp: new Date(ms).toISOString(),
+        invalid: lower >= upper
+      };
+    });
+    return { specs: specs, skipped: skipped };
+  }
+
+  function validateSubmission(input, ctx) {
+    var errors = [];
+    var value = {};
+    function err(field, message) { errors.push({ field: field, message: message }); }
+    ctx = ctx || {};
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+      return { ok: false, errors: [{ field: '', message: '資料格式錯誤' }], value: null };
+    }
+
+    // 紀錄ID
+    if (typeof input.recordId === 'string' && UUID_V4.test(input.recordId)) {
+      value.recordId = input.recordId.toLowerCase();
+    } else {
+      err('recordId', '紀錄ID 格式錯誤');
+    }
+
+    // 機台號碼
+    var machine = normalizeMachine(input.machine);
+    if (machine !== null && ctx.machines && ctx.machines.has(machine)) {
+      value.machine = machine;
+    } else {
+      err('machine', '機台號碼無效或不在機台清單');
+    }
+
+    // 檢查人員
+    if (typeof input.inspector === 'string' && ctx.inspectors && ctx.inspectors.has(input.inspector)) {
+      value.inspector = input.inspector;
+    } else {
+      err('inspector', '檢查人員不在啟用名單');
+    }
+
+    // 檢驗類別
+    if (CATEGORIES.indexOf(input.category) >= 0) {
+      value.category = input.category;
+    } else {
+      err('category', '檢驗類別必須為首模或巡檢');
+    }
+
+    // 品名
+    var product = normalizeText(input.product);
+    if (product !== '' && ctx.specs && hasOwn(ctx.specs, product)) {
+      value.product = product;
+    } else {
+      err('product', '品名不在規格清單');
+    }
+
+    // 模號
+    var mold = normalizeText(input.mold);
+    if (mold === '') {
+      err('mold', '模號必填');
+    } else if (mold.length > MAX_MOLD) {
+      err('mold', '模號長度不得超過 ' + MAX_MOLD + ' 字');
+    } else {
+      value.mold = mold;
+    }
+
+    // 溫度
+    var tu = parseNumber(input.tempUpper);
+    if (tu === null) err('tempUpper', '上模溫度必須為數字'); else value.tempUpper = tu;
+    var tl = parseNumber(input.tempLower);
+    if (tl === null) err('tempLower', '下模溫度必須為數字'); else value.tempLower = tl;
+
+    // 厚度
+    var th = parseNumber(input.thickness);
+    if (th === null) err('thickness', '產品厚度必須為數字');
+    else if (!(th > 0)) err('thickness', '產品厚度必須大於 0');
+    else value.thickness = th;
+
+    // 外觀檢查
+    var defects = input.defects == null ? [] : input.defects;
+    if (!Array.isArray(defects)) {
+      err('defects', '外觀檢查格式錯誤');
+    } else {
+      var seen = {};
+      var bad = false;
+      defects.forEach(function (d) {
+        if (typeof d !== 'string' || DEFECTS.indexOf(d) < 0) {
+          err('defects', '外觀檢查含不存在的項目');
+          bad = true;
+        } else if (hasOwn(seen, d)) {
+          err('defects', '外觀檢查項目重複：' + d);
+          bad = true;
+        }
+        if (typeof d === 'string') seen[d] = true;
+      });
+      if (!bad) {
+        value.defects = DEFECTS.filter(function (d) { return hasOwn(seen, d); });
+      }
+    }
+
+    // 判定
+    if (JUDGMENTS.indexOf(input.judgment) >= 0) {
+      value.judgment = input.judgment;
+    } else {
+      err('judgment', '判定必須為 OK 或 NG');
+    }
+
+    // 選填文字
+    [['abnormal', '異常內容'], ['measure', '改善／處置措施']].forEach(function (p) {
+      var v = input[p[0]];
+      if (v == null) { value[p[0]] = ''; return; }
+      if (typeof v !== 'string') { err(p[0], p[1] + '必須為文字'); return; }
+      v = v.trim();
+      if (v.length > MAX_TEXT) err(p[0], p[1] + '長度不得超過 ' + MAX_TEXT + ' 字');
+      else value[p[0]] = v;
+    });
+
+    // 用戶端時間
+    if (typeof input.clientTime === 'string' && ISO_8601.test(input.clientTime) &&
+        isFinite(Date.parse(input.clientTime))) {
+      value.clientTime = input.clientTime;
+    } else {
+      err('clientTime', '用戶端時間格式錯誤');
+    }
+
+    return { ok: errors.length === 0, errors: errors, value: errors.length === 0 ? value : null };
+  }
+
+  // 防公式注入：字串以 = + - @ 開頭時前面加 '
+  function escapeCell(v) {
+    if (typeof v === 'string' && /^[=+\-@]/.test(v)) return "'" + v;
+    return v;
+  }
+
+  function buildRecordRow(value, spec, serverTime) {
+    var row = [
+      value.recordId, serverTime, value.machine, value.inspector, value.category,
+      value.mold, value.product, value.tempUpper, value.tempLower, value.thickness,
+      spec.lower, spec.upper, spec.timestamp,
+      value.defects.join('、'), value.judgment, value.abnormal, value.measure, value.clientTime
+    ];
+    return row.map(escapeCell);
+  }
+
+  return {
+    CATEGORIES: CATEGORIES,
+    JUDGMENTS: JUDGMENTS,
+    DEFECTS: DEFECTS,
+    RECORD_HEADERS: RECORD_HEADERS,
+    MAX_TEXT: MAX_TEXT,
+    normalizeText: normalizeText,
+    normalizeMachine: normalizeMachine,
+    parseNumber: parseNumber,
+    latestSpecs: latestSpecs,
+    validateSubmission: validateSubmission,
+    buildRecordRow: buildRecordRow
+  };
+});
