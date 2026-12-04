@@ -1,9 +1,41 @@
 # 橡膠成型檢查紀錄表 — 專案交接
 
 > 交接對象：Claude Code
-> 狀態：架構已定案，尚未開始實作。詳細填寫項目由使用者後續提供。
+> 狀態（2026-12-04）：**第一期完成並合併到 `main`**（後端、共用邏輯、`npm run verify`，115 個測試）。下一步：第二期前端，並在測試用 Sheet 實測（見 §0.2）。
+> 位置：`C:\dev` 下的本專案資料夾（2026-12-04 由 OneDrive 桌面搬移）。`reference/` 為內部參考資料，已列入 `.gitignore`，只存在本機。尚無 GitHub 遠端（第三期定網址時建立），目前在本機合併、不開 PR。
 
-> 位置：`C:\dev` 下的本專案資料夾（2026-12-04 由 OneDrive 桌面搬移）。`reference/` 為內部參考資料，已列入 `.gitignore`，只存在本機。
+## 0. 現況速覽
+
+### 0.1 里程碑
+
+| 期 | 狀態 | 內容 |
+|---|---|---|
+| 1 | ✅ 2026-12-04 合併 | `shared/logic.js`、`gas/Code.gs`、`gas/Logic.gs`（由 `npm run build:gas` 產生，不可手改）、`npm run verify`、`docs/deploy-gas.md`。簡報：`docs/briefs/phase-1.md`。共 4 輪修正：L2 抓出 Sheet 自動轉型、寫入列格式、flush 競態等問題，皆已修 |
+| 2 | 未開始 | 前端頁面、離線快取與待送佇列；測試用 Sheet 實測 |
+| 3 | 未開始 | 定網址、部署 GitHub Pages、產生 QR、試行 |
+
+### 0.2 第二期必須在真實 Sheet 實測的項目（本機 fake 驗不到）
+
+1. 文字欄先設 `@` 再 `setValues`：模號 `001`、`1E5`、`1-2`、`TRUE` 是否原樣保存。
+2. `insertRowsAfter` 後新列以 `getRangeList(...).setNumberFormat('@')` 設格式是否生效。
+3. 公式跳脫的 `'` 前綴在 `@` 格是否顯示為可見字元；若是，評估移除 `escapeCell`（純文字格已能防公式）。
+4. 兩筆同時送出：`flush` + 鎖是否避免寫到同一列。
+5. `getLastRow()` 在尾端空白列、部分欄位有值時的行為。
+6. `setupSheets` 對整欄設格式的耗時；鎖等待 10 秒逾時的實際回應。
+7. 規格 Sheet 時間戳記在真實 `getValues` 下是 Date 或字串，`skipped` 是否為空。
+
+### 0.3 實作慣例（第一期確立）
+
+- 「改善／處置措施」的 JSON 欄位名為 **`measure`**（`action` 保留給 API 動作）。
+- 後端不使用 `appendRow`；寫入流程：鎖 → 重複檢查 → `getLastRow()+1` → 必要時 `insertRowsAfter` → 文字欄設 `@` → `setValues` → `flush` → 釋放鎖。
+- 測試用的假 Google 服務在 `test/fakes/`，會模擬自動轉型與鎖狀態；改寫入路徑時要同步維持 fake 的真實度。
+- commit 身分：`git -c user.name=CCYu025 -c user.email=209191500+CCYu025@users.noreply.github.com commit`，訊息用 stdin 傳入以避免 BOM。
+
+### 0.4 接手檢查清單
+
+1. 讀本文件 §0、§2、`docs/spec.md`、最新一期簡報。
+2. 在 worktree 執行 `npm run verify`，確認 `pass: true`。
+3. 確認沒有測試伺服器在跑、沒有未 commit 的變更。
 
 ## 1. 背景與目標
 
