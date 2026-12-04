@@ -7,8 +7,11 @@ export class FakeSheet {
     this.rows = rows.map((r) => r.slice());
     this.frozenRows = 0;
     this.writes = 0; // 寫入次數（用來檢查「不動既有分頁」）
+    this.numberFormats = {}; // 欄號 -> 格式
+    this.maxRows = 1000;
   }
   getName() { return this.name; }
+  getMaxRows() { return Math.max(this.maxRows, this.rows.length); }
   getLastRow() { return this.rows.length; }
   getDataRange() { return { getValues: () => this.rows.map((r) => r.slice()) }; }
   setFrozenRows(n) { this.frozenRows = n; }
@@ -25,6 +28,9 @@ export class FakeSheet {
           out.push(o);
         }
         return out;
+      },
+      setNumberFormat(fmt) {
+        for (let j = 0; j < nc; j++) sheet.numberFormats[c + j] = fmt;
       },
       setValues(vals) {
         sheet.writes++;
@@ -53,7 +59,7 @@ export class FakeSpreadsheet {
  * opts: { active: FakeSpreadsheet, byId: {id: FakeSpreadsheet}, props: {}, lockFails: boolean }
  */
 export function createFakeGlobals(opts = {}) {
-  const log = { lockAcquired: 0, lockReleased: 0, openById: [] };
+  const log = { lockAcquired: 0, lockReleased: 0, openById: [], errors: [] };
   const props = opts.props || {};
   const state = { lockFails: !!opts.lockFails };
   const globals = {
@@ -92,6 +98,7 @@ export function createFakeGlobals(opts = {}) {
         getProperty: (k) => (Object.prototype.hasOwnProperty.call(props, k) ? props[k] : null),
       }),
     },
+    console: { error: (...a) => log.errors.push(a.join(' ')), log() {} },
     Utilities: { getUuid: () => randomUUID() },
   };
   return { globals, log, state };

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeEnv, goodInput, post, get, GOOD_ID } from './fakes/env.mjs';
+import { makeEnv, goodInput, post, get, GOOD_ID, uid } from './fakes/env.mjs';
 
 const HEADERS = ['紀錄ID', '伺服器時間', '機台', '檢查人員', '檢驗類別', '模號', '品名', '上模溫度', '下模溫度',
   '產品厚度', '厚度下限', '厚度上限', '規格時間戳記', '外觀檢查', '判定', '異常內容', '改善處置措施', '用戶端時間'];
@@ -91,7 +91,7 @@ test('A4b：人員新增一列即出現，改 N 即消失，舊紀錄不受影�
   assert.ok(!get(env, { action: 'init', m: 'H2' }).inspectors.includes('測試甲'));
   assert.equal(env.records.rows.length, 2);
   assert.equal(env.records.rows[1][3], '測試甲');
-  assert.equal(post(env, goodInput({ recordId: '223e4567-e89b-42d3-a456-426614174000' })).ok, false);
+  assert.equal(post(env, goodInput({ recordId: uid('223e4567') })).ok, false);
 });
 test('doGet：缺 SPEC_SHEET_ID 時回錯誤而非例外', () => {
   const env = makeEnv({ props: { SPEC_SHEET_ID: '' } });
@@ -114,14 +114,15 @@ test('A3/A7/A10：submit 成功寫入一列，模號正規化、外觀格式、�
   assert.equal(row[9], 1.8);
   assert.equal(row[10], 1.6); // 規格快照：最新一筆
   assert.equal(row[11], 2.1);
-  assert.equal(row[12], '2026-12-03T01:00:00.000Z');
+  assert.equal(Object.prototype.toString.call(row[12]), '[object Date]');
+  assert.equal(row[12].toISOString(), '2026-12-03T01:00:00.000Z');
   assert.equal(row[13], '針孔拉傷、塞孔');
 });
 test('A10：之後規格變更，舊紀錄的快照不變', () => {
   const env = makeEnv();
   post(env, goodInput());
   env.specSheet.rows.push([new Date('2026-12-10T00:00:00Z'), 'ABC-1', 9, 10]);
-  post(env, goodInput({ recordId: '223e4567-e89b-42d3-a456-426614174000' }));
+  post(env, goodInput({ recordId: uid('223e4567') }));
   assert.equal(env.records.rows[1][10], 1.6);
   assert.equal(env.records.rows[2][10], 9);
 });
@@ -136,7 +137,7 @@ test('A8：recordId 大小寫不同視為重複；不同 ID 各寫一列', () =>
   const env = makeEnv();
   post(env, goodInput());
   assert.equal(post(env, goodInput({ recordId: GOOD_ID.toUpperCase() })).duplicate, true);
-  assert.equal(post(env, goodInput({ recordId: '223e4567-e89b-42d3-a456-426614174000' })).recordId !== undefined, true);
+  assert.equal(post(env, goodInput({ recordId: uid('223e4567') })).recordId !== undefined, true);
   assert.equal(env.records.rows.length, 3);
 });
 test('A4：後端拒絕品名不在規格、人員停用或不在名單，且不寫入', () => {
@@ -163,7 +164,7 @@ test('A5：後端擋必填未填與非數字，訊息指出欄位', () => {
 test('A6：異常內容與處置措施可空白送出（OK 與 NG）', () => {
   const env = makeEnv();
   assert.equal(post(env, goodInput({ judgment: 'NG' })).ok, true);
-  assert.equal(post(env, goodInput({ recordId: '223e4567-e89b-42d3-a456-426614174000', judgment: 'OK', abnormal: '', measure: '' })).ok, true);
+  assert.equal(post(env, goodInput({ recordId: uid('223e4567'), judgment: 'OK', abnormal: '', measure: '' })).ok, true);
   assert.equal(env.records.rows[1][14], 'NG');
   assert.equal(env.records.rows[1][15], '');
   assert.equal(env.records.rows[1][16], '');
@@ -240,4 +241,95 @@ test('不信任前端多餘欄位：不會寫入未知欄位或覆蓋規格快�
   assert.equal(row[10], 1.6);
   assert.equal(row[11], 2.1);
   assert.equal(Object.prototype.toString.call(row[1]), '[object Date]');
+});
+
+// ---- 第二輪新增 ----
+const TEXT_COLS = [1, 3, 4, 5, 6, 7, 14, 15, 16, 17, 18];
+test('setupSheets：新建「檢查紀錄」文字欄整欄為純文字格式，數字與時間欄不設', () => {
+  const env = makeEnv();
+  env.active.sheets.length = 0;
+  env.ctx.setupSheets();
+  const rec = env.active.getSheetByName('檢查紀錄');
+  assert.deepEqual(Object.keys(rec.numberFormats).map(Number).sort((a, b) => a - b), TEXT_COLS);
+  assert.ok(Object.values(rec.numberFormats).every((f) => f === '@'));
+});
+test('setupSheets：既有「檢查紀錄」補設格式，資料與寫入次數不變', () => {
+  const env = makeEnv();
+  post(env, goodInput());
+  const rowsBefore = JSON.stringify(env.records.rows);
+  const writes = env.records.writes;
+  env.ctx.setupSheets();
+  assert.equal(JSON.stringify(env.records.rows), rowsBefore);
+  assert.equal(env.records.writes, writes);
+  assert.deepEqual(Object.keys(env.records.numberFormats).map(Number).sort((a, b) => a - b), TEXT_COLS);
+});
+test('setupSheets：既有但完全空白的「檢查紀錄」補標題列並凍結', () => {
+  const env = makeEnv();
+  env.records.rows.length = 0;
+  env.ctx.setupSheets();
+  assert.deepEqual(env.records.rows, [HEADERS]);
+  assert.equal(env.records.frozenRows, 1);
+  env.ctx.setupSheets();
+  assert.equal(env.records.rows.length, 1);
+});
+test('setupSheets：既有「檢查紀錄」已有任何資料則不補標題、不凍結', () => {
+  const env = makeEnv(); // 內容只有 ['紀錄ID']
+  env.ctx.setupSheets();
+  assert.deepEqual(env.records.rows, [['紀錄ID']]);
+  assert.equal(env.records.frozenRows, 0);
+});
+test('例外時記錄 console.error，但回應只有通用訊息（doGet、doPost）', () => {
+  const env = makeEnv({ props: { SPEC_SHEET_ID: 'TEST_MISSING' } });
+  const g = get(env, { action: 'init', m: 'H2' });
+  const p = post(env, goodInput());
+  for (const r of [g, p]) {
+    assert.equal(r.ok, false);
+    assert.equal(r.error, '伺服器錯誤，請稍後再試');
+  }
+  assert.equal(env.log.errors.length, 2);
+  assert.match(env.log.errors[0], /找不到試算表/);
+});
+test('doGet init 回傳 skipped（列號與原因）', () => {
+  const env = makeEnv({ specRows: [
+    ['時間戳記', '品名', '下限', '上限'],
+    [new Date('2026-12-01T00:00:00Z'), 'A', 1, 2],
+    [new Date('2026-12-01T00:00:00Z'), '', 1, 2],
+    ['亂碼', 'B', 1, 2],
+  ] });
+  const r = get(env, { action: 'init', m: 'H2' });
+  assert.equal(r.specs.length, 1);
+  assert.deepEqual(r.skipped.map((s) => s.row), [3, 4]);
+  assert.ok(r.skipped.every((s) => s.reason));
+});
+test('doGet init：zh-TW 字串時間戳記的規格可被選用', () => {
+  const env = makeEnv({ specRows: [
+    ['時間戳記', '品名', '下限', '上限'],
+    ['2026/12/4 下午 1:54:05', 'ABC-1', 1.1, 2.2],
+  ] });
+  const r = get(env, { action: 'init', m: 'H2' });
+  assert.equal(r.specs[0].timestamp, '2026-12-04T05:54:05.000Z');
+  assert.deepEqual(r.skipped, []);
+});
+test('action 不是 submit：即使欄位全合法也回未知操作且不寫入', () => {
+  const env = makeEnv();
+  for (const a of ['SUBMIT', 'save', '', undefined, 1]) {
+    const r = post(env, goodInput({ action: a }));
+    assert.equal(r.ok, false);
+    assert.equal(r.error, '未知的操作');
+  }
+  assert.equal(env.records.rows.length, 1);
+  assert.equal(env.log.lockAcquired, 0);
+});
+test('控制字元在後端同樣被擋，不寫入', () => {
+  const env = makeEnv();
+  assert.equal(post(env, goodInput({ mold: 'AB​C' })).ok, false);
+  assert.equal(post(env, goodInput({ abnormal: 'x‮y' })).ok, false);
+  assert.equal(post(env, goodInput({ measure: 'x\u0000y' })).ok, false);
+  assert.equal(post(env, goodInput({ abnormal: '第一行\n第二行' })).ok, true);
+  assert.equal(env.records.rows.length, 2);
+});
+test('後端：模號中間全形空白存成半形空白', () => {
+  const env = makeEnv();
+  post(env, goodInput({ mold: 'ab　cd' }));
+  assert.equal(env.records.rows[1][5], 'AB CD');
 });

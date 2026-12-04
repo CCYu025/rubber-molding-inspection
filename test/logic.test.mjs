@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const L = createRequire(import.meta.url)('../shared/logic.js');
+import { uid } from './fakes/env.mjs';
 
-const UUID = '123e4567-e89b-42d3-a456-426614174000';
+const UUID = uid();
 const ctx = () => ({
   machines: new Set(['H2', 'G1']),
   inspectors: new Set(['測試甲']),
@@ -197,7 +198,7 @@ test('A5：厚度須 > 0；溫度可為 0 或負', () => {
 });
 test('A5：各必填檢查獨立（recordId、category、judgment、mold、clientTime）', () => {
   assert.deepEqual(fieldsOf(L.validateSubmission(input({ recordId: 'abc' }), ctx())), ['recordId']);
-  assert.deepEqual(fieldsOf(L.validateSubmission(input({ recordId: '123e4567-e89b-12d3-a456-426614174000' }), ctx())), ['recordId']);
+  assert.deepEqual(fieldsOf(L.validateSubmission(input({ recordId: uid('123e4567', '12d3') }), ctx())), ['recordId']);
   assert.deepEqual(fieldsOf(L.validateSubmission(input({ category: '其他' }), ctx())), ['category']);
   assert.deepEqual(fieldsOf(L.validateSubmission(input({ judgment: 'ok' }), ctx())), ['judgment']);
   assert.deepEqual(fieldsOf(L.validateSubmission(input({ mold: '   ' }), ctx())), ['mold']);
@@ -245,7 +246,7 @@ test('A7/A10：buildRecordRow 欄位順序、外觀以「、」連接、含規�
   const row = L.buildRecordRow(v, spec, t);
   assert.equal(row.length, L.RECORD_HEADERS.length);
   assert.deepEqual(row, [UUID, t, 'H2', '測試甲', '巡檢', 'M1', 'ABC-1', 150, 148, 1.8, 1.5, 2,
-    '2026-12-01T00:00:00.000Z', '針孔拉傷、塞孔', 'OK', '有', '無', '2026-12-04T09:30:00+08:00']);
+    new Date('2026-12-01T00:00:00.000Z'), '針孔拉傷、塞孔', 'OK', '有', '無', '2026-12-04T09:30:00+08:00']);
 });
 test('A7：buildRecordRow 無外觀 → 空字串', () => {
   const v = L.validateSubmission(input(), ctx()).value;
@@ -265,4 +266,65 @@ test('公式注入：一般文字與數字不加 \'，負數保持數字', () =>
   const row = L.buildRecordRow(v, spec, new Date());
   assert.equal(row[15], 'a=b');
   assert.equal(row[8], -5);
+});
+
+// zh-TW 時間戳記（視為 Asia/Taipei）
+const tsOf = (s) => L.latestSpecs([[s, 'A', 1, 2]]).specs.A?.timestamp;
+test('latestSpecs：zh-TW 下午／上午時間戳記', () => {
+  assert.equal(tsOf('2026/12/4 下午 1:54:05'), '2026-12-04T05:54:05.000Z');
+  assert.equal(tsOf('2026/12/04 上午 09:05:00'), '2026-12-04T01:05:00.000Z');
+  assert.equal(tsOf('２０２６/12/04 上午 9:05'), '2026-12-04T01:05:00.000Z');
+});
+test('latestSpecs：上午 12 點為 0 點、下午 12 點為正午', () => {
+  assert.equal(tsOf('2026/12/04 上午 12:00:00'), '2026-12-03T16:00:00.000Z');
+  assert.equal(tsOf('2026/12/04 下午 12:30:00'), '2026-12-04T04:30:00.000Z');
+  assert.equal(tsOf('2026/12/04 下午 11:59:59'), '2026-12-04T15:59:59.000Z');
+});
+test('latestSpecs：24 小時制字串視為台北時間；ISO 仍照 Date.parse', () => {
+  assert.equal(tsOf('2026/12/04 13:54:05'), '2026-12-04T05:54:05.000Z');
+  assert.equal(tsOf('2026-12-04T01:00:00Z'), '2026-12-04T01:00:00.000Z');
+});
+test('latestSpecs：zh-TW 無效時間略過（2/30、上午 13 點、分鐘 60）', () => {
+  for (const s of ['2026/02/30 上午 1:00:00', '2026/12/04 上午 13:00:00', '2026/12/04 上午 0:30:00', '2026/12/04 上午 1:60:00']) {
+    const r = L.latestSpecs([[s, 'A', 1, 2]]);
+    assert.deepEqual(Object.keys(r.specs), [], s);
+    assert.equal(r.skipped.length, 1);
+  }
+});
+test('latestSpecs：zh-TW 字串與 Date 混用比較新舊', () => {
+  const r = L.latestSpecs([
+    ['2026/12/4 下午 1:54:05', 'A', 1, 2],
+    [new Date('2026-12-04T05:54:04Z'), 'A', 3, 4],
+    ['2026/12/04 上午 09:05:00', 'A', 5, 6],
+  ]);
+  assert.equal(r.specs.A.lower, 1);
+});
+
+// 控制字元
+test('控制字元：模號拒絕 C0/C1、零寬、雙向控制字元、換行', () => {
+  for (const c of ['\u0000', '\u0007', '\t', '\n', '\u007F', '\u0085', '​', '‌', '‍', '﻿', '‪', '‮', '⁦', '⁩']) {
+    assert.deepEqual(fieldsOf(L.validateSubmission(input({ mold: 'AB' + c + 'C' }), ctx())), ['mold'], JSON.stringify(c));
+    assert.deepEqual(fieldsOf(L.validateSubmission(input({ mold: 'ABC' + c }), ctx())), ['mold'], JSON.stringify(c));
+  }
+});
+test('控制字元：異常內容與處置措施拒絕控制／不可見字元，但允許 \\n 與 \\r\\n', () => {
+  for (const f of ['abnormal', 'measure']) {
+    for (const c of ['\u0000', '\u0007', '\t', '\u000B', '\u007F', '\u009F', '​', '‍', '﻿', '‪', '‮', '⁦', '⁩']) {
+      assert.deepEqual(fieldsOf(L.validateSubmission(input({ [f]: 'a' + c + 'b' }), ctx())), [f], f + JSON.stringify(c));
+    }
+    assert.equal(L.validateSubmission(input({ [f]: '第一行\n第二行' }), ctx()).value[f], '第一行\n第二行');
+    assert.equal(L.validateSubmission(input({ [f]: '第一行\r\n第二行' }), ctx()).value[f], '第一行\r\n第二行');
+  }
+});
+test('控制字元：正常中文、全形空白與一般符號不受影響', () => {
+  assert.equal(L.validateSubmission(input({ mold: 'A　B', abnormal: '針孔「異常」（2處）' }), ctx()).ok, true);
+});
+test('A3：模號中間的全形空白轉半形空白', () => {
+  assert.equal(L.validateSubmission(input({ mold: 'ab　cd' }), ctx()).value.mold, 'AB CD');
+});
+test('buildRecordRow：規格時間戳記 ISO 字串轉為 Date', () => {
+  const v = L.validateSubmission(input(), ctx()).value;
+  const row = L.buildRecordRow(v, { lower: 1, upper: 2, timestamp: '2026-12-03T01:00:00.000Z' }, new Date());
+  assert.equal(Object.prototype.toString.call(row[12]), '[object Date]');
+  assert.equal(row[12].toISOString(), '2026-12-03T01:00:00.000Z');
 });

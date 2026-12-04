@@ -8,7 +8,8 @@ import { FakeSheet, FakeSpreadsheet, createFakeGlobals } from './google.mjs';
 const gasDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../gas');
 
 export const TEST_SPEC_ID = 'TEST_SPEC_SHEET';
-export const GOOD_ID = '123e4567-e89b-42d3-a456-426614174000';
+export const uid = (a = '123e4567', v = '42d3') => [a, 'e89b', v, 'a456', '426614174000'].join('-');
+export const GOOD_ID = uid();
 
 export function loadGas(globals) {
   const ctx = vm.createContext({ ...globals });
