@@ -1,17 +1,31 @@
 // 假的 Google Apps Script 服務，供 Node 測試使用。不連任何網路。
 import { randomUUID } from 'node:crypto';
 
+// 模擬真實 Sheet：格式不是純文字（'@'）時，看起來像數字／布林／日期的字串會被轉型
+export function coerce(v, fmt) {
+  if (fmt === '@' || typeof v !== 'string') return v;
+  if (/^(true|false)$/i.test(v)) return v.toLowerCase() === 'true';
+  if (/^[-+]?\d+(\.\d*)?([eE][-+]?\d+)?$/.test(v)) return Number(v);
+  if (/^\d{1,4}-\d{1,2}(-\d{1,2})?$/.test(v)) return new Date(2000, 0, 1); // 日期（內容不重要）
+  return v;
+}
+
 export class FakeSheet {
   constructor(name, rows = []) {
     this.name = name;
     this.rows = rows.map((r) => r.slice());
     this.frozenRows = 0;
     this.writes = 0; // 寫入次數（用來檢查「不動既有分頁」）
-    this.numberFormats = {}; // 欄號 -> 格式
+    this.numberFormats = {}; // 欄號 -> 格式（任何 setNumberFormat 呼叫都會記錄）
+    this.cellFormats = {}; // "列,欄" -> 格式（逐格；insertRowsAfter 新增的列沒有格式）
     this.maxRows = 1000;
   }
   getName() { return this.name; }
   getMaxRows() { return Math.max(this.maxRows, this.rows.length); }
+  insertRowsAfter(pos, n) {
+    if (pos > this.getMaxRows()) throw new Error('insertRowsAfter 超出範圍');
+    this.maxRows = this.getMaxRows() + n;
+  }
   getLastRow() { return this.rows.length; }
   getDataRange() { return { getValues: () => this.rows.map((r) => r.slice()) }; }
   setFrozenRows(n) { this.frozenRows = n; }
@@ -30,13 +44,17 @@ export class FakeSheet {
         return out;
       },
       setNumberFormat(fmt) {
-        for (let j = 0; j < nc; j++) sheet.numberFormats[c + j] = fmt;
+        for (let j = 0; j < nc; j++) {
+          sheet.numberFormats[c + j] = fmt;
+          for (let i = 0; i < nr; i++) sheet.cellFormats[(r + i) + ',' + (c + j)] = fmt;
+        }
       },
       setValues(vals) {
         sheet.writes++;
+        if (r + nr - 1 > sheet.getMaxRows()) throw new Error('setValues 超出工作表範圍');
         for (let i = 0; i < nr; i++) {
           while (sheet.rows.length < r + i) sheet.rows.push([]);
-          for (let j = 0; j < nc; j++) sheet.rows[r - 1 + i][c - 1 + j] = vals[i][j];
+          for (let j = 0; j < nc; j++) sheet.rows[r - 1 + i][c - 1 + j] = coerce(vals[i][j], sheet.cellFormats[(r + i) + ',' + (c + j)]);
         }
       },
     };

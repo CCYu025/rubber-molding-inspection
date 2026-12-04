@@ -71,7 +71,7 @@
 
   // zh-TW 字串，例如「2026/12/4 下午 1:54:05」「2026/12/04 09:05:00」，視為 Asia/Taipei（UTC+8）。
   // 其他格式（例如 ISO 8601）交給 Date.parse。
-  var ZH_TIME = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})[ T]+(?:(上午|下午)\s*)?(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
+  var ZH_TIME = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:\s|T)+(?:(上午|下午)\s*)?(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
   function parseTaipeiString(v) {
     var t = toHalfWidth(v).trim();
     var m = ZH_TIME.exec(t);

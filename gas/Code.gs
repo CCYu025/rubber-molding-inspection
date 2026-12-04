@@ -87,7 +87,9 @@ function setupSheets() {
   TEXT_COLUMNS.forEach(function (c) {
     records.getRange(1, c, records.getMaxRows(), 1).setNumberFormat('@');
   });
-  ensure(SHEET_MACHINES, ['機台號碼', '區域'], false);
+  var machinesSheet = ensure(SHEET_MACHINES, ['機台號碼', '區域'], false);
+  // 機台號碼整欄純文字，避免 001、1E5 被轉型。只設格式，不動資料。
+  machinesSheet.getRange(1, 1, machinesSheet.getMaxRows(), 1).setNumberFormat('@');
   ensure(SHEET_PEOPLE, ['姓名', '啟用'], false);
 }
 
@@ -163,7 +165,16 @@ function doPost(e) {
         }
       }
     }
-    sheet.appendRow(InspectionLogic.buildRecordRow(result.value, specs[result.value.product], new Date()));
+    // 不用 appendRow：新列可能被 Sheet 自動轉型。改為先設純文字格式，再 setValues。
+    var rowValues = InspectionLogic.buildRecordRow(result.value, specs[result.value.product], new Date());
+    var row = sheet.getLastRow() + 1;
+    if (row > sheet.getMaxRows()) {
+      sheet.insertRowsAfter(sheet.getMaxRows(), row - sheet.getMaxRows());
+    }
+    TEXT_COLUMNS.forEach(function (c) {
+      sheet.getRange(row, c).setNumberFormat('@');
+    });
+    sheet.getRange(row, 1, 1, rowValues.length).setValues([rowValues]);
     return jsonOut_({ ok: true, recordId: result.value.recordId });
   } catch (err) {
     console.error(String(err && err.stack ? err.stack : err));
