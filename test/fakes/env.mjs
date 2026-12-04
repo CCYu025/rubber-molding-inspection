@@ -1,5 +1,6 @@
 // 在隔離的 vm 環境載入 gas/Logic.gs 與 gas/Code.gs，模擬 Apps Script 全域。
 import vm from 'node:vm';
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -62,7 +63,9 @@ export function post(env, body) {
   env.log.guard.enforce = true; // doPost 路徑上的寫入必須在鎖內
   try {
     const out = env.ctx.doPost({ postData: { contents } });
-    return JSON.parse(out.getContent());
+    const result = JSON.parse(out.getContent());
+    assert.deepEqual(env.log.guard.violations, [], 'doPost 路徑上有未持有鎖的寫入');
+    return result;
   } finally {
     env.log.guard.enforce = false;
   }

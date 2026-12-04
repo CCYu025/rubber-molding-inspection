@@ -186,9 +186,10 @@ test('鎖取得失敗 → 回錯誤、不寫入、未釋放不存在的鎖', () 
   const env = makeEnv({ lockFails: true });
   const r = post(env, goodInput());
   assert.equal(r.ok, false);
-  assert.ok(r.error);
+  assert.equal(r.error, '系統忙碌中，請稍後再試');
   assert.equal(env.records.rows.length, 1);
   assert.equal(env.log.lockReleased, 0);
+  assert.deepEqual(env.log.guard.violations, []);
 });
 test('鎖：成功與驗證失敗路徑都會釋放', () => {
   const env = makeEnv();
@@ -389,9 +390,12 @@ test('寫入：重複 recordId 不寫入也不擴充列', () => {
 test('寫入：鎖失敗不寫入、不擴充列', () => {
   const env = makeEnv({ lockFails: true });
   env.records.maxRows = env.records.rows.length;
-  assert.equal(post(env, goodInput()).ok, false);
+  const r = post(env, goodInput());
+  assert.equal(r.ok, false);
+  assert.equal(r.error, '系統忙碌中，請稍後再試');
   assert.equal(env.records.rows.length, 1);
   assert.equal(env.records.getMaxRows(), 1);
+  assert.deepEqual(env.log.guard.violations, []);
 });
 test('寫入：公式跳脫仍保留（寫入後 \' 前綴）', () => {
   const env = makeEnv();
