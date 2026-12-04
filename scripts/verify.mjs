@@ -47,10 +47,10 @@ if (checks['gas-sync'] === 'fail') console.error('gas-sync 失敗：gas/Logic.gs
   const hits = [];
   if (ok) {
     const bad = ['C:' + String.fromCharCode(92) + 'Users', '/Us' + 'ers/'];
-    const idLike = /[A-Za-z0-9_-]{40,}/g;
+    const idLike = /[A-Za-z0-9_-]{30,}/g;
     for (const f of ls.stdout.split('\n').map((s) => s.trim()).filter(Boolean)) {
-      // reference/ 為內部資料；docs/briefs/ 的簡報會引用掃描規則本身的字樣
-      if (f.startsWith('reference/') || f.startsWith('docs/briefs/')) continue;
+      // reference/ 為內部資料，不掃描
+      if (f.startsWith('reference/')) continue;
       const p = join(root, f);
       if (!existsSync(p)) continue;
       let text;
