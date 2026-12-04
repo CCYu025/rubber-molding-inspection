@@ -2,7 +2,7 @@
 
 > 交接對象：Claude Code
 > 狀態（2026-12-04）：**第一期完成並合併到 `main`**（後端、共用邏輯、`npm run verify`，115 個測試）；**測試環境後端已部署並實測通過**（見 §0.4）。下一步：第二期前端，並補完 §0.2 未驗項目。
-> 位置：`C:\dev` 下的本專案資料夾（2026-12-04 由 OneDrive 桌面搬移）。`reference/` 為內部參考資料，已列入 `.gitignore`，只存在本機。尚無 GitHub 遠端（第三期定網址時建立），目前在本機合併、不開 PR。
+> 位置：`C:\dev` 下的本專案資料夾（2026-12-04 由 OneDrive 桌面搬移）。`reference/` 為內部參考資料，已列入 `.gitignore`，只存在本機。GitHub：`CCYu025/rubber-molding-inspection`（公開，2026-12-04 建立）。之後的變更一律走分支 → PR → 合併；推送前確認 `npm run verify` 的 repo-scan 通過（公開 repo 不得含 Sheet ID、Web App 網址、人名、個人路徑）。
 
 ## 0. 現況速覽
 
