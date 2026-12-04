@@ -171,10 +171,12 @@ function doPost(e) {
     if (row > sheet.getMaxRows()) {
       sheet.insertRowsAfter(sheet.getMaxRows(), row - sheet.getMaxRows());
     }
-    TEXT_COLUMNS.forEach(function (c) {
-      sheet.getRange(row, c).setNumberFormat('@');
-    });
+    // 一次呼叫設定該列所有文字欄（只設文字欄，不動數字與時間欄）
+    sheet.getRangeList(TEXT_COLUMNS.map(function (c) {
+      return String.fromCharCode(64 + c) + row;
+    })).setNumberFormat('@');
     sheet.getRange(row, 1, 1, rowValues.length).setValues([rowValues]);
+    SpreadsheetApp.flush(); // 在釋放鎖之前確保寫入已生效
     return jsonOut_({ ok: true, recordId: result.value.recordId });
   } catch (err) {
     console.error(String(err && err.stack ? err.stack : err));
