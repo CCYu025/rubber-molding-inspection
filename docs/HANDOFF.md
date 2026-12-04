@@ -1,7 +1,7 @@
 # 橡膠成型檢查紀錄表 — 專案交接
 
 > 交接對象：Claude Code
-> 狀態（2026-12-04）：**第一期完成並合併到 `main`**（後端、共用邏輯、`npm run verify`，115 個測試）。下一步：第二期前端，並在測試用 Sheet 實測（見 §0.2）。
+> 狀態（2026-12-04）：**第一期完成並合併到 `main`**（後端、共用邏輯、`npm run verify`，115 個測試）；**測試環境後端已部署並實測通過**（見 §0.4）。下一步：第二期前端，並補完 §0.2 未驗項目。
 > 位置：`C:\dev` 下的本專案資料夾（2026-12-04 由 OneDrive 桌面搬移）。`reference/` 為內部參考資料，已列入 `.gitignore`，只存在本機。尚無 GitHub 遠端（第三期定網址時建立），目前在本機合併、不開 PR。
 
 ## 0. 現況速覽
@@ -16,13 +16,13 @@
 
 ### 0.2 第二期必須在真實 Sheet 實測的項目（本機 fake 驗不到）
 
-1. 文字欄先設 `@` 再 `setValues`：模號 `001`、`1E5`、`1-2`、`TRUE` 是否原樣保存。
-2. `insertRowsAfter` 後新列以 `getRangeList(...).setNumberFormat('@')` 設格式是否生效。
-3. 公式跳脫的 `'` 前綴在 `@` 格是否顯示為可見字元；若是，評估移除 `escapeCell`（純文字格已能防公式）。
-4. 兩筆同時送出：`flush` + 鎖是否避免寫到同一列。
-5. `getLastRow()` 在尾端空白列、部分欄位有值時的行為。
-6. `setupSheets` 對整欄設格式的耗時；鎖等待 10 秒逾時的實際回應。
-7. 規格 Sheet 時間戳記在真實 `getValues` 下是 Date 或字串，`skipped` 是否為空。
+1. 文字欄先設 `@` 再 `setValues`：模號 `001`、`1E5`、`1-2`、`TRUE` 是否原樣保存。— **部分驗過（2026-12-04）**：`007` 原樣保存；`1E5`、`1-2`、`TRUE` 待驗。
+2. `insertRowsAfter` 後新列以 `getRangeList(...).setNumberFormat('@')` 設格式是否生效。— 待驗（需寫超過既有列數）。
+3. 公式跳脫的 `'` 前綴在 `@` 格是否顯示為可見字元。— **已驗（2026-12-04）**：`=1+1` 在格內顯示為 `=1+1`，`'` 只在公式列出現，不需移除 `escapeCell`。
+4. 兩筆同時送出：`flush` + 鎖是否避免寫到同一列。— 待驗。
+5. `getLastRow()` 在尾端空白列、部分欄位有值時的行為。— 待驗。
+6. `setupSheets` 對整欄設格式的耗時；鎖等待 10 秒逾時的實際回應。— setup 實測數秒內完成；逾時待驗。
+7. 規格 Sheet 時間戳記在真實 `getValues` 下是 Date 或字串，`skipped` 是否為空。— **已驗（2026-12-04）**：回傳 Date，`skipped` 為空，同品名取最新一列正確。
 
 ### 0.3 實作慣例（第一期確立）
 
@@ -31,11 +31,23 @@
 - 測試用的假 Google 服務在 `test/fakes/`，會模擬自動轉型與鎖狀態；改寫入路徑時要同步維持 fake 的真實度。
 - commit 身分：`git -c user.name=CCYu025 -c user.email=209191500+CCYu025@users.noreply.github.com commit`，訊息用 stdin 傳入以避免 BOM。
 
-### 0.4 接手檢查清單
+### 0.4 測試環境（2026-12-04 部署）
+
+- 只用假資料，不碰正式 Sheet。兩份試算表與正式表放在同一個 Drive 資料夾，名稱以「測試_」開頭：
+  - 「測試_品名厚度規格」：分頁 `Untitled`，假品名 TEST-A100（兩列，測「取最新」）、TEST-B200、TEST-C300。
+  - 「測試_橡膠成型檢查紀錄表」：綁定 Apps Script 專案「Rubber inspection backend (TEST)」，分頁由 `setupSheets` 建立；人員為 測試員A／B（Y）、停用員C（N）。
+- 指令碼屬性：`SPEC_SHEET_ID`（指向測試規格表）、`SPEC_SHEET_NAME=Untitled`；`FORM_URL` 未設。
+- Web App：執行身分「我」、存取「所有人」，版本 1。**試算表 ID 與 Web App 網址不寫入 repo**，記在本機 `reference/test-env.md`（已被 `.gitignore` 排除）。
+- 實測結果：`init`（H2）回傳啟用人員、規格與空 `skipped`；未知或格式錯誤的機台被拒；`submit` 寫入一列，同一紀錄ID 再送回傳 `duplicate: true` 且不重複寫入；格式錯誤的送出逐欄回報錯誤。
+- 部署時的坑：Apps Script 編輯器無法 fetch 本機檔案，程式碼改用編輯器的 Monaco model 直接設值，並以 SHA-256 比對本機檔案確認一致；Windows 的 Git Bash 以命令列參數傳中文給 curl 會亂碼，測試 POST 要把 body 寫成 UTF-8 檔再用 `--data-binary @檔案`。
+- 更新後端程式時：貼上新版 → 部署 → 管理部署作業 → 編輯 → 版本選「新版本」，網址不變。
+
+### 0.5 接手檢查清單
 
 1. 讀本文件 §0、§2、`docs/spec.md`、最新一期簡報。
 2. 在 worktree 執行 `npm run verify`，確認 `pass: true`。
 3. 確認沒有測試伺服器在跑、沒有未 commit 的變更。
+4. 要測後端時，從本機 `reference/test-env.md` 取測試 Web App 網址。
 
 ## 1. 背景與目標
 
