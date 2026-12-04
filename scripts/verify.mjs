@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve, join } from 'node:path';
 import { buildLogicGs, TARGET } from './build-gas.mjs';
+import { scanContent, isExcluded } from './repo-scan.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const checks = {};
@@ -46,21 +47,13 @@ if (checks['gas-sync'] === 'fail') console.error('gas-sync 失敗：gas/Logic.gs
   let ok = ls.status === 0;
   const hits = [];
   if (ok) {
-    const bad = ['C:' + String.fromCharCode(92) + 'Users', '/Us' + 'ers/'];
-    const idLike = /[A-Za-z0-9_-]{30,}/g;
-    for (const f of ls.stdout.split('\n').map((s) => s.trim()).filter(Boolean)) {
-      // reference/ 為內部資料，不掃描
-      if (f.startsWith('reference/')) continue;
+    for (const f of ls.stdout.split(String.fromCharCode(10)).map((s) => s.trim()).filter(Boolean)) {
+      if (isExcluded(f)) continue;
       const p = join(root, f);
       if (!existsSync(p)) continue;
       let text;
       try { text = readFileSync(p, 'utf8'); } catch { continue; }
-      if (text.includes('\u0000')) continue; // 二進位檔
-      for (const b of bad) if (text.includes(b)) hits.push(`${f}: 含個人路徑 ${b}`);
-      for (const m of text.match(idLike) || []) {
-        if (/^[-_]+$/.test(m)) continue;
-        hits.push(`${f}: 疑似 Google 檔案 ID（${m.length} 字元）`);
-      }
+      hits.push(...scanContent(f, text));
     }
   }
   ok = ok && hits.length === 0;

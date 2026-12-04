@@ -333,3 +333,94 @@ test('後端：模號中間全形空白存成半形空白', () => {
   post(env, goodInput({ mold: 'ab　cd' }));
   assert.equal(env.records.rows[1][5], 'AB CD');
 });
+
+// ---- 第三輪：寫入路徑 ----
+const NASTY = ['001', '1E5', '1-2', 'TRUE'];
+test('寫入：maxRows 等於目前列數時，新列文字欄為 @ 格式，模號 001/1E5/1-2/TRUE 原樣保存為字串', () => {
+  for (const [i, mold] of NASTY.entries()) {
+    const env = makeEnv();
+    env.records.maxRows = env.records.rows.length; // 已滿，必須先 insertRowsAfter
+    const r = post(env, goodInput({ mold, recordId: uid('323e4567') }));
+    assert.equal(r.ok, true, mold);
+    const row = env.records.rows.length;
+    assert.equal(env.records.getMaxRows() >= row, true);
+    for (const c of TEXT_COLS) assert.equal(env.records.cellFormats[row + ',' + c], '@', 'col ' + c);
+    assert.equal(env.records.rows[row - 1][5], mold, mold);
+    assert.equal(typeof env.records.rows[row - 1][5], 'string');
+    assert.equal(i >= 0, true);
+  }
+});
+test('寫入：其他文字欄（品名、異常內容）也不被轉型', () => {
+  const env = makeEnv();
+  env.records.maxRows = env.records.rows.length;
+  post(env, goodInput({ abnormal: '1E5', measure: 'TRUE' }));
+  const row = env.records.rows[1];
+  assert.equal(row[15], '1E5');
+  assert.equal(row[16], 'TRUE');
+});
+test('寫入：連續多筆跨越 maxRows 都正確', () => {
+  const env = makeEnv();
+  env.records.maxRows = env.records.rows.length + 1; // 只剩 1 列空間
+  for (let i = 0; i < 5; i++) {
+    const r = post(env, goodInput({ recordId: uid('4' + String(i) + '3e4567'), mold: i % 2 ? '001' : '1E5' }));
+    assert.equal(r.ok, true);
+  }
+  assert.equal(env.records.rows.length, 6);
+  assert.equal(env.records.getMaxRows() >= 6, true);
+  assert.deepEqual(env.records.rows.slice(1).map((r) => r[5]), ['1E5', '001', '1E5', '001', '1E5']);
+  for (let row = 2; row <= 6; row++) assert.equal(env.records.cellFormats[row + ',6'], '@');
+});
+test('寫入：沒有 insertRowsAfter 就會寫超出範圍而失敗（fake 能抓到漏做）', () => {
+  const env = makeEnv();
+  env.records.maxRows = env.records.rows.length;
+  assert.throws(() => env.records.getRange(2, 1, 1, 1).setValues([['x']]));
+});
+test('寫入：重複 recordId 不寫入也不擴充列', () => {
+  const env = makeEnv();
+  env.records.maxRows = env.records.rows.length;
+  post(env, goodInput());
+  const max = env.records.getMaxRows();
+  const writes = env.records.writes;
+  assert.equal(post(env, goodInput()).duplicate, true);
+  assert.equal(env.records.rows.length, 2);
+  assert.equal(env.records.getMaxRows(), max);
+  assert.equal(env.records.writes, writes);
+});
+test('寫入：鎖失敗不寫入、不擴充列', () => {
+  const env = makeEnv({ lockFails: true });
+  env.records.maxRows = env.records.rows.length;
+  assert.equal(post(env, goodInput()).ok, false);
+  assert.equal(env.records.rows.length, 1);
+  assert.equal(env.records.getMaxRows(), 1);
+});
+test('寫入：公式跳脫仍保留（寫入後 \' 前綴）', () => {
+  const env = makeEnv();
+  post(env, goodInput({ abnormal: '=1+1' }));
+  assert.equal(env.records.rows[1][15], "'=1+1");
+});
+test('fake 自我檢查：非 @ 格式時 001 等字串會被轉型', () => {
+  const env = makeEnv();
+  const s = env.active.insertSheet('T');
+  s.getRange(1, 1, 1, 1).setValues([['001']]);
+  s.getRange(2, 1, 1, 1).setValues([['TRUE']]);
+  assert.equal(s.rows[0][0], 1);
+  assert.equal(s.rows[1][0], true);
+});
+
+// ---- 第三輪：機台清單 A 欄純文字 ----
+test('setupSheets：「機台清單」A 欄整欄為 @（新建與既有都設），不動資料', () => {
+  const env = makeEnv();
+  const rowsBefore = JSON.stringify(env.machines.rows);
+  const writes = env.machines.writes;
+  env.ctx.setupSheets();
+  assert.equal(env.machines.numberFormats[1], '@');
+  assert.equal(env.machines.cellFormats['1,1'], '@');
+  assert.equal(env.machines.cellFormats[env.machines.getMaxRows() + ',1'], '@');
+  assert.equal(env.machines.numberFormats[2], undefined);
+  assert.equal(JSON.stringify(env.machines.rows), rowsBefore);
+  assert.equal(env.machines.writes, writes);
+  const fresh = makeEnv();
+  fresh.active.sheets.length = 0;
+  fresh.ctx.setupSheets();
+  assert.equal(fresh.active.getSheetByName('機台清單').numberFormats[1], '@');
+});

@@ -328,3 +328,13 @@ test('buildRecordRow：規格時間戳記 ISO 字串轉為 Date', () => {
   assert.equal(Object.prototype.toString.call(row[12]), '[object Date]');
   assert.equal(row[12].toISOString(), '2026-12-03T01:00:00.000Z');
 });
+
+test('latestSpecs：zh-TW 日期與上午／下午之間接受任何空白（含 U+00A0、U+202F）與前後空白', () => {
+  const want = '2026-12-04T05:54:05.000Z';
+  for (const sp of [' ', '  ', ' ', ' ', '　', '\t']) {
+    assert.equal(tsOf('2026/12/4' + sp + '下午 1:54:05'), want, JSON.stringify(sp));
+    assert.equal(tsOf('2026/12/4' + sp + '下午' + sp + '1:54:05'), want, JSON.stringify(sp));
+  }
+  assert.equal(tsOf('  2026/12/4 下午 1:54:05  '), want);
+  assert.equal(tsOf('  2026/12/04 13:54:05  '), want);
+});
