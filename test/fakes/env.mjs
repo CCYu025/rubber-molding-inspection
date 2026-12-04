@@ -59,8 +59,13 @@ export function goodInput(extra = {}) {
 
 export function post(env, body) {
   const contents = typeof body === 'string' ? body : JSON.stringify(body);
-  const out = env.ctx.doPost({ postData: { contents } });
-  return JSON.parse(out.getContent());
+  env.log.guard.enforce = true; // doPost 路徑上的寫入必須在鎖內
+  try {
+    const out = env.ctx.doPost({ postData: { contents } });
+    return JSON.parse(out.getContent());
+  } finally {
+    env.log.guard.enforce = false;
+  }
 }
 
 export function get(env, params) {

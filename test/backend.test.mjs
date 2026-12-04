@@ -424,3 +424,89 @@ test('setupSheets：「機台清單」A 欄整欄為 @（新建與既有都設�
   fresh.ctx.setupSheets();
   assert.equal(fresh.active.getSheetByName('機台清單').numberFormats[1], '@');
 });
+
+// ---- 第四輪 ----
+test('flush：順序為 waitLock → 讀取／寫入 → flush → releaseLock，且 flush 在鎖內', () => {
+  const env = makeEnv();
+  env.log.guard.calls.length = 0;
+  assert.equal(post(env, goodInput()).ok, true);
+  const calls = env.log.guard.calls;
+  assert.equal(calls[0], 'waitLock');
+  assert.deepEqual(calls.slice(-2), ['flush', 'releaseLock']);
+  assert.equal(calls.filter((c) => c === 'flush').length, 1);
+  const lastWrite = Math.max(calls.lastIndexOf('setValues'), calls.lastIndexOf('setNumberFormat'), calls.lastIndexOf('insertRowsAfter'));
+  assert.ok(lastWrite >= 0 && lastWrite < calls.indexOf('flush'));
+  assert.ok(calls.indexOf('read') > calls.indexOf('waitLock'));
+  assert.equal(env.log.guard.violations.length, 0);
+});
+test('flush：重複 ID、驗證失敗不寫入也不呼叫 flush', () => {
+  const env = makeEnv();
+  post(env, goodInput());
+  env.log.guard.calls.length = 0;
+  post(env, goodInput());
+  post(env, goodInput({ product: 'NOPE' }));
+  assert.equal(env.log.guard.calls.includes('flush'), false);
+  assert.equal(env.log.guard.calls.includes('setValues'), false);
+});
+test('fake：appendRow 一律丟錯', () => {
+  const env = makeEnv();
+  assert.throws(() => env.records.appendRow(['x']), /appendRow/);
+});
+test('fake 的鎖有狀態：寫入路徑上未持有鎖的寫入、格式、flush 都會被記為違規並丟錯', () => {
+  const env = makeEnv();
+  env.log.guard.enforce = true;
+  assert.throws(() => env.records.getRange(2, 1, 1, 1).setValues([['x']]));
+  assert.throws(() => env.records.insertRowsAfter(1, 1));
+  assert.throws(() => env.records.getRange(2, 1).setNumberFormat('@'));
+  assert.throws(() => env.records.getRangeList(['A2']).setNumberFormat('@'));
+  assert.throws(() => env.ctx.SpreadsheetApp.flush());
+  assert.deepEqual(env.log.guard.violations, ['setValues', 'insertRowsAfter', 'setNumberFormat', 'setNumberFormat', 'flush']);
+  env.log.guard.enforce = false;
+});
+test('寫入路徑零違規；setupSheets（不在鎖內）不受限制', () => {
+  const env = makeEnv();
+  env.records.maxRows = env.records.rows.length;
+  post(env, goodInput());
+  post(env, goodInput({ recordId: uid('523e4567') }));
+  assert.deepEqual(env.log.guard.violations, []);
+  env.ctx.setupSheets();
+  assert.deepEqual(env.log.guard.violations, []);
+});
+test('setupSheets：整欄格式範圍涵蓋第 1 列到 getMaxRows()，之外不設', () => {
+  const env = makeEnv();
+  env.ctx.setupSheets();
+  const max = env.records.getMaxRows();
+  for (const c of TEXT_COLS) {
+    for (const r of [1, 2, 500, max]) assert.equal(env.records.cellFormats[r + ',' + c], '@', r + ',' + c);
+    assert.equal(env.records.cellFormats[(max + 1) + ',' + c], undefined);
+    for (let r = 1; r <= max; r++) assert.equal(env.records.cellFormats[r + ',' + c], '@');
+  }
+  for (const r of [1, max]) assert.equal(env.machines.cellFormats[r + ',1'], '@');
+  assert.equal(env.records.cellFormats['1,2'], undefined);
+});
+test('重複檢查：既有 3 筆以上，重複 ID 在中間列也能擋下', () => {
+  const env = makeEnv();
+  const ids = [uid('623e4567'), uid('723e4567'), uid('823e4567'), uid('923e4567')];
+  for (const id of ids) assert.equal(post(env, goodInput({ recordId: id })).recordId, id);
+  assert.equal(env.records.rows.length, 5);
+  assert.equal(post(env, goodInput({ recordId: ids[1] })).duplicate, true);
+  assert.equal(post(env, goodInput({ recordId: ids[2].toUpperCase() })).duplicate, true);
+  assert.equal(env.records.rows.length, 5);
+});
+test('每筆寫入只有 1 次格式呼叫，且只設 11 個文字欄', () => {
+  const env = makeEnv();
+  const before = env.records.formatCalls;
+  post(env, goodInput());
+  assert.equal(env.records.formatCalls - before, 1);
+  const row = env.records.rows.length;
+  for (const c of TEXT_COLS) assert.equal(env.records.cellFormats[row + ',' + c], '@');
+  for (const c of [2, 8, 9, 10, 11, 12, 13]) assert.equal(env.records.cellFormats[row + ',' + c], undefined, 'col ' + c);
+});
+test('fake：getLastRow 忽略尾端全空白列', () => {
+  const env = makeEnv();
+  env.records.rows.push([], ['', ''], [undefined, null]);
+  assert.equal(env.records.getLastRow(), 1);
+  assert.equal(post(env, goodInput()).ok, true);
+  assert.equal(env.records.rows[1][0], GOOD_ID); // 寫在第 2 列，而非尾端空白列之後
+  assert.equal(env.records.getLastRow(), 2);
+});
