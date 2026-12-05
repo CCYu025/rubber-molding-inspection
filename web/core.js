@@ -517,38 +517,6 @@
     return machine + ' 本次' + (category === '首模' ? '首模' : '巡檢') + (queued ? '已存好' : '已記錄');
   }
 
-  // ---------- 回到頁面重抓品名 ----------
-  // 回傳 newSpecs 中、oldSpecs 沒有的品名（依 normalizeText 比對與去重）
-  function diffProducts(oldSpecs, newSpecs) {
-    var known = {};
-    (Array.isArray(oldSpecs) ? oldSpecs : []).forEach(function (s) {
-      if (isObject(s) && typeof s.product === 'string') known[Logic.normalizeText(s.product)] = true;
-    });
-    var out = [];
-    (Array.isArray(newSpecs) ? newSpecs : []).forEach(function (s) {
-      if (!isObject(s) || typeof s.product !== 'string') return;
-      var k = Logic.normalizeText(s.product);
-      if (k === '' || known[k] === true) return;
-      known[k] = true;
-      out.push(s.product);
-    });
-    return out;
-  }
-
-  // result：{ offline: true }（navigator.onLine 為 false）、{ failed: true }（逾時或抓取失敗）或 { added: [...] }
-  function refreshMessage(result) {
-    if (isObject(result) && result.offline === true) {
-      return { text: '離線，無法更新清單', showRetry: true };
-    }
-    if (!isObject(result) || !Array.isArray(result.added)) {
-      return { text: '無法更新清單', showRetry: true };
-    }
-    var added = result.added;
-    if (added.length === 0) return { text: '還沒看到新品名', showRetry: true };
-    var shown = added.slice(0, 3).join('、');
-    return { text: '新增 ' + added.length + ' 項：' + shown + (added.length > 3 ? ' 等' : ''), showRetry: false };
-  }
-
   // ---------- 草稿 ----------
   var DRAFT_MAX_MS = 60 * 60000;
 
@@ -622,7 +590,185 @@
       (Array.isArray(form.defects) && form.defects.length > 0);
   }
 
-  // ---------- 品名搜尋、連結 ----------
+  // ---------- 2.2 期：新增／更新品名規格 ----------
+  var SPEC_FIELD_ORDER = ['product', 'lower', 'upper', 'registrant', 'confirmUpdate'];
+
+  // 新增畫面的初始狀態。keyword：搜尋框目前的關鍵字；inspector：檢查表單目前選的人員
+  function newSpecDraft(keyword, inspector, uuidFn) {
+    return {
+      requestId: (uuidFn || newUuid)(),
+      product: typeof keyword === 'string' ? keyword.trim() : '',
+      lower: '',
+      upper: '',
+      registrant: typeof inspector === 'string' ? inspector : '',
+      confirmUpdate: false
+    };
+  }
+
+  // 品名欄改變：回新狀態，內容一變就取消「確認更新」
+  function onProductEdit(draft, value) {
+    var v = typeof value === 'string' ? value : '';
+    var next = Object.assign({}, draft, { product: v });
+    if (v !== (draft ? draft.product : '')) next.confirmUpdate = false;
+    return next;
+  }
+
+  // specs：init.specs 陣列，或 { 正規化品名: spec } 物件。inspectors（Set，選填）：沒給時只要求登錄人員非空
+  function specsMap(specs) {
+    var out = {};
+    var list = Array.isArray(specs) ? specs : (isObject(specs) ? Object.keys(specs).map(function (k) { return specs[k]; }) : []);
+    list.forEach(function (s) {
+      if (isObject(s) && typeof s.product === 'string') {
+        var k = Logic.normalizeText(s.product);
+        if (k !== '') out[k] = s;
+      }
+    });
+    return out;
+  }
+
+  function specDraftPayload(draft) {
+    return {
+      action: 'addSpec',
+      requestId: draft.requestId,
+      product: Logic.normalizeText(draft.product),
+      lower: numOrRaw(draft.lower),
+      upper: numOrRaw(draft.upper),
+      registrant: draft.registrant,
+      confirmUpdate: draft.confirmUpdate === true
+    };
+  }
+
+  // 前端檢查。回 { errors:[{field,message}]（依畫面順序、每欄一則）, existing, changeWarn, normalized }
+  // serverExisting（選填）：後端回報的既有規格；本機快取沒有該品名時也當作已存在
+  function specAddCheck(draft, specs, inspectors, serverExisting) {
+    draft = isObject(draft) ? draft : {};
+    var map = specsMap(specs);
+    if (isObject(serverExisting) && typeof serverExisting.product === 'string') {
+      var sk = Logic.normalizeText(serverExisting.product);
+      if (sk !== '' && sk === Logic.normalizeText(draft.product) && !Object.prototype.hasOwnProperty.call(map, sk)) {
+        map[sk] = serverExisting;
+      }
+    }
+    var inspectorSet = inspectors instanceof Set ? inspectors
+      : new Set(typeof draft.registrant === 'string' && draft.registrant !== '' ? [draft.registrant] : []);
+    var r = Logic.validateSpecAdd(specDraftPayload(Object.assign({}, draft, { requestId: DUMMY_ID })), { inspectors: inspectorSet, specs: map });
+    var seen = {};
+    var errors = [];
+    r.errors.forEach(function (e) {
+      if (e.field === 'requestId' || seen[e.field] === true) return;
+      seen[e.field] = true;
+      errors.push(e);
+    });
+    errors.sort(function (a, b) { return SPEC_FIELD_ORDER.indexOf(a.field) - SPEC_FIELD_ORDER.indexOf(b.field); });
+    return {
+      errors: errors,
+      existing: r.existing,
+      changeWarn: draft.confirmUpdate === true && r.warnings.length > 0,
+      normalized: Logic.normalizeText(draft.product)
+    };
+  }
+
+  function buildSpecPayload(draft) {
+    return specDraftPayload(isObject(draft) ? draft : {});
+  }
+
+  // 'ok' | 'rejected' | 'needConfirm' | 'retry'。ok:false 且沒有 errors（伺服器錯誤、忙碌）一律 retry
+  function classifySpecResponse(res) {
+    if (!isObject(res)) return 'retry';
+    if (res.ok === true) return 'ok';
+    if (res.ok === false && Array.isArray(res.errors) && res.errors.length > 0) {
+      var need = res.errors.some(function (e) { return isObject(e) && e.field === 'confirmUpdate'; });
+      return need ? 'needConfirm' : 'rejected';
+    }
+    return 'retry';
+  }
+
+  function postSpec(fetchFn, apiUrl, payload, timeoutMs) {
+    return postSubmit(fetchFn, apiUrl, payload, timeoutMs);
+  }
+
+  // 把新品名（或更新後的規格）併入 init，回新的 init（不改原物件）。品名用正規化鍵取代或加入。
+  function mergeSpec(init, spec) {
+    if (!isObject(init) || !isObject(spec) || typeof spec.product !== 'string') return init;
+    var key = Logic.normalizeText(spec.product);
+    var lower = Logic.parseNumber(spec.lower);
+    var upper = Logic.parseNumber(spec.upper);
+    if (key === '' || lower === null || upper === null) return init;
+    var entry = {
+      product: key,
+      lower: lower,
+      upper: upper,
+      timestamp: typeof spec.timestamp === 'string' ? spec.timestamp : new Date().toISOString(),
+      invalid: lower >= upper
+    };
+    var specs = (Array.isArray(init.specs) ? init.specs : []).filter(function (s) {
+      return !(isObject(s) && typeof s.product === 'string' && Logic.normalizeText(s.product) === key);
+    });
+    specs.push(entry);
+    return Object.assign({}, init, { specs: specs });
+  }
+
+  function fmtMm(n) {
+    var t = String(n);
+    var dot = t.indexOf('.');
+    var dec = dot < 0 ? 0 : t.length - dot - 1;
+    return Number(n).toFixed(Math.max(2, dec));
+  }
+
+  // 浮動提示：「已新增 XXX（1.10 – 1.30 mm）」；原本選了別的品名時加「，已改選」
+  function specToast(spec, updated, switched) {
+    var s = isObject(spec) ? spec : {};
+    return (updated ? '已更新 ' : '已新增 ') + str(s.product) + '（' + fmtMm(s.lower) + ' – ' + fmtMm(s.upper) + ' mm）' +
+      (switched ? '，已改選' : '');
+  }
+
+  // 新增畫面是否有使用者輸入的內容（品名只要和進入時帶入的關鍵字不同、或填了上下限就算）
+  function specDraftHasContent(draft, initialProduct) {
+    if (!isObject(draft)) return false;
+    var init = typeof initialProduct === 'string' ? initialProduct.trim() : '';
+    return str(draft.product).trim() !== init || str(draft.lower).trim() !== '' || str(draft.upper).trim() !== '';
+  }
+
+  // 新增畫面的歷史與返回鍵狀態轉換（純函式，app.js 只負責執行）。
+  // state：{ leavingByCode: 程式自己要離開（已設旗標）, hasContent: 欄位有輸入 }
+  // 程式自己要離開（儲存成功、〔放棄〕、離線畫面〔返回填寫〕、空白時〔取消〕）：設旗標並 history.back()
+  // 已在離開中（旗標已設）就不再 history.back()，避免連續兩次跳出整頁
+  function specNavLeave(state) {
+    if (isObject(state) && state.leavingByCode === true) return { back: false, leavingByCode: true };
+    return { back: true, leavingByCode: true };
+  }
+
+  // 儲存成功（含 duplicate）後的結果。select：使用者仍在新增畫面才改選該品名；已放棄則只併入清單、不改選。
+  // 回傳 { init, product, toast }；回應內容不合理時回 null
+  function applySpecResult(init, currentProduct, res, payload, select) {
+    var key = Logic.normalizeText(payload.product);
+    var hadBefore = Object.prototype.hasOwnProperty.call(buildCtx(init).specs, key);
+    var spec = isObject(res.spec) ? res.spec : {
+      product: key, lower: payload.lower, upper: payload.upper, timestamp: new Date().toISOString()
+    };
+    var merged = mergeSpec(init, spec);
+    if (merged === init) return null;
+    var updated = res.updated === true || (res.duplicate === true && hadBefore);
+    var name = Logic.normalizeText(spec.product);
+    var cur = typeof currentProduct === 'string' ? currentProduct : '';
+    var switched = select === true && cur !== '' && Logic.normalizeText(cur) !== name;
+    var entry = buildCtx(merged).specs[name] || spec;
+    return {
+      init: merged,
+      product: select === true ? name : cur,
+      toast: specToast(entry, updated, switched)
+    };
+  }
+
+  // popstate：旗標為真 → 只回表單並清旗標，不確認；返回鍵＋有內容 → 顯示確認並立刻補 pushState；返回鍵＋空白 → 回表單
+  function specNavOnPop(state) {
+    var st = isObject(state) ? state : {};
+    if (st.leavingByCode === true) return { show: 'form', leavingByCode: false };
+    if (st.hasContent === true) return { confirm: true, push: true, leavingByCode: false };
+    return { show: 'form', leavingByCode: false };
+  }
+
+  // ---------- 品名搜尋 ----------
   function searchProducts(specs, query, limit) {
     var q = Logic.normalizeText(query);
     var max = typeof limit === 'number' ? limit : MAX_SUGGESTIONS;
@@ -633,21 +779,6 @@
     });
     out.sort(function (a, b) { return a.product < b.product ? -1 : a.product > b.product ? 1 : 0; });
     return out.slice(0, max);
-  }
-
-  // 只有 https:// 開頭才當連結
-  function safeFormUrl(url) {
-    if (typeof url !== 'string') return null;
-    var s = url.trim();
-    // 必須明確是 https://，且不含空白、引號、角括號、反斜線（URL 解析器對這些很寬鬆）
-    if (!/^https:\/\/[^\s"'<>\\\/][^\s"'<>\\]*$/i.test(s)) return null;
-    var u;
-    try {
-      u = new URL(s);
-    } catch (e) {
-      return null;
-    }
-    return u.protocol === 'https:' && /^[a-z0-9][a-z0-9.-]*$/i.test(u.hostname) ? u.href : null;
   }
 
   return {
@@ -679,7 +810,20 @@
     createQueue: createQueue,
     flushQueue: flushQueue,
     searchProducts: searchProducts,
-    safeFormUrl: safeFormUrl,
+    SPEC_FIELD_ORDER: SPEC_FIELD_ORDER,
+    newSpecDraft: newSpecDraft,
+    specAddCheck: specAddCheck,
+    onProductEdit: onProductEdit,
+    buildSpecPayload: buildSpecPayload,
+    classifySpecResponse: classifySpecResponse,
+    postSpec: postSpec,
+    mergeSpec: mergeSpec,
+    specToast: specToast,
+    fmtMm: fmtMm,
+    specDraftHasContent: specDraftHasContent,
+    specNavOnPop: specNavOnPop,
+    specNavLeave: specNavLeave,
+    applySpecResult: applySpecResult,
     recentKey: recentKey,
     loadLocalRecent: loadLocalRecent,
     saveLocalRecent: saveLocalRecent,
@@ -687,8 +831,6 @@
     recentLine: recentLine,
     buildSummary: buildSummary,
     doneHeadline: doneHeadline,
-    diffProducts: diffProducts,
-    refreshMessage: refreshMessage,
     draftKey: draftKey,
     saveDraft: saveDraft,
     loadDraft: loadDraft,

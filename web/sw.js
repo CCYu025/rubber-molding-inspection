@@ -4,7 +4,7 @@
  * VERSION 由 scripts/build-web.mjs 依 shell 檔案內容的 hash 自動寫入（請勿手改；npm run build:web）。
  * 啟用時會刪掉舊版快取。
  */
-var VERSION = '9990ab4c1b';
+var VERSION = 'b50164bdb5';
 var CACHE = 'rmi-shell-' + VERSION;
 var SHELL = ['./', 'index.html', 'style.css', 'config.js', 'logic.js', 'core.js', 'app.js'];
 var NETWORK_WAIT_MS = 4000;

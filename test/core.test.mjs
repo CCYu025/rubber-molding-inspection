@@ -541,15 +541,8 @@ test('A2 searchProducts：最多 50 筆', () => {
   assert.equal(core.searchProducts(many, 'p').length, 50);
   assert.equal(core.searchProducts(many, 'p', 5).length, 5);
 });
-test('safeFormUrl：只放行 https://', () => {
-  assert.equal(core.safeFormUrl('https://forms.example.test/x'), 'https://forms.example.test/x');
-  for (const bad of ['javascript:alert(1)', 'http://x.test', 'data:text/html,x', '//x.test', '', '  ', null, undefined, 5,
-    'https://', 'https://a b', ' JAVASCRIPT:alert(1)']) {
-    assert.equal(core.safeFormUrl(bad), null, String(bad));
-  }
-});
 
-// ---------- 第二輪修正：送出流程、拒絕訊息、逾時、safeFormUrl ----------
+// ---------- 第二輪修正：送出流程、拒絕訊息、逾時 ----------
 const neverResolves = () => new Promise(() => {});
 test('A8 classifyResponse：ok:false 帶空陣列 errors → retry（沒有理由的拒絕不進退回區）', () => {
   assert.equal(core.classifyResponse({ ok: false, error: 'x', errors: [] }), 'retry');
@@ -687,21 +680,6 @@ test('A9 送出完整流程：ok → afterSuccess → 新表單缺項回到初�
   assert.equal(core.buildPayload({ ...next, product: 'TEST-A100' }, NOW).recordId, UUID_B);
 });
 
-test('safeFormUrl：用 URL 解析，只接受 https:', () => {
-  assert.equal(core.safeFormUrl(' https://forms.example.test/a?b=1#c '), 'https://forms.example.test/a?b=1#c');
-  for (const bad of ['ftp://x.test', 'HTTP://x.test', 'javascript://x.test/%0aalert(1)', 'vbscript:x', 'https:///x', 'https:x', 'file:///x']) {
-    assert.equal(core.safeFormUrl(bad), null, bad);
-  }
-});
-test('safeFormUrl：夾帶引號等字元的字串，結果為 null 或已被編碼（不含未跳脫的 " 與空白）', () => {
-  for (const s of ['https://a.b"onmouseover=x', 'https://a.b/"onmouseover=x', 'https://a.b/x y"<z>']) {
-    const r = core.safeFormUrl(s);
-    assert.ok(r === null || (r.startsWith('https://') && !/["<> ]/.test(r)), s + ' → ' + r);
-  }
-});
-test('safeFormUrl：大寫協定正規化為小寫 https', () => {
-  assert.equal(core.safeFormUrl('HTTPS://Forms.Example.test/x'), 'https://forms.example.test/x');
-});
 
 // ================= 2.1 期 =================
 const T0 = Date.parse('2026-12-05T02:00:00Z');
@@ -829,29 +807,6 @@ test('doneHeadline：首模、巡檢、已記錄、已存好', () => {
   assert.equal(core.doneHeadline('G1', '巡檢', true), 'G1 本次巡檢已存好');
 });
 
-// ---------- diffProducts / refreshMessage ----------
-const specsOf = (...names) => names.map((p) => ({ product: p, lower: 1, upper: 2 }));
-test('diffProducts：沒有新增、新增 1 項、大小寫與全形視為同一品名、新清單內重複只算一次', () => {
-  assert.deepEqual(core.diffProducts(specsOf('A', 'B'), specsOf('A', 'B')), []);
-  assert.deepEqual(core.diffProducts(specsOf('A'), specsOf('A', 'NEW-1')), ['NEW-1']);
-  assert.deepEqual(core.diffProducts(specsOf('abc-1'), specsOf('ＡＢＣ-1', 'Abc-1')), []);
-  assert.deepEqual(core.diffProducts(specsOf('A'), specsOf('x1', 'X1', 'X１')), ['x1']);
-});
-test('diffProducts：壞資料不拋錯', () => {
-  assert.deepEqual(core.diffProducts(undefined, [null, { product: 5 }, { product: ' ' }, { product: 'Z' }]), ['Z']);
-  assert.deepEqual(core.diffProducts(specsOf('A'), undefined), []);
-});
-test('refreshMessage：新增 0 項（顯示重新整理）、1 項、3 項、4 項（列 3 個加「等」）', () => {
-  assert.deepEqual(core.refreshMessage({ added: [] }), { text: '還沒看到新品名', showRetry: true });
-  assert.deepEqual(core.refreshMessage({ added: ['A'] }), { text: '新增 1 項：A', showRetry: false });
-  assert.equal(core.refreshMessage({ added: ['A', 'B', 'C'] }).text, '新增 3 項：A、B、C');
-  assert.equal(core.refreshMessage({ added: ['A', 'B', 'C', 'D'] }).text, '新增 4 項：A、B、C 等');
-});
-test('refreshMessage：離線 → 「離線，無法更新清單」；逾時或失敗、壞資料 → 「無法更新清單」；都附重新整理', () => {
-  assert.deepEqual(core.refreshMessage({ offline: true }), { text: '離線，無法更新清單', showRetry: true });
-  assert.deepEqual(core.refreshMessage({ failed: true }), { text: '無法更新清單', showRetry: true });
-  assert.deepEqual(core.refreshMessage(null), { text: '無法更新清單', showRetry: true });
-});
 
 // ---------- 草稿 ----------
 const MIN_MS = 60000;
@@ -976,4 +931,254 @@ test('resetForNext 保留機台、人員、類別、模號，不保留品名（�
   assert.equal(n.product, '');
   assert.equal(n.mold, 'twg-10');
   assert.equal(n.recordId, UUID_B);
+});
+
+// ================= 2.2 期：新增品名規格 =================
+const U3 = uid('3');
+const U4 = uid('4');
+const draftOf = (over = {}) => ({ ...core.newSpecDraft('', '測試員A', () => U3), ...over });
+
+test('newSpecDraft：初始狀態、帶入關鍵字與人員、requestId 由 uuidFn 產生', () => {
+  assert.deepEqual(core.newSpecDraft('  twg ', '測試員A', () => U3),
+    { requestId: U3, product: 'twg', lower: '', upper: '', registrant: '測試員A', confirmUpdate: false });
+  assert.deepEqual(core.newSpecDraft(undefined, undefined, () => U4),
+    { requestId: U4, product: '', lower: '', upper: '', registrant: '', confirmUpdate: false });
+});
+test('newSpecDraft：未給 uuidFn 時用 crypto.randomUUID', () => {
+  assert.match(core.newSpecDraft('', '', undefined).requestId, /^[0-9a-f-]{36}$/);
+});
+test('onProductEdit：品名改變取消勾選；沒改變保留；不改原物件', () => {
+  const d = draftOf({ product: 'TEST-A100', confirmUpdate: true });
+  const same = core.onProductEdit(d, 'TEST-A100');
+  assert.equal(same.confirmUpdate, true);
+  const n = core.onProductEdit(d, 'TEST-A10');
+  assert.equal(n.confirmUpdate, false);
+  assert.equal(n.product, 'TEST-A10');
+  assert.equal(d.confirmUpdate, true);
+  assert.equal(d.product, 'TEST-A100');
+  assert.equal(core.onProductEdit(d, 'test-a100').confirmUpdate, false); // 只要字串變了就取消
+  assert.equal(core.onProductEdit(d, 'TEST-A100').lower, '');
+});
+test('specAddCheck：新品名全部正確 → 沒有錯誤、existing null、normalized', () => {
+  const r = core.specAddCheck(draftOf({ product: ' ｎｅｗ-1', lower: '1.1', upper: '1.3' }), INIT.specs);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.existing, null);
+  assert.equal(r.changeWarn, false);
+  assert.equal(r.normalized, 'NEW-1');
+});
+test('specAddCheck：空白草稿 → 品名、下限、上限都有錯，依畫面順序，不含 requestId', () => {
+  const r = core.specAddCheck(draftOf({ registrant: '' }), INIT.specs);
+  assert.deepEqual(r.errors.map((e) => e.field), ['product', 'lower', 'upper', 'registrant']);
+  assert.match(r.errors[0].message, /品名只能用英數字/);
+});
+test('specAddCheck：requestId 壞掉也不影響前端檢查', () => {
+  const r = core.specAddCheck(draftOf({ requestId: 'x', product: 'N1', lower: '1', upper: '2' }), INIT.specs);
+  assert.deepEqual(r.errors, []);
+});
+test('specAddCheck：已存在（大小寫全形視同）→ existing、未勾選時有 confirmUpdate 錯誤；勾選後通過', () => {
+  const d = draftOf({ product: 'ｔｅｓｔ-a100', lower: '1.8', upper: '2' });
+  const r = core.specAddCheck(d, INIT.specs);
+  assert.equal(r.existing.product, 'TEST-A100');
+  assert.equal(r.existing.lower, 1.75);
+  assert.deepEqual(r.errors.map((e) => e.field), ['confirmUpdate']);
+  const ok = core.specAddCheck({ ...d, confirmUpdate: true }, INIT.specs);
+  assert.deepEqual(ok.errors, []);
+  assert.equal(ok.changeWarn, false);
+});
+test('specAddCheck：變動 > 20% 只在勾選後 changeWarn；不擋', () => {
+  const d = draftOf({ product: 'TEST-A100', lower: '1.2', upper: '1.95' });
+  assert.equal(core.specAddCheck(d, INIT.specs).changeWarn, false);
+  const c = core.specAddCheck({ ...d, confirmUpdate: true }, INIT.specs);
+  assert.equal(c.changeWarn, true);
+  assert.deepEqual(c.errors, []);
+});
+test('specAddCheck：下限 ≥ 上限 → lower 與 upper 都有錯；既有中文舊品名可更新；specs 可為物件', () => {
+  const r = core.specAddCheck(draftOf({ product: 'N1', lower: '2', upper: '2' }), INIT.specs);
+  assert.deepEqual(r.errors.map((e) => e.field), ['lower', 'upper']);
+  const old = { 舊品名: { product: '舊品名', lower: 1, upper: 2, timestamp: '2026-12-01T00:00:00.000Z' } };
+  const u = core.specAddCheck(draftOf({ product: '舊品名', lower: '1', upper: '2', confirmUpdate: true }), old);
+  assert.deepEqual(u.errors, []);
+  assert.equal(core.specAddCheck(draftOf({ product: '新中文', lower: '1', upper: '2' }), old).errors[0].field, 'product');
+});
+test('specAddCheck：給 inspectors 時，不在名單的登錄人員有錯', () => {
+  const r = core.specAddCheck(draftOf({ product: 'N1', lower: '1', upper: '2', registrant: '路人' }), INIT.specs, new Set(['測試員A']));
+  assert.deepEqual(r.errors.map((e) => e.field), ['registrant']);
+});
+test('specAddCheck：壞資料不拋錯', () => {
+  assert.doesNotThrow(() => core.specAddCheck(null, undefined));
+  assert.ok(core.specAddCheck(null, null).errors.length > 0);
+});
+test('buildSpecPayload：欄位、數字轉換、品名正規化、confirmUpdate 只認 true', () => {
+  const p = core.buildSpecPayload(draftOf({ product: ' ｎew-1 ', lower: '1.10', upper: '１．３', confirmUpdate: true }));
+  assert.deepEqual(p, { action: 'addSpec', requestId: U3, product: 'NEW-1', lower: 1.1, upper: 1.3, registrant: '測試員A', confirmUpdate: true });
+  assert.equal(core.buildSpecPayload(draftOf({ confirmUpdate: 'yes' })).confirmUpdate, false);
+  assert.equal(core.buildSpecPayload(draftOf({ lower: 'abc' })).lower, 'abc');
+});
+test('buildSpecPayload：同一草稿重送沿用同一個 requestId', () => {
+  const d = draftOf();
+  assert.equal(core.buildSpecPayload(d).requestId, core.buildSpecPayload(d).requestId);
+});
+test('classifySpecResponse：ok / rejected / needConfirm / retry', () => {
+  assert.equal(core.classifySpecResponse({ ok: true, spec: {} }), 'ok');
+  assert.equal(core.classifySpecResponse({ ok: true, duplicate: true }), 'ok');
+  assert.equal(core.classifySpecResponse({ ok: false, errors: [{ field: 'product', message: 'x' }] }), 'rejected');
+  assert.equal(core.classifySpecResponse({ ok: false, errors: [{ field: 'confirmUpdate', message: 'x' }], existing: {} }), 'needConfirm');
+  assert.equal(core.classifySpecResponse({ ok: false, errors: [{ field: 'lower', message: 'x' }, { field: 'confirmUpdate', message: 'y' }] }), 'needConfirm');
+  assert.equal(core.classifySpecResponse({ ok: false, error: '伺服器錯誤，請稍後再試' }), 'retry');
+  assert.equal(core.classifySpecResponse({ ok: false, errors: [] }), 'retry');
+  assert.equal(core.classifySpecResponse({ ok: false }), 'retry');
+  for (const bad of [null, undefined, 'x', 5, [], { ok: 'true' }]) assert.equal(core.classifySpecResponse(bad), 'retry', String(bad));
+});
+test('mergeSpec：新品名加入、既有品名（含大小寫全形不同）取代，不改原 init', () => {
+  const before = JSON.stringify(INIT);
+  const add = core.mergeSpec(INIT, { product: 'NEW-1', lower: 1.1, upper: 1.3, timestamp: '2026-12-05T02:00:00.000Z', invalid: false });
+  assert.equal(add.specs.length, 4);
+  assert.deepEqual(add.specs.find((s) => s.product === 'NEW-1'), { product: 'NEW-1', lower: 1.1, upper: 1.3, timestamp: '2026-12-05T02:00:00.000Z', invalid: false });
+  assert.equal(add.machine, 'H2');
+  assert.deepEqual(add.inspectors, INIT.inspectors);
+  const rep = core.mergeSpec(INIT, { product: 'ｔest-a100', lower: 1.8, upper: 2, timestamp: '2026-12-05T02:00:00.000Z' });
+  assert.equal(rep.specs.length, 3);
+  assert.equal(rep.specs.filter((s) => s.product === 'TEST-A100').length, 1);
+  assert.equal(rep.specs.find((s) => s.product === 'TEST-A100').lower, 1.8);
+  assert.equal(JSON.stringify(INIT), before);
+});
+test('mergeSpec：以正規化鍵存放；合併後 buildCtx 與 classifyInit 可用；壞輸入回原 init', () => {
+  const m = core.mergeSpec(INIT, { product: ' ｎew-2 ', lower: '1', upper: '2', timestamp: '2026-12-05T02:00:00.000Z' });
+  assert.ok(m.specs.some((s) => s.product === 'NEW-2'));
+  assert.ok(core.buildCtx(m).specs['NEW-2']);
+  assert.equal(core.classifyInit(m), 'ok');
+  assert.equal(core.mergeSpec(INIT, null), INIT);
+  assert.equal(core.mergeSpec(INIT, { product: '', lower: 1, upper: 2 }), INIT);
+  assert.equal(core.mergeSpec(INIT, { product: 'X', lower: 'a', upper: 2 }), INIT);
+  assert.equal(core.mergeSpec(null, { product: 'X', lower: 1, upper: 2 }), null);
+  assert.equal(core.mergeSpec(INIT, { product: 'BAD', lower: 3, upper: 2 }).specs.find((s) => s.product === 'BAD').invalid, true);
+});
+test('mergeSpec：結果可被 saveCache／loadCache 往返', () => {
+  const s = fakeStorage();
+  const m = core.mergeSpec(INIT, { product: 'NEW-1', lower: 1.1, upper: 1.3, timestamp: '2026-12-05T02:00:00.000Z' });
+  core.saveCache(s, 'H2', m, 1000);
+  assert.ok(core.loadCache(s, 'H2').init.specs.some((x) => x.product === 'NEW-1'));
+});
+test('specToast：新增、更新、改選；數字至少兩位小數', () => {
+  const sp = { product: 'NEW-1', lower: 1.1, upper: 1.3 };
+  assert.equal(core.specToast(sp, false, false), '已新增 NEW-1（1.10 – 1.30 mm）');
+  assert.equal(core.specToast(sp, true, false), '已更新 NEW-1（1.10 – 1.30 mm）');
+  assert.equal(core.specToast(sp, false, true), '已新增 NEW-1（1.10 – 1.30 mm），已改選');
+  assert.equal(core.specToast(sp, true, true), '已更新 NEW-1（1.10 – 1.30 mm），已改選');
+  assert.equal(core.specToast({ product: 'A', lower: 1.125, upper: 2 }, false, false), '已新增 A（1.125 – 2.00 mm）');
+});
+test('specDraftHasContent：帶入的關鍵字不算輸入；改品名或填上下限才算', () => {
+  assert.equal(core.specDraftHasContent(draftOf({ product: 'ABC' }), 'ABC'), false);
+  assert.equal(core.specDraftHasContent(draftOf({ product: 'ABC' }), ' ABC '), false);
+  assert.equal(core.specDraftHasContent(draftOf({ product: 'ABCD' }), 'ABC'), true);
+  assert.equal(core.specDraftHasContent(draftOf({ product: '' }), 'ABC'), true);
+  assert.equal(core.specDraftHasContent(draftOf({ product: '', lower: '1' }), ''), true);
+  assert.equal(core.specDraftHasContent(draftOf({ upper: '2' }), ''), true);
+  assert.equal(core.specDraftHasContent(draftOf(), ''), false);
+  assert.equal(core.specDraftHasContent(null, ''), false);
+});
+
+// 返回鍵狀態機
+test('specNavLeave：程式自己離開 → 設旗標並 history.back()', () => {
+  assert.deepEqual(core.specNavLeave({ hasContent: true }), { back: true, leavingByCode: true });
+  assert.deepEqual(core.specNavLeave({ hasContent: false }), { back: true, leavingByCode: true });
+});
+test('specNavOnPop：程式離開（旗標為真）→ 只回表單並清旗標，即使有內容也不確認', () => {
+  assert.deepEqual(core.specNavOnPop({ leavingByCode: true, hasContent: true }), { show: 'form', leavingByCode: false });
+  assert.deepEqual(core.specNavOnPop({ leavingByCode: true, hasContent: false }), { show: 'form', leavingByCode: false });
+});
+test('specNavOnPop：返回鍵＋有內容 → 顯示確認並補 pushState；返回鍵＋空白 → 回表單', () => {
+  assert.deepEqual(core.specNavOnPop({ leavingByCode: false, hasContent: true }), { confirm: true, push: true, leavingByCode: false });
+  assert.deepEqual(core.specNavOnPop({ leavingByCode: false, hasContent: false }), { show: 'form', leavingByCode: false });
+  assert.deepEqual(core.specNavOnPop({}), { show: 'form', leavingByCode: false });
+  assert.deepEqual(core.specNavOnPop(undefined), { show: 'form', leavingByCode: false });
+});
+test('返回鍵流程模擬：繼續編輯後再按返回鍵仍會確認；選〔放棄〕走程式離開；儲存成功不確認', () => {
+  // 模擬瀏覽器歷史：stack 長度 2（表單、新增畫面）
+  let stack = 2; let flag = false; const st = (hasContent) => ({ leavingByCode: flag, hasContent });
+  const pop = (hasContent) => { stack--; const a = core.specNavOnPop(st(hasContent)); flag = a.leavingByCode; if (a.push) stack++; return a; };
+  const leave = (hasContent) => { const a = core.specNavLeave(st(hasContent)); flag = a.leavingByCode; if (a.back) { return pop(hasContent); } };
+  // 使用者按返回鍵兩次，每次都被補回
+  assert.equal(pop(true).confirm, true); assert.equal(stack, 2);
+  assert.equal(pop(true).confirm, true); assert.equal(stack, 2);
+  // 選〔放棄〕：程式離開，不再確認，歷史回到 1
+  assert.equal(leave(true).show, 'form'); assert.equal(stack, 1); assert.equal(flag, false);
+  // 新一輪：進入（stack 2），儲存成功（有內容）→ 程式離開不確認
+  stack = 2; assert.equal(leave(true).show, 'form'); assert.equal(stack, 1);
+  // 空白時按返回鍵直接回表單
+  stack = 2; assert.equal(pop(false).show, 'form'); assert.equal(stack, 1);
+});
+test('postSpec：以 text/plain POST 送出 JSON，逾時／非 JSON 回 null', async () => {
+  let seen = null;
+  const ok = await within(core.postSpec(async (url, o) => { seen = { url, o }; return { text: async () => '{"ok":true}' }; }, 'https://x.test/exec', { a: 1 }, 100));
+  assert.deepEqual(ok, { ok: true });
+  assert.equal(seen.o.method, 'POST');
+  assert.equal(seen.o.headers['Content-Type'], 'text/plain;charset=utf-8');
+  assert.equal(seen.o.body, '{"a":1}');
+  assert.equal(await within(core.postSpec(async () => ({ text: async () => '<html>' }), 'u', {}, 100)), null);
+  assert.equal(await within(core.postSpec(async () => { throw new Error('net'); }, 'u', {}, 100)), null);
+  assert.equal(await within(core.postSpec((u, o) => new Promise((_, rej) => o.signal.addEventListener('abort', () => rej(new Error('abort')))), 'u', {}, 20)), null);
+});
+test('2.2 已移除：diffProducts、refreshMessage、safeFormUrl 不再匯出', () => {
+  for (const k of ['diffProducts', 'refreshMessage', 'safeFormUrl']) assert.equal(core[k], undefined, k);
+});
+
+// ---------- 2.2 期 L2 修正 ----------
+test('specNavLeave：已在離開中（旗標已設）不再 history.back()（重入防護）', () => {
+  assert.deepEqual(core.specNavLeave({ leavingByCode: true, hasContent: true }), { back: false, leavingByCode: true });
+  assert.deepEqual(core.specNavLeave({ leavingByCode: false }), { back: true, leavingByCode: true });
+  // 同一事件迴圈連續呼叫兩次：只會 back 一次
+  let flag = false; let backs = 0;
+  for (let i = 0; i < 3; i++) { const a = core.specNavLeave({ leavingByCode: flag }); flag = a.leavingByCode; if (a.back) backs++; }
+  assert.equal(backs, 1);
+});
+test('specAddCheck：後端回報已存在（本機快取沒有）→ existing、changeWarn、confirmUpdate 錯誤', () => {
+  const server = { product: 'NEW-SRV', lower: 2, upper: 3, timestamp: '2026-12-05T00:00:00.000Z' };
+  const d = draftOf({ product: 'new-srv', lower: '1', upper: '3' });
+  const noConfirm = core.specAddCheck(d, INIT.specs, undefined, server);
+  assert.equal(noConfirm.existing.product, 'NEW-SRV');
+  assert.deepEqual(noConfirm.errors.map((e) => e.field), ['confirmUpdate']);
+  assert.equal(noConfirm.changeWarn, false); // 未勾選不警告
+  const c = core.specAddCheck({ ...d, confirmUpdate: true }, INIT.specs, undefined, server);
+  assert.deepEqual(c.errors, []);
+  assert.equal(c.changeWarn, true); // 下限 2 → 1 ＝ -50%
+  assert.equal(core.specAddCheck({ ...d, lower: '1.9', confirmUpdate: true }, INIT.specs, undefined, server).changeWarn, false);
+  // 品名改掉後，後端回報的 existing 不再適用
+  assert.equal(core.specAddCheck({ ...d, product: 'OTHER', confirmUpdate: true }, INIT.specs, undefined, server).existing, null);
+  // 沒給 serverExisting 時行為不變
+  assert.equal(core.specAddCheck({ ...d, confirmUpdate: true }, INIT.specs).existing, null);
+});
+test('specAddCheck：後端回報的既有舊品名（中文）可更新，不套 PRODUCT_RE', () => {
+  const server = { product: '舊品名', lower: 1, upper: 2, timestamp: '2026-12-01T00:00:00.000Z' };
+  const r = core.specAddCheck(draftOf({ product: '舊品名', lower: '1', upper: '2', confirmUpdate: true }), INIT.specs, undefined, server);
+  assert.deepEqual(r.errors, []);
+});
+test('applySpecResult：仍在畫面上 → 改選新品名並提示「，已改選」', () => {
+  const payload = { product: 'NEW-1', lower: 1.1, upper: 1.3 };
+  const res = { ok: true, updated: false, spec: { product: 'NEW-1', lower: 1.1, upper: 1.3, timestamp: '2026-12-05T02:00:00.000Z', invalid: false } };
+  const r = core.applySpecResult(INIT, 'TEST-A100', res, payload, true);
+  assert.equal(r.product, 'NEW-1');
+  assert.equal(r.toast, '已新增 NEW-1（1.10 – 1.30 mm），已改選');
+  assert.ok(r.init.specs.some((s) => s.product === 'NEW-1'));
+  assert.equal(core.applySpecResult(INIT, '', res, payload, true).toast, '已新增 NEW-1（1.10 – 1.30 mm）');
+});
+test('applySpecResult：已放棄（select=false）→ 併入清單與提示，但不改選、不提「已改選」', () => {
+  const payload = { product: 'TEST-A100', lower: 1.8, upper: 2 };
+  const res = { ok: true, updated: true, spec: { product: 'TEST-A100', lower: 1.8, upper: 2, timestamp: '2026-12-05T02:00:00.000Z' } };
+  const r = core.applySpecResult(INIT, 'TEST-B200', res, payload, false);
+  assert.equal(r.product, 'TEST-B200');
+  assert.equal(r.toast, '已更新 TEST-A100（1.80 – 2.00 mm）');
+  assert.equal(r.init.specs.find((s) => s.product === 'TEST-A100').lower, 1.8);
+  assert.equal(core.applySpecResult(INIT, '', res, payload, false).product, '');
+});
+test('applySpecResult：duplicate 沒有 spec → 用 payload；本機已有該品名視為更新；壞回應回 null；可存快取', () => {
+  const payload = { product: 'test-a100', lower: 1.8, upper: 2 };
+  const r = core.applySpecResult(INIT, '', { ok: true, duplicate: true }, payload, false);
+  assert.equal(r.toast, '已更新 TEST-A100（1.80 – 2.00 mm）');
+  const n = core.applySpecResult(INIT, '', { ok: true, duplicate: true }, { product: 'BRAND-NEW', lower: 1, upper: 2 }, false);
+  assert.match(n.toast, /^已新增 BRAND-NEW/);
+  assert.equal(core.applySpecResult(INIT, '', { ok: true, spec: { product: 'X', lower: 'a', upper: 2 } }, { product: 'X', lower: 1, upper: 2 }, false), null);
+  const s = fakeStorage();
+  core.saveCache(s, 'H2', n.init, 1);
+  assert.ok(core.loadCache(s, 'H2').init.specs.some((x) => x.product === 'BRAND-NEW'));
 });

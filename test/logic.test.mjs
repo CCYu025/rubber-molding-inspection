@@ -246,7 +246,7 @@ test('A7/A10：buildRecordRow 欄位順序、外觀以「、」連接、含規�
   const row = L.buildRecordRow(v, spec, t);
   assert.equal(row.length, L.RECORD_HEADERS.length);
   assert.deepEqual(row, [UUID, t, 'H2', '測試甲', '巡檢', 'M1', 'ABC-1', 150, 148, 1.8, 1.5, 2,
-    new Date('2026-12-01T00:00:00.000Z'), '針孔拉傷、塞孔', 'OK', '有', '無', '2026-12-04T09:30:00+08:00']);
+    new Date('2026-12-01T00:00:00.000Z'), '針孔拉傷、塞孔', 'OK', '有', '無', '2026-12-04 09:30:00']);
 });
 test('A7：buildRecordRow 無外觀 → 空字串', () => {
   const v = L.validateSubmission(input(), ctx()).value;
@@ -410,4 +410,172 @@ test('findRecent：與 buildRecordRow 往返（escapeCell 後再還原）', () =
   const row = L.buildRecordRow(v, { lower: 1, upper: 2, timestamp: '2026-12-03T01:00:00.000Z' }, new Date(NOW_MS - 60000));
   assert.equal(row[5], "'-5");
   assert.equal(FR([row])[0].mold, '-5');
+});
+
+// ---------- 2.2 期：clientTimeText ----------
+test('clientTimeText：UTC 加 8 小時、補零', () => {
+  assert.equal(L.clientTimeText('2026-12-05T01:42:22.118Z'), '2026-12-05 09:42:22');
+  assert.equal(L.clientTimeText('2026-01-02T00:03:04Z'), '2026-01-02 08:03:04');
+});
+test('clientTimeText：跨日、跨月、跨年', () => {
+  assert.equal(L.clientTimeText('2026-12-05T16:30:00Z'), '2026-12-06 00:30:00');
+  assert.equal(L.clientTimeText('2026-12-31T16:00:00Z'), '2027-01-01 00:00:00');
+  assert.equal(L.clientTimeText('2026-02-28T23:59:59Z'), '2026-03-01 07:59:59');
+});
+test('clientTimeText：帶 +08:00 的輸入（同一時刻）、其他時區', () => {
+  assert.equal(L.clientTimeText('2026-12-05T09:42:22+08:00'), '2026-12-05 09:42:22');
+  assert.equal(L.clientTimeText('2026-12-05T00:00:00+09:00'), '2026-12-04 23:00:00');
+});
+test('clientTimeText：無法解析或非字串回原值', () => {
+  assert.equal(L.clientTimeText('不是時間'), '不是時間');
+  assert.equal(L.clientTimeText(''), '');
+  assert.equal(L.clientTimeText(undefined), undefined);
+});
+test('buildRecordRow：最後一欄是台灣時間文字，不是 ISO', () => {
+  const v = L.validateSubmission(input({ clientTime: '2026-12-05T01:42:22.118Z' }), ctx()).value;
+  const row = L.buildRecordRow(v, spec, new Date());
+  assert.equal(row[17], '2026-12-05 09:42:22');
+  assert.ok(!/Z$/.test(row[17]));
+});
+test('validateSubmission：clientTime 仍要求 ISO 8601', () => {
+  assert.deepEqual(fieldsOf(L.validateSubmission(input({ clientTime: '2026-12-05 09:42:22' }), ctx())), ['clientTime']);
+  assert.equal(L.validateSubmission(input({ clientTime: '2026-12-05T01:42:22Z' }), ctx()).ok, true);
+});
+
+// ---------- 2.2 期：validateSpecAdd ----------
+const RID = uid('323e4567');
+const specCtx = (extraSpecs = [], inspectors = ['測試甲']) => ({
+  inspectors: new Set(inspectors),
+  specs: L.latestSpecs([
+    [new Date('2026-12-04T00:00:00Z'), 'TEST-A100', 1.75, 1.95],
+    [new Date('2026-12-01T00:00:00Z'), '舊品名 中文', 1, 2],
+    [new Date('2026-12-01T00:00:00Z'), 'OLD PRODUCT', 1, 2],
+    ...extraSpecs,
+  ]).specs,
+});
+const specIn = (extra = {}) => ({
+  action: 'addSpec', requestId: RID, product: 'NEW-1', lower: '1.1', upper: '1.3', registrant: '測試甲', confirmUpdate: false, ...extra,
+});
+test('validateSpecAdd：新品名通過，value 正規化、updated=false', () => {
+  const r = L.validateSpecAdd(specIn({ product: ' ｎｅｗ-1 ' }), specCtx());
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.value, { requestId: RID, product: 'NEW-1', lower: 1.1, upper: 1.3, registrant: '測試甲', updated: false });
+  assert.equal(r.existing, null);
+  assert.deepEqual(r.warnings, []);
+});
+test('validateSpecAdd：requestId 格式', () => {
+  for (const bad of [undefined, '', 'abc', 123, RID.slice(1)]) {
+    assert.deepEqual(fieldsOf(L.validateSpecAdd(specIn({ requestId: bad }), specCtx())), ['requestId'], String(bad));
+  }
+  assert.equal(L.validateSpecAdd(specIn({ requestId: RID.toUpperCase() }), specCtx()).value.requestId, RID);
+});
+test('validateSpecAdd：PRODUCT_RE 允許與拒絕', () => {
+  for (const ok of ['A', '0', 'AB-1_2.3/4(5)', 'A'.repeat(40), 'twg-12h8']) {
+    assert.equal(L.validateSpecAdd(specIn({ product: ok }), specCtx()).ok, true, ok);
+  }
+  for (const bad of ['', '   ', '-A', '_A', 'A B', 'A'.repeat(41), '中文', 'A+B', '=1+1', '<img onerror=x>', 'A,B', 'A​B', 'A\nB', null, 5]) {
+    const r = L.validateSpecAdd(specIn({ product: bad }), specCtx());
+    assert.deepEqual(fieldsOf(r), ['product'], JSON.stringify(bad));
+    assert.match(r.errors[0].message, /品名只能用英數字/);
+  }
+});
+test('validateSpecAdd：全形與小寫正規化後套規則（全形英數可通過）', () => {
+  const r = L.validateSpecAdd(specIn({ product: 'ＴＷＧ－１２ｈ８' }), specCtx());
+  assert.equal(r.ok, true);
+  assert.equal(r.value.product, 'TWG-12H8');
+});
+test('validateSpecAdd：既有中文或含空白的舊品名可更新（需確認）；同字串當新品名被拒', () => {
+  const upd = L.validateSpecAdd(specIn({ product: '舊品名 中文', confirmUpdate: true }), specCtx());
+  assert.equal(upd.ok, true);
+  assert.equal(upd.value.product, '舊品名 中文');
+  assert.equal(upd.value.updated, true);
+  assert.equal(L.validateSpecAdd(specIn({ product: 'old product', confirmUpdate: true }), specCtx()).ok, true);
+  const fresh = L.validateSpecAdd(specIn({ product: '另一個 中文' }), specCtx());
+  assert.deepEqual(fieldsOf(fresh), ['product']);
+});
+test('validateSpecAdd：既有品名例外只放寬 PRODUCT_RE，仍擋控制字元與超過 60 字', () => {
+  const longName = 'L'.repeat(61);
+  const bad = L.validateSpecAdd(specIn({ product: 'X​Y', confirmUpdate: true }), specCtx([[new Date('2026-12-01T00:00:00Z'), 'X​Y', 1, 2]]));
+  assert.ok(fieldsOf(bad).includes('product'));
+  const lg = L.validateSpecAdd(specIn({ product: longName, confirmUpdate: true }), specCtx([[new Date('2026-12-01T00:00:00Z'), longName, 1, 2]]));
+  assert.ok(fieldsOf(lg).includes('product'));
+  const ok60 = 'L'.repeat(60);
+  assert.equal(L.validateSpecAdd(specIn({ product: ok60, confirmUpdate: true }), specCtx([[new Date('2026-12-01T00:00:00Z'), ok60, 1, 2]])).ok, true);
+});
+test('validateSpecAdd：已存在且未確認 → confirmUpdate 錯誤並附 existing（最新規格）', () => {
+  const r = L.validateSpecAdd(specIn({ product: 'test-a100' }), specCtx());
+  assert.equal(r.ok, false);
+  assert.deepEqual(fieldsOf(r), ['confirmUpdate']);
+  assert.equal(r.value, null);
+  assert.equal(r.existing.product, 'TEST-A100');
+  assert.equal(r.existing.lower, 1.75);
+  assert.equal(r.existing.upper, 1.95);
+  assert.equal(r.existing.timestamp, '2026-12-04T00:00:00.000Z');
+  for (const c of [false, undefined, 'true', 1, null]) {
+    assert.deepEqual(fieldsOf(L.validateSpecAdd(specIn({ product: 'TEST-A100', confirmUpdate: c }), specCtx())), ['confirmUpdate'], String(c));
+  }
+});
+test('validateSpecAdd：已存在且 confirmUpdate=true → 通過，updated=true', () => {
+  const r = L.validateSpecAdd(specIn({ product: 'TEST-A100', lower: 1.8, upper: 2, confirmUpdate: true }), specCtx());
+  assert.equal(r.ok, true);
+  assert.equal(r.value.updated, true);
+  assert.deepEqual(r.warnings, []);
+});
+test('validateSpecAdd：變動超過 20% 附 warnings（上下限任一、邊界不含 20%）', () => {
+  const w = (lower, upper) => L.validateSpecAdd(specIn({ product: 'TEST-A100', lower, upper, confirmUpdate: true }), specCtx());
+  assert.deepEqual(w(1.75, 2.5).warnings, ['厚度規格變動超過 20%']); // 上限 +28%
+  assert.deepEqual(w(1.2, 1.95).warnings, ['厚度規格變動超過 20%']); // 下限 -31%
+  assert.deepEqual(w(1.8, 2).warnings, []);
+  assert.equal(w(1.75, 2.34).warnings.length, 0); // 上限 +20%（不含）
+  assert.equal(w(1.75, 2.35).warnings.length, 1);
+  assert.equal(L.validateSpecAdd(specIn({ product: 'NEW-1' }), specCtx()).warnings.length, 0);
+  assert.equal(L.SPEC_CHANGE_WARN_RATIO, 0.2);
+});
+test('validateSpecAdd：上下限規則', () => {
+  const f = (lower, upper) => fieldsOf(L.validateSpecAdd(specIn({ lower, upper }), specCtx()));
+  assert.deepEqual(f('abc', '2'), ['lower']);
+  assert.deepEqual(f('1', ''), ['upper']);
+  assert.deepEqual(f('0', '2'), ['lower']);
+  assert.deepEqual(f('-1', '2'), ['lower']);
+  assert.deepEqual(f('2', '2'), ['lower', 'upper']); // 下限必須小於上限（等於也不行）
+  assert.deepEqual(f('3', '2'), ['lower', 'upper']);
+  assert.deepEqual(f('1', '50.001'), ['upper']);
+  assert.deepEqual(f('1.2345', '2'), ['lower']);
+  assert.deepEqual(f('1', '2.0001'), ['upper']);
+  assert.deepEqual(f('1', '50'), []);
+  assert.deepEqual(f('0.001', '50'), []);
+  assert.deepEqual(f('１．２５', '２．５'), []); // 全形
+  assert.deepEqual(f(1.1, 1.3), []);
+  assert.deepEqual(f('1e1', '20'), ['lower']);
+  assert.deepEqual(f(NaN, Infinity), ['lower', 'upper']);
+});
+test('validateSpecAdd：登錄人員必須啟用', () => {
+  assert.deepEqual(fieldsOf(L.validateSpecAdd(specIn({ registrant: '測試乙' }), specCtx())), ['registrant']);
+  assert.deepEqual(fieldsOf(L.validateSpecAdd(specIn({ registrant: '' }), specCtx())), ['registrant']);
+  assert.deepEqual(fieldsOf(L.validateSpecAdd(specIn({ registrant: undefined }), specCtx())), ['registrant']);
+  assert.deepEqual(fieldsOf(L.validateSpecAdd(specIn(), { specs: {} })), ['registrant']);
+});
+test('validateSpecAdd：非物件輸入、同時多項錯誤', () => {
+  for (const bad of [null, undefined, 'x', [], 5]) assert.equal(L.validateSpecAdd(bad, specCtx()).ok, false);
+  const r = L.validateSpecAdd({}, specCtx());
+  assert.deepEqual(fieldsOf(r).sort(), ['lower', 'product', 'registrant', 'requestId', 'upper']);
+});
+test('buildSpecRow：5 欄、Date、escapeCell', () => {
+  const t = new Date('2026-12-05T01:00:00Z');
+  const row = L.buildSpecRow({ product: 'NEW-1', lower: 1.1, upper: 1.3, registrant: '測試甲' }, t);
+  assert.equal(row.length, 5);
+  assert.equal(row[0], t);
+  assert.deepEqual(row.slice(1), ['NEW-1', 1.1, 1.3, '測試甲']);
+  const inj = L.buildSpecRow({ product: '=1+1', lower: 1, upper: 2, registrant: '+x' }, t);
+  assert.equal(inj[1], "'=1+1");
+  assert.equal(inj[4], "'+x");
+});
+test('latestSpecs：第 5 欄（登錄人員）不影響；表單的 Twg-12h8 與本系統 TWG-12H8 合併取較新', () => {
+  const r = L.latestSpecs([
+    [new Date('2026-12-01T00:00:00Z'), 'Twg-12h8', 1, 2],
+    [new Date('2026-12-05T00:00:00Z'), 'TWG-12H8', 1.1, 1.3, '測試甲'],
+  ]);
+  assert.deepEqual(Object.keys(r.specs), ['TWG-12H8']);
+  assert.equal(r.specs['TWG-12H8'].lower, 1.1);
+  assert.equal(r.skipped.length, 0);
 });

@@ -623,3 +623,231 @@ test('init.recent：submit 之後馬上 init 看得到那一筆；submit 行為�
   assert.equal(r.recent[0].inspector, '測試甲');
   assert.equal(post(env, goodInput({ mold: 'zz-1' })).duplicate, true);
 });
+
+// ---------- 2.2 期：addSpec、用戶端時間 ----------
+const RID1 = uid('323e4567');
+const RID2 = uid('423e4567');
+const specBody = (extra = {}) => ({
+  action: 'addSpec', requestId: RID1, product: 'twg-12h8', lower: '1.1', upper: '1.3', registrant: '測試甲', confirmUpdate: false, ...extra,
+});
+const activeEnv = (o = {}) => makeEnv({ specMode: 'active', ...o });
+
+test('2.2 submit：用戶端時間欄寫台灣時間文字（非 ISO）', () => {
+  const env = makeEnv();
+  assert.equal(post(env, goodInput({ clientTime: '2026-12-05T01:42:22.118Z' })).ok, true);
+  assert.equal(env.records.rows[1][17], '2026-12-05 09:42:22');
+  assert.equal(env.records.cellFormats['2,18'], '@');
+});
+test('2.2 addSpec：新增寫一列，第 5 欄為登錄人員，品名正規化，回 spec 與 updated:false', () => {
+  const env = activeEnv();
+  const r = post(env, specBody());
+  assert.equal(r.ok, true);
+  assert.equal(r.updated, false);
+  assert.equal(r.duplicate, undefined);
+  assert.deepEqual({ ...r.spec, timestamp: undefined }, { product: 'TWG-12H8', lower: 1.1, upper: 1.3, timestamp: undefined, invalid: false });
+  assert.ok(!Number.isNaN(Date.parse(r.spec.timestamp)));
+  const row = env.specSheet.rows[env.specSheet.rows.length - 1];
+  assert.equal(env.specSheet.rows.length, 5);
+  assert.equal(row.length, 5);
+  assert.equal(Object.prototype.toString.call(row[0]), '[object Date]');
+  assert.deepEqual(row.slice(1), ['TWG-12H8', 1.1, 1.3, '測試甲']);
+  assert.equal(env.specSheet.cellFormats['5,2'], '@');
+  assert.equal(env.specSheet.cellFormats['5,5'], '@');
+  assert.equal(env.specSheet.writes, 1);
+});
+test('2.2 addSpec：寫入後 init 立即讀到新品名；submit 可用新品名', () => {
+  const env = activeEnv();
+  post(env, specBody());
+  const init = get(env, { action: 'init', m: 'H2' });
+  const s = init.specs.find((x) => x.product === 'TWG-12H8');
+  assert.equal(s.lower, 1.1);
+  assert.equal(s.upper, 1.3);
+  assert.equal(post(env, goodInput({ product: 'twg-12h8', thickness: '1.2' })).ok, true);
+});
+test('2.2 addSpec：表單寫入的 Twg-12h8 與本系統新增的 TWG-12H8 視為同一品名、取較新', () => {
+  const env = activeEnv();
+  env.specSheet.rows.push([new Date('2026-12-02T00:00:00Z'), 'Twg-12h8', 3, 4]);
+  const first = post(env, specBody());
+  assert.equal(first.ok, false); // 同一品名，未確認
+  assert.equal(first.errors[0].field, 'confirmUpdate');
+  assert.equal(first.existing.lower, 3);
+  const r = post(env, specBody({ confirmUpdate: true }));
+  assert.equal(r.ok, true);
+  assert.equal(r.updated, true);
+  const init = get(env, { action: 'init', m: 'H2' });
+  assert.equal(init.specs.filter((x) => x.product === 'TWG-12H8').length, 1);
+  assert.equal(init.specs.find((x) => x.product === 'TWG-12H8').lower, 1.1);
+  // 反過來：系統先寫、表單後寫的較新列取較新
+  env.specSheet.rows.push([new Date('2099-01-01T00:00:00Z'), 'twg-12H8', 7, 8]);
+  assert.equal(get(env, { action: 'init', m: 'H2' }).specs.find((x) => x.product === 'TWG-12H8').lower, 7);
+});
+test('2.2 addSpec：同 requestId 重送回 duplicate，不重寫、不改舊列', () => {
+  const env = activeEnv();
+  const a = post(env, specBody());
+  const before = JSON.stringify(env.specSheet.rows);
+  const b = post(env, specBody()); // 沒帶 confirmUpdate 也不會被誤判為「已存在」
+  assert.equal(b.ok, true);
+  assert.equal(b.duplicate, true);
+  assert.equal(b.spec.product, 'TWG-12H8');
+  assert.equal(b.spec.lower, 1.1);
+  assert.equal(JSON.stringify(env.specSheet.rows), before);
+  assert.equal(env.specSheet.rows.length, 5);
+  assert.equal(a.ok, true);
+  assert.equal(post(env, specBody({ requestId: RID1.toUpperCase() })).duplicate, true); // 大小寫不同
+  const req = env.active.getSheetByName('_specRequests');
+  assert.equal(req.rows.length, 2);
+});
+test('2.2 addSpec：不同 requestId 各自寫一列（更新＝新增一列，舊列不刪不改）', () => {
+  const env = activeEnv();
+  post(env, specBody());
+  const snapshot = JSON.stringify(env.specSheet.rows);
+  const r = post(env, specBody({ requestId: RID2, lower: 1.2, upper: 1.4, confirmUpdate: true }));
+  assert.equal(r.ok, true);
+  assert.equal(env.specSheet.rows.length, 6);
+  assert.equal(JSON.stringify(env.specSheet.rows.slice(0, 5)), snapshot);
+});
+test('2.2 addSpec：鎖內重讀（取得鎖前別人剛新增同品名 → 第二個無確認請求被拒）', () => {
+  const env = activeEnv();
+  const orig = env.ctx.LockService.getScriptLock;
+  let injected = false;
+  env.ctx.LockService = {
+    getScriptLock: () => {
+      const l = orig();
+      return {
+        waitLock() {
+          l.waitLock();
+          if (!injected) { // 模擬等鎖期間，另一個請求已寫入同品名
+            injected = true;
+            env.specSheet.rows.push([new Date('2026-12-05T00:00:00Z'), 'TWG-12H8', 5, 6, '測試丙']);
+          }
+        },
+        releaseLock: () => l.releaseLock(),
+      };
+    },
+  };
+  const r = post(env, specBody());
+  assert.equal(r.ok, false);
+  assert.equal(r.errors[0].field, 'confirmUpdate');
+  assert.equal(r.existing.lower, 5);
+  assert.equal(env.specSheet.rows.length, 5); // 沒有多寫
+  assert.equal(env.active.getSheetByName('_specRequests'), null);
+});
+test('2.2 addSpec：讀取與寫入都在鎖內（waitLock 在第一次 read 之前）', () => {
+  const env = activeEnv();
+  env.log.guard.calls.length = 0;
+  post(env, specBody());
+  const calls = env.log.guard.calls;
+  assert.ok(calls.indexOf('waitLock') >= 0 && calls.indexOf('waitLock') < calls.indexOf('read'));
+  assert.ok(calls.lastIndexOf('flush') < calls.indexOf('releaseLock'));
+  assert.equal(env.log.lockReleased, 1);
+});
+test('2.2 addSpec：_specRequests 不存在時自動建立並隱藏；setupSheets 不建立它', () => {
+  const env = activeEnv();
+  env.ctx.setupSheets();
+  assert.equal(env.active.getSheetByName('_specRequests'), null);
+  post(env, specBody());
+  const req = env.active.getSheetByName('_specRequests');
+  assert.ok(req);
+  assert.equal(req.isSheetHidden(), true);
+  assert.deepEqual(req.rows[0], ['requestId', '伺服器時間', '品名']);
+  assert.equal(req.rows[1][0], RID1);
+  assert.equal(req.rows[1][2], 'TWG-12H8');
+  assert.equal(env.active.sheets.filter((s) => s.name === '_specRequests').length, 1);
+  post(env, specBody({ requestId: RID2, product: 'NEW-2' }));
+  assert.equal(env.active.sheets.filter((s) => s.name === '_specRequests').length, 1);
+  assert.equal(req.rows.length, 3);
+  env.ctx.setupSheets();
+  assert.equal(req.rows.length, 3);
+});
+test('2.2 addSpec：規格分頁不存在 → 伺服器錯誤（無 errors，可重試），不自動建立、不寫去重紀錄', () => {
+  const env = makeEnv({ props: { SPEC_SHEET_ID: '' } }); // 綁定試算表沒有「品名規格」
+  const r = post(env, specBody());
+  assert.equal(r.ok, false);
+  assert.equal(r.errors, undefined);
+  assert.ok(r.error);
+  assert.equal(env.active.getSheetByName('品名規格'), null);
+  assert.equal(env.active.getSheetByName('_specRequests'), null);
+  assert.equal(env.log.lockReleased, 1);
+});
+test('2.2 addSpec：過渡期設定（SPEC_SHEET_ID）也寫入該規格分頁；去重分頁在綁定試算表', () => {
+  const env = makeEnv();
+  const r = post(env, specBody());
+  assert.equal(r.ok, true);
+  assert.equal(env.specSheet.rows.length, 5);
+  assert.ok(env.active.getSheetByName('_specRequests'));
+});
+test('2.2 addSpec：驗證錯誤不寫入、不建立去重分頁，回 errors', () => {
+  const env = activeEnv();
+  const cases = [
+    [{ product: '中文品名' }, 'product'],
+    [{ product: '=1+1' }, 'product'],
+    [{ lower: '2', upper: '1' }, 'lower'],
+    [{ upper: '51' }, 'upper'],
+    [{ registrant: '測試乙' }, 'registrant'], // 停用
+    [{ registrant: '不存在' }, 'registrant'],
+    [{ requestId: 'bad' }, 'requestId'],
+  ];
+  for (const [extra, field] of cases) {
+    const r = post(env, specBody(extra));
+    assert.equal(r.ok, false, JSON.stringify(extra));
+    assert.ok(r.errors.some((e) => e.field === field), JSON.stringify(extra));
+  }
+  assert.equal(env.specSheet.rows.length, 4);
+  assert.equal(env.active.getSheetByName('_specRequests'), null);
+});
+test('2.2 addSpec：已存在無確認 → confirmUpdate 錯誤並附 existing；有確認通過，變動 >20% 回 warnings', () => {
+  const env = activeEnv();
+  const a = post(env, specBody({ product: 'abc-1' }));
+  assert.equal(a.ok, false);
+  assert.equal(a.errors[0].field, 'confirmUpdate');
+  assert.equal(a.existing.product, 'ABC-1');
+  assert.equal(a.existing.lower, 1.6);
+  assert.equal(env.specSheet.rows.length, 4);
+  const b = post(env, specBody({ product: 'abc-1', lower: '2', upper: '3', confirmUpdate: true }));
+  assert.equal(b.ok, true);
+  assert.equal(b.updated, true);
+  assert.deepEqual(b.warnings, ['厚度規格變動超過 20%']);
+  const c = post(env, specBody({ requestId: RID2, product: 'abc-1', lower: '2', upper: '2.9', confirmUpdate: true }));
+  assert.equal(c.warnings, undefined);
+});
+test('2.2 addSpec：登錄人員在 Sheet 被停用後，請求被拒', () => {
+  const env = activeEnv();
+  env.people.rows[1][1] = 'N';
+  const r = post(env, specBody());
+  assert.equal(r.ok, false);
+  assert.equal(r.errors[0].field, 'registrant');
+});
+test('2.2 addSpec：取不到鎖 → 系統忙碌（無 errors），不寫入', () => {
+  const env = activeEnv({ lockFails: true });
+  const r = post(env, specBody());
+  assert.equal(r.ok, false);
+  assert.equal(r.errors, undefined);
+  assert.equal(env.specSheet.rows.length, 4);
+});
+test('2.2 addSpec：規格分頁欄數不足時先補欄再寫第 5 欄', () => {
+  const env = activeEnv();
+  env.specSheet.maxCols = 4;
+  assert.equal(post(env, specBody()).ok, true);
+  assert.ok(env.specSheet.getMaxColumns() >= 5);
+});
+test('2.2 doPost：未知 action 仍被拒；submit 與 addSpec 以外不處理', () => {
+  const env = activeEnv();
+  assert.equal(post(env, { action: 'delete' }).ok, false);
+  assert.equal(post(env, { ...specBody(), action: 'addspec' }).ok, false);
+});
+
+test('2.2 addSpec：每次請求都重讀規格（兩次請求之間外部寫入同品名，第二次要看到）', () => {
+  const env = activeEnv();
+  assert.equal(post(env, specBody({ product: 'FIRST-1' })).ok, true);
+  // 模擬 Google 表單在兩次請求之間寫入另一個品名
+  env.specSheet.rows.push([new Date('2026-12-06T00:00:00Z'), 'Form-Prod', 5, 6]);
+  const r = post(env, specBody({ requestId: RID2, product: 'form-prod', lower: '1', upper: '2' }));
+  assert.equal(r.ok, false);
+  assert.equal(r.errors[0].field, 'confirmUpdate');
+  assert.equal(r.existing.lower, 5);
+  // 外部更新既有品名後，existing 與警告都以最新列為準
+  env.specSheet.rows.push([new Date('2026-12-07T00:00:00Z'), 'FIRST-1', 1.1, 1.3]);
+  const w = post(env, specBody({ requestId: uid('523e4567'), product: 'first-1', lower: '2', upper: '3', confirmUpdate: true }));
+  assert.equal(w.ok, true);
+  assert.deepEqual(w.warnings, ['厚度規格變動超過 20%']);
+});

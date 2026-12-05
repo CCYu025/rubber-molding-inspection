@@ -13,7 +13,7 @@
   var store = window.localStorage;
 
   var $ = function (id) { return document.getElementById(id); };
-  var SCREENS = ['screen-loading', 'screen-machine-error', 'screen-load-failed', 'screen-form', 'screen-done'];
+  var SCREENS = ['screen-loading', 'screen-machine-error', 'screen-load-failed', 'screen-form', 'screen-spec', 'screen-done'];
   var FOCUS_ID = {
     inspector: 'f-inspector', product: 'f-product', mold: 'f-mold', tempUpper: 'f-tempUpper',
     tempLower: 'f-tempLower', thickness: 'f-thickness', abnormal: 'f-abnormal', measure: 'f-measure'
@@ -34,15 +34,15 @@
     confirmDelete: null,
     screen: '',
     shown: false,
-    pendingSpecRefresh: false,
-    refreshing: false,
+    spec: null, // 新增品名規格畫面的狀態（null ＝ 不在該畫面）
+    formScrollY: 0,
+    pendingToast: '',
     draftTimer: null,
     toastTimer: null
   };
   var DRAFT_DEBOUNCE_MS = 500;
   var TOAST_MS = 6000;
-  var TOAST_RETRY_MS = 10000;
-
+  
   function el(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -62,7 +62,8 @@
     $('toast').classList.toggle('no-bar', id !== 'screen-form');
     SCREENS.forEach(function (s) { $(s).hidden = s !== id; });
     $('bar').hidden = id !== 'screen-form';
-    $('hdr').hidden = !(id === 'screen-form' || id === 'screen-done');
+    $('spec-bar').hidden = id !== 'screen-spec';
+    $('hdr').hidden = !(id === 'screen-form' || id === 'screen-done' || id === 'screen-spec');
     if (id !== 'screen-form' && id !== 'screen-done') closeRejectedPanel();
     window.scrollTo(0, 0);
   }
@@ -331,13 +332,11 @@
     if (S.toastTimer !== null) { clearTimeout(S.toastTimer); S.toastTimer = null; }
     $('toast').hidden = true;
   }
-  function showToast(text, withRetry) {
+  function showToast(text) {
     $('toast-text').textContent = text;
-    $('toast-retry').hidden = !withRetry;
-    $('toast-retry').disabled = false;
     $('toast').hidden = false;
     if (S.toastTimer !== null) clearTimeout(S.toastTimer);
-    S.toastTimer = setTimeout(hideToast, withRetry ? TOAST_RETRY_MS : TOAST_MS);
+    S.toastTimer = setTimeout(hideToast, TOAST_MS);
   }
 
   // ---------- 品名 combobox ----------
@@ -369,31 +368,9 @@
     S.comboIndex = -1;
   }
 
+  // 搜尋無結果：顯示「找不到品名？」與新增按鈕（內容在 index.html）
   function renderNoProduct(query, count) {
-    var box = $('product-none');
-    box.textContent = '';
-    if (query.trim() === '' || count > 0) { box.hidden = true; return; }
-    box.appendChild(document.createTextNode('找不到品名？到「新增品名與規格」表單建立'));
-    var url = Core.safeFormUrl(S.init.formUrl);
-    if (url) {
-      box.appendChild(document.createTextNode('　'));
-      var a = el('a', '', '開啟表單');
-      a.href = url;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      ['click', 'auxclick'].forEach(function (t) {
-        a.addEventListener(t, function () { S.pendingSpecRefresh = true; });
-      });
-      box.appendChild(a);
-    }
-    box.hidden = false;
-  }
-
-  function renderSpecLink() {
-    var a = $('spec-add');
-    var url = Core.safeFormUrl(S.init ? S.init.formUrl : '');
-    if (url) a.href = url; else a.removeAttribute('href');
-    a.hidden = !url;
+    $('product-none').hidden = query.trim() === '' || count > 0;
   }
 
   function chooseProduct(name) {
@@ -483,10 +460,9 @@
     $('screen-form').addEventListener('submit', function (ev) { ev.preventDefault(); });
     $('btn-submit').addEventListener('click', onSubmit);
     $('btn-again').addEventListener('click', onAgain);
-    ['click', 'auxclick'].forEach(function (t) {
-      $('spec-add').addEventListener(t, function () { S.pendingSpecRefresh = true; });
-    });
-    $('toast-retry').addEventListener('click', function () { refreshSpecs(); });
+    $('spec-add').addEventListener('click', function () { enterSpecAdd(); });
+    $('spec-add-none').addEventListener('click', function () { enterSpecAdd(); });
+    bindSpecScreen();
     $('btn-retry').addEventListener('click', function () { start(); });
     $('hdr-rejected').addEventListener('click', function () {
       var open = $('rejected-panel').hidden;
@@ -602,7 +578,7 @@
     syncInputsFromForm();
     renderMissing();
     // 只剩保留欄位（人員、類別、模號）時靜默還原，不提示
-    if (Core.draftHasContent(d)) showToast('已還原未送出的內容', false);
+    if (Core.draftHasContent(d)) showToast('已還原未送出的內容');
   }
 
   function firstDisplay(serverRecent, online) {
@@ -612,53 +588,314 @@
     renderRecent(serverRecent, online);
   }
 
-  // ---------- 回到頁面重抓品名（2.1 期）----------
-  async function refreshSpecs() {
-    if (!S.init || !S.machine || S.refreshing) return;
-    if (!isOnline()) {
-      var off = Core.refreshMessage({ offline: true });
-      showToast(off.text, off.showRetry);
-      return;
-    }
-    S.refreshing = true;
-    $('toast-retry').disabled = true;
-    try {
-      var res = await Core.fetchInit(window.fetch.bind(window), cfg.apiUrl, S.machine, TIMEOUT);
-      if (Core.classifyInit(res) !== 'ok') {
-        var fail = Core.refreshMessage({ failed: true });
-        showToast(fail.text, fail.showRetry);
-        return;
-      }
-      var added = Core.diffProducts(S.init.specs, res.specs);
-      // 只換規格清單，人員、表單內容、5 分鐘提醒都不動
-      S.init = Object.assign({}, S.init, { specs: res.specs, skipped: res.skipped });
-      S.ctx = Core.buildCtx(S.init);
-      Core.saveCache(store, S.machine, S.init, Date.now());
-      if (S.form && S.form.product && !S.ctx.specs[Logic.normalizeText(S.form.product)]) {
-        S.form.product = '';
-        $('f-product').value = '';
-        showError('product', '這個品名已不在清單，請重新選擇');
-        scheduleDraft();
-      }
-      renderSpec();
-      renderMissing();
-      var msg = Core.refreshMessage({ added: added });
-      showToast(msg.text, msg.showRetry);
-    } finally {
-      S.refreshing = false;
-      $('toast-retry').disabled = false;
-    }
+  function onVisibilityChange() {
+    if (document.visibilityState === 'hidden' && S.draftTimer !== null) saveDraftNow();
   }
 
-  function onVisibilityChange() {
-    if (document.visibilityState === 'hidden') {
-      if (S.draftTimer !== null) saveDraftNow();
+  // ---------- 2.2 期：新增／更新品名規格（同一頁切換）----------
+  var SPEC_FOCUS_ID = {
+    product: 's-product', lower: 's-lower', upper: 's-upper', registrant: 's-registrant', confirmUpdate: 's-confirm'
+  };
+  var SPEC_FIELDS = ['product', 'lower', 'upper', 'registrant', 'confirmUpdate'];
+  var LEAVE_FALLBACK_MS = 600;
+
+  function sbox(field) { return document.querySelector('.field[data-sfield="' + field + '"]'); }
+  function setSpecError(field, message) {
+    var box = sbox(field);
+    if (!box) return;
+    var p = box.querySelector('.err');
+    box.classList.toggle('has-error', !!message);
+    p.textContent = message || '';
+    p.hidden = !message;
+  }
+
+  function specHasContent() {
+    return !!S.spec && Core.specDraftHasContent(S.spec.draft, S.spec.initialProduct);
+  }
+
+  function pushSpecState() {
+    try { history.pushState({ screen: 'specAdd' }, ''); } catch (e) { /* 不影響使用 */ }
+  }
+
+  // 進入。fromForward：使用者用「前進」回到歷史中的新增畫面，此時不能再 pushState
+  function enterSpecAdd(fromForward) {
+    if (S.screen !== 'screen-form' && !fromForward) return;
+    if (S.screen === 'screen-spec') return;
+    if (!S.init || !S.form) return;
+    var keyword = fromForward === true ? '' : $('f-product').value;
+    S.formScrollY = window.scrollY || 0;
+    S.spec = {
+      draft: Core.newSpecDraft(keyword, S.form.inspector),
+      initialProduct: keyword.trim(),
+      offline: !isOnline(),
+      sending: false,
+      uncertain: false,
+      leavingByCode: false,
+      showAll: false,
+      serverErrors: {},
+      existingFromServer: null,
+      confirming: false
+    };
+    if (fromForward !== true) pushSpecState();
+    showScreen('screen-spec');
+    renderSpecInputs();
+    renderSpecScreen();
+    if (!S.spec.offline) $('s-product').focus({ preventScroll: true });
+  }
+
+  function exitSpecScreen() {
+    S.spec = null;
+    showScreen('screen-form');
+    window.scrollTo(0, S.formScrollY);
+    if (S.pendingToast) { showToast(S.pendingToast); S.pendingToast = ''; }
+  }
+
+  // 程式自己離開：先設旗標再 history.back()；popstate 看到旗標就只回表單、不確認
+  function leaveSpecByCode() {
+    if (!S.spec) return;
+    var act = Core.specNavLeave({ leavingByCode: S.spec.leavingByCode, hasContent: specHasContent() });
+    S.spec.leavingByCode = act.leavingByCode;
+    S.spec.confirming = false;
+    if (act.back) history.back();
+    // 保險：popstate 沒有如期觸發時，強制回到表單
+    setTimeout(function () {
+      if (S.screen === 'screen-spec' && S.spec && S.spec.leavingByCode) exitSpecScreen();
+    }, LEAVE_FALLBACK_MS);
+  }
+
+  function onPopState(ev) {
+    if (S.screen !== 'screen-spec' || !S.spec) {
+      if (ev && ev.state && ev.state.screen === 'specAdd' && S.screen === 'screen-form') enterSpecAdd(true);
       return;
     }
-    if (document.visibilityState === 'visible' && S.pendingSpecRefresh) {
-      S.pendingSpecRefresh = false;
-      refreshSpecs();
+    var act = Core.specNavOnPop({ leavingByCode: S.spec.leavingByCode, hasContent: specHasContent() });
+    S.spec.leavingByCode = act.leavingByCode;
+    if (act.confirm) {
+      if (act.push) pushSpecState(); // 歷史已退一層，立刻補回
+      S.spec.confirming = true;
+      renderSpecBar();
+      return;
     }
+    if (act.show === 'form') exitSpecScreen();
+  }
+
+  function specSpecs() { return S.init.specs; }
+
+  // 目前的檢查結果（含伺服器回報的 existing）
+  function specCheck() {
+    return Core.specAddCheck(S.spec.draft, specSpecs(), S.ctx.inspectors, S.spec.existingFromServer);
+  }
+
+  function renderSpecInputs() {
+    var d = S.spec.draft;
+    $('s-product').value = d.product;
+    $('s-lower').value = d.lower;
+    $('s-upper').value = d.upper;
+    var sel = $('s-registrant');
+    sel.textContent = '';
+    var ph = el('option', '', '請選擇');
+    ph.value = '';
+    sel.appendChild(ph);
+    S.init.inspectors.forEach(function (n) {
+      var o = el('option', '', n);
+      o.value = n;
+      sel.appendChild(o);
+    });
+    if (S.ctx.inspectors.has(d.registrant)) sel.value = d.registrant; else { sel.value = ''; d.registrant = ''; }
+  }
+
+  function renderSpecBar() {
+    var sp = S.spec;
+    if (!sp) return;
+    var chk = specCheck();
+    $('spec-bar-main').hidden = sp.confirming;
+    $('spec-discard').hidden = !sp.confirming;
+    var save = $('btn-spec-save');
+    save.disabled = sp.sending;
+    save.textContent = sp.sending ? '儲存中…' : (sp.uncertain ? '重試' : (chk.existing ? '儲存更新' : '儲存品名規格'));
+    $('btn-spec-cancel').disabled = sp.sending;
+  }
+
+  function renderSpecScreen() {
+    var sp = S.spec;
+    if (!sp) return;
+    $('spec-offline').hidden = !sp.offline;
+    $('spec-main').hidden = sp.offline;
+    $('spec-bar').hidden = sp.offline;
+    if (sp.offline) return;
+    var d = sp.draft;
+    var chk = specCheck();
+    var existing = chk.existing;
+    $('spec-title').textContent = existing ? '更新品名規格' : '新增品名規格';
+    $('spec-retry-msg').hidden = !sp.uncertain;
+
+    // 將存為
+    var as = $('s-product-as');
+    as.textContent = '';
+    if (chk.normalized !== '') {
+      as.appendChild(document.createTextNode('將存為 '));
+      as.appendChild(el('b', '', chk.normalized));
+    }
+    as.hidden = chk.normalized === '';
+
+    // 已存在區塊
+    $('s-existing').hidden = !existing;
+    if (existing) {
+      $('s-existing-title').textContent = String(existing.product) + ' 已有規格';
+      var when = specDate(existing.timestamp);
+      $('s-existing-line').textContent = Core.fmtMm(existing.lower) + ' – ' + Core.fmtMm(existing.upper) + ' mm' +
+        (when ? '（' + when + ' 版）' : '');
+    }
+    $('s-confirm').setAttribute('aria-checked', String(d.confirmUpdate === true));
+    $('s-warn').hidden = !(existing && chk.changeWarn);
+
+    // 錯誤：品名格式與上下限關係隨時顯示；其餘按過儲存後才顯示；伺服器回報的錯誤保留到下一次編輯
+    var live = {};
+    chk.errors.forEach(function (e) {
+      var always = (e.field === 'product' && d.product.trim() !== '') ||
+        ((e.field === 'lower' || e.field === 'upper') && e.message === '下限必須小於上限');
+      if (always || sp.showAll) live[e.field] = e.message;
+    });
+    SPEC_FIELDS.forEach(function (f) {
+      setSpecError(f, sp.serverErrors[f] || live[f] || '');
+    });
+    renderSpecBar();
+  }
+
+  function clearSpecServerState() {
+    S.spec.serverErrors = {};
+    $('spec-err').hidden = true;
+    $('spec-err').textContent = '';
+  }
+
+  // 使用者改了欄位：清掉伺服器回報的錯誤；若正處於「不確定是否已儲存」，改用新的 requestId（內容已不同）
+  function onSpecEdited() {
+    var sp = S.spec;
+    clearSpecServerState();
+    if (sp.uncertain) {
+      sp.uncertain = false;
+      sp.draft.requestId = Core.newSpecDraft('', '').requestId;
+    }
+    renderSpecScreen();
+  }
+
+  function focusSpecField(field) {
+    var box = sbox(field);
+    var target = $(SPEC_FOCUS_ID[field]);
+    if (box) box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (target) target.focus({ preventScroll: true });
+  }
+
+  function bindSpecScreen() {
+    $('s-product').addEventListener('input', function () {
+      S.spec.draft = Core.onProductEdit(S.spec.draft, $('s-product').value);
+      S.spec.existingFromServer = null;
+      onSpecEdited();
+    });
+    $('s-lower').addEventListener('input', function () { S.spec.draft.lower = $('s-lower').value; onSpecEdited(); });
+    $('s-upper').addEventListener('input', function () { S.spec.draft.upper = $('s-upper').value; onSpecEdited(); });
+    $('s-registrant').addEventListener('change', function () { S.spec.draft.registrant = $('s-registrant').value; onSpecEdited(); });
+    $('s-confirm').addEventListener('click', function () {
+      S.spec.draft.confirmUpdate = !S.spec.draft.confirmUpdate;
+      onSpecEdited();
+    });
+    $('btn-spec-save').addEventListener('click', onSpecSave);
+    $('btn-spec-cancel').addEventListener('click', function () {
+      if (!S.spec || S.spec.sending) return;
+      if (specHasContent()) { S.spec.confirming = true; renderSpecBar(); $('btn-spec-keep').focus({ preventScroll: true }); }
+      else leaveSpecByCode();
+    });
+    $('btn-spec-discard').addEventListener('click', function () { leaveSpecByCode(); });
+    $('btn-spec-keep').addEventListener('click', function () {
+      S.spec.confirming = false;
+      renderSpecBar();
+      $('s-product').focus({ preventScroll: true });
+    });
+    $('btn-spec-offline-back').addEventListener('click', function () { leaveSpecByCode(); });
+    $('screen-spec').addEventListener('submit', function (ev) { ev.preventDefault(); });
+    window.addEventListener('popstate', onPopState);
+  }
+
+  function showSpecRejections(errors) {
+    var sp = S.spec;
+    sp.serverErrors = {};
+    var general = [];
+    errors.forEach(function (e) {
+      if (SPEC_FIELDS.indexOf(e.field) >= 0) { if (!sp.serverErrors[e.field]) sp.serverErrors[e.field] = e.message; }
+      else if (e.message) general.push(e.message);
+    });
+    sp.showAll = true;
+    if (general.length > 0) {
+      $('spec-err').textContent = general.join('；');
+      $('spec-err').hidden = false;
+    }
+    renderSpecScreen();
+    var first = SPEC_FIELDS.filter(function (f) { return sp.serverErrors[f]; })[0];
+    if (first) focusSpecField(first);
+    else if (general.length > 0) $('spec-err').scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  // 成功：併入規格清單與快取、準備浮動提示。onScreen 為真才改選該品名；已放棄（離開畫面）則不改選
+  function applySpecSaved(res, payload, onScreen) {
+    var r = Core.applySpecResult(S.init, S.form.product, res, payload, onScreen);
+    if (!r) return; // 回應內容不合理：不動清單
+    S.init = r.init;
+    S.ctx = Core.buildCtx(S.init);
+    Core.saveCache(store, S.machine, S.init, Date.now());
+    if (onScreen) {
+      S.form.product = r.product;
+      $('f-product').value = r.product;
+      closeCombo();
+      $('product-none').hidden = true;
+      clearError('product');
+      scheduleDraft();
+    }
+    renderSpec();
+    renderMissing();
+    if (onScreen) { S.pendingToast = r.toast; } else { showToast(r.toast); }
+  }
+
+  async function onSpecSave() {
+    var sp = S.spec;
+    if (!sp || sp.sending) return;
+    var chk = specCheck();
+    if (chk.errors.length > 0) {
+      sp.showAll = true;
+      clearSpecServerState();
+      renderSpecScreen();
+      focusSpecField(chk.errors[0].field);
+      return;
+    }
+    var payload = Core.buildSpecPayload(sp.draft);
+    sp.sending = true;
+    sp.showAll = true;
+    renderSpecBar();
+    var res = await Core.postSpec(window.fetch.bind(window), cfg.apiUrl, payload, TIMEOUT);
+    sp.sending = false;
+    var kind = Core.classifySpecResponse(res);
+    var here = S.spec === sp && S.screen === 'screen-spec' && !sp.leavingByCode;
+    if (kind === 'ok') {
+      sp.uncertain = false;
+      applySpecSaved(res, payload, here);
+      if (here) leaveSpecByCode(); // 儲存成功：程式離開，不出現放棄確認
+      return;
+    }
+    if (!here) return; // 已離開（放棄）：失敗不必處理；成功時上面已併入清單並提示，但沒有改選
+    if (kind === 'needConfirm') {
+      sp.uncertain = false;
+      if (res.existing && typeof res.existing === 'object') sp.existingFromServer = res.existing;
+      sp.draft.confirmUpdate = false;
+      showSpecRejections(Core.rejectionErrors(res));
+      return;
+    }
+    if (kind === 'rejected') {
+      sp.uncertain = false;
+      showSpecRejections(Core.rejectionErrors(res));
+      return;
+    }
+    sp.uncertain = true; // 網路錯誤、逾時、非 JSON、伺服器錯誤：同一個 requestId 重送不會重複新增
+    renderSpecScreen();
+    $('spec-retry-msg').scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
   // ---------- 補送 ----------
@@ -697,7 +934,6 @@
     }
     renderInspectors();
     renderTempPlaceholders();
-    renderSpecLink();
     if (firstTime) syncInputsFromForm(); else renderSpec();
     renderMissing();
     renderHeader();

@@ -7,7 +7,9 @@
  * Script Properties：
  *   SPEC_SHEET_ID    選填；有值才改讀另一份試算表（過渡期相容）。沒值就讀綁定的這份試算表
  *   SPEC_SHEET_NAME  選填；規格分頁名稱，預設「品名規格」
- *   FORM_URL         選填；「新增品名與規格」表單連結
+ *   FORM_URL         選填；不再使用（2.2 期起前端不連 Google 表單），後端仍照舊回傳
+ *
+ * 「品名規格」分頁欄位：時間戳記、品名、下限、上限、登錄人員（第 5 欄由本系統的 addSpec 寫入；表單寫入的列留空）。
  */
 
 var SHEET_RECORDS = '檢查紀錄';
@@ -16,6 +18,9 @@ var SHEET_PEOPLE = '人員';
 var DEFAULT_SPEC_SHEET_NAME = '品名規格';
 var RECENT_SCAN_ROWS = 300; // 最近紀錄只讀「檢查紀錄」最後這麼多列
 var LOCK_WAIT_MS = 10000;
+var SHEET_SPEC_REQUESTS = '_specRequests'; // 隱藏分頁：addSpec 的 requestId 去重，第一次使用時自動建立
+var SPEC_TEXT_COLUMNS = ['B', 'E']; // 「品名規格」的文字欄：品名、登錄人員
+var SPEC_COLUMNS = 5;
 // 「檢查紀錄」的文字欄（1 起算）：紀錄ID、機台、檢查人員、檢驗類別、模號、品名、外觀檢查、判定、異常內容、改善處置措施、用戶端時間
 var TEXT_COLUMNS = [1, 3, 4, 5, 6, 7, 14, 15, 16, 17, 18];
 
@@ -62,13 +67,17 @@ function readInspectors_() {
   return set;
 }
 
-function readSpecs_() {
+function specSheet_() {
   var id = prop_('SPEC_SHEET_ID', '');
   var ss = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
   var name = prop_('SPEC_SHEET_NAME', DEFAULT_SPEC_SHEET_NAME);
   var sheet = ss.getSheetByName(name);
   if (!sheet) throw new Error('找不到規格分頁「' + name + '」');
-  return InspectionLogic.latestSpecs(dataRows_(sheet));
+  return sheet;
+}
+
+function readSpecs_() {
+  return InspectionLogic.latestSpecs(dataRows_(specSheet_()));
 }
 
 // 最近 5 分鐘內的紀錄提醒。任何失敗都回空陣列，不影響 init。
@@ -140,6 +149,67 @@ function doGet(e) {
   }
 }
 
+// 在 doPost 的鎖內執行。已存在的 requestId 回 duplicate，不重寫（先去重再驗證，重送不會被誤判為「品名已存在」）。
+function addSpec_(body) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var reqSheet = ss.getSheetByName(SHEET_SPEC_REQUESTS);
+  var specsNow = readSpecs_().specs; // 鎖內重讀
+  var rid = typeof body.requestId === 'string' ? body.requestId.toLowerCase() : '';
+  if (reqSheet && rid !== '') {
+    var last = reqSheet.getLastRow();
+    if (last > 1) {
+      var rows = reqSheet.getRange(2, 1, last - 1, 3).getValues();
+      for (var i = 0; i < rows.length; i++) {
+        if (String(rows[i][0]).toLowerCase() === rid) {
+          var key = InspectionLogic.normalizeText(String(rows[i][2]));
+          return jsonOut_({ ok: true, duplicate: true, spec: specsNow[key] || null });
+        }
+      }
+    }
+  }
+  var result = InspectionLogic.validateSpecAdd(body, { inspectors: readInspectors_(), specs: specsNow });
+  if (!result.ok) {
+    var msg = result.errors.map(function (x) { return x.message; }).join('；');
+    var out = { ok: false, error: msg, errors: result.errors };
+    if (result.existing) out.existing = result.existing;
+    return jsonOut_(out);
+  }
+  var sheet = specSheet_();
+  var serverTime = new Date();
+  var rowValues = InspectionLogic.buildSpecRow(result.value, serverTime);
+  var row = sheet.getLastRow() + 1;
+  if (sheet.getMaxColumns() < SPEC_COLUMNS) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), SPEC_COLUMNS - sheet.getMaxColumns());
+  }
+  if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), row - sheet.getMaxRows());
+  // 不用 appendRow：同 submit，先設純文字格式再 setValues
+  sheet.getRangeList(SPEC_TEXT_COLUMNS.map(function (c) { return c + row; })).setNumberFormat('@');
+  sheet.getRange(row, 1, 1, SPEC_COLUMNS).setValues([rowValues]);
+  if (!reqSheet) {
+    reqSheet = ss.insertSheet(SHEET_SPEC_REQUESTS);
+    reqSheet.getRange(1, 1, 1, 3).setValues([['requestId', '伺服器時間', '品名']]);
+    reqSheet.hideSheet();
+  }
+  var rrow = reqSheet.getLastRow() + 1;
+  if (rrow > reqSheet.getMaxRows()) reqSheet.insertRowsAfter(reqSheet.getMaxRows(), rrow - reqSheet.getMaxRows());
+  reqSheet.getRangeList(['A' + rrow, 'C' + rrow]).setNumberFormat('@');
+  reqSheet.getRange(rrow, 1, 1, 3).setValues([[result.value.requestId, serverTime, rowValues[1]]]);
+  SpreadsheetApp.flush(); // 在釋放鎖之前確保寫入已生效
+  var resp = {
+    ok: true,
+    updated: result.value.updated,
+    spec: {
+      product: result.value.product,
+      lower: result.value.lower,
+      upper: result.value.upper,
+      timestamp: serverTime.toISOString(),
+      invalid: false
+    }
+  };
+  if (result.warnings.length > 0) resp.warnings = result.warnings;
+  return jsonOut_(resp);
+}
+
 function doPost(e) {
   var lock = null;
   var locked = false;
@@ -150,7 +220,7 @@ function doPost(e) {
     } catch (parseErr) {
       return fail_('資料格式錯誤');
     }
-    if (body === null || typeof body !== 'object' || body.action !== 'submit') {
+    if (body === null || typeof body !== 'object' || (body.action !== 'submit' && body.action !== 'addSpec')) {
       return fail_('未知的操作');
     }
 
@@ -161,6 +231,8 @@ function doPost(e) {
     } catch (lockErr) {
       return fail_('系統忙碌中，請稍後再試');
     }
+
+    if (body.action === 'addSpec') return addSpec_(body);
 
     var machines = readMachines_();
     var inspectors = readInspectors_();
