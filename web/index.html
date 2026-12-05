@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#3A3E43">
+<title>橡膠成型檢查紀錄表</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="hdr" class="hdr" hidden>
+  <div class="hdr-main">
+    <div class="hdr-id">
+      <span class="hdr-machine" id="hdr-machine"></span>
+      <span class="hdr-area" id="hdr-area" hidden></span>
+    </div>
+    <div class="hdr-badges">
+      <span class="badge" id="hdr-pending" hidden></span>
+      <button type="button" class="badge badge-btn" id="hdr-rejected" aria-expanded="false" aria-controls="rejected-panel" hidden></button>
+    </div>
+  </div>
+  <div class="hdr-status" id="hdr-status" role="status"></div>
+</header>
+
+<section id="rejected-panel" class="rejected-panel" hidden aria-label="被退回的紀錄">
+  <h2 class="sec-title">被後端退回的紀錄</h2>
+  <p class="hint">這些紀錄不會再自動重送。請依原因處理後重新填寫，並刪除本機紀錄。</p>
+  <ul id="rejected-list" class="rejected-list"></ul>
+</section>
+
+<main class="wrap">
+  <section id="screen-loading" class="screen" aria-live="polite">
+    <p class="big-msg">載入中…</p>
+  </section>
+
+  <section id="screen-machine-error" class="screen" hidden>
+    <h1 class="big-title">機台錯誤</h1>
+    <p class="big-msg" id="machine-error-msg">網址缺少機台號碼，或機台號碼不正確。</p>
+    <p class="hint">請重新掃描機台上的 QR code。</p>
+  </section>
+
+  <section id="screen-load-failed" class="screen" hidden>
+    <h1 class="big-title">無法載入</h1>
+    <p class="big-msg">目前無法取得這台機台的資料，且本機沒有離線資料。</p>
+    <button type="button" class="btn" id="btn-retry">重試</button>
+  </section>
+
+  <form id="screen-form" class="screen" hidden novalidate autocomplete="off">
+    <section class="sec" aria-labelledby="t1">
+      <h2 class="sec-title" id="t1">作業資訊</h2>
+
+      <div class="field" data-field="inspector">
+        <label class="lbl" for="f-inspector">檢查人員</label>
+        <select id="f-inspector" class="ctl"></select>
+        <p class="err" role="alert" hidden></p>
+      </div>
+
+      <div class="field" data-field="category">
+        <span class="lbl" id="lbl-category">檢驗類別</span>
+        <div class="seg" id="f-category" role="radiogroup" aria-labelledby="lbl-category"></div>
+        <p class="err" role="alert" hidden></p>
+      </div>
+
+      <div class="field" data-field="product">
+        <label class="lbl" for="f-product">品名</label>
+        <div class="combo">
+          <input id="f-product" class="ctl" type="text" role="combobox" aria-autocomplete="list"
+                 aria-expanded="false" aria-controls="product-list" autocomplete="off"
+                 autocapitalize="characters" spellcheck="false" placeholder="輸入文字搜尋品名">
+          <ul id="product-list" class="combo-list" role="listbox" aria-label="品名清單" hidden></ul>
+        </div>
+        <p class="hint" id="product-none" hidden></p>
+        <p class="err" role="alert" hidden></p>
+      </div>
+
+      <div class="field" data-field="mold">
+        <label class="lbl" for="f-mold">模號</label>
+        <input id="f-mold" class="ctl mono" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false">
+        <p class="hint">送出時自動轉大寫、全形轉半形</p>
+        <p class="err" role="alert" hidden></p>
+      </div>
+    </section>
+
+    <section class="sec" aria-labelledby="t2">
+      <h2 class="sec-title" id="t2">量測</h2>
+
+      <div class="field" data-field="tempUpper">
+        <label class="lbl" for="f-tempUpper">上模溫度（°C）</label>
+        <div class="step">
+          <button type="button" class="step-btn" data-step="-1" data-target="tempUpper" aria-label="上模溫度減 1">−</button>
+          <input id="f-tempUpper" class="ctl ctl-temp mono" type="text" inputmode="decimal" autocomplete="off">
+          <button type="button" class="step-btn" data-step="1" data-target="tempUpper" aria-label="上模溫度加 1">＋</button>
+        </div>
+        <p class="err" role="alert" hidden></p>
+      </div>
+
+      <div class="field" data-field="tempLower">
+        <label class="lbl" for="f-tempLower">下模溫度（°C）</label>
+        <div class="step">
+          <button type="button" class="step-btn" data-step="-1" data-target="tempLower" aria-label="下模溫度減 1">−</button>
+          <input id="f-tempLower" class="ctl ctl-temp mono" type="text" inputmode="decimal" autocomplete="off">
+          <button type="button" class="step-btn" data-step="1" data-target="tempLower" aria-label="下模溫度加 1">＋</button>
+        </div>
+        <p class="err" role="alert" hidden></p>
+      </div>
+
+      <div class="spec" id="spec-box" aria-live="polite">
+        <div class="spec-title">厚度規格（參考）</div>
+        <div class="spec-body" id="spec-body">選擇品名後顯示</div>
+        <div class="hint" id="spec-time"></div>
+      </div>
+
+      <div class="field" data-field="thickness">
+        <label class="lbl" for="f-thickness">產品厚度（mm）</label>
+        <input id="f-thickness" class="ctl ctl-thick mono" type="text" inputmode="decimal" autocomplete="off">
+        <p class="err" role="alert" hidden></p>
+      </div>
+    </section>
+
+    <section class="sec" aria-labelledby="t3">
+      <h2 class="sec-title" id="t3">外觀檢查</h2>
+      <div class="field" data-field="defects">
+        <p class="hint">可不選，可複選</p>
+        <div class="grid" id="f-defects" role="group" aria-label="外觀檢查項目"></div>
+        <p class="err" role="alert" hidden></p>
+      </div>
+    </section>
+
+    <section class="sec" aria-labelledby="t4">
+      <h2 class="sec-title" id="t4">判定</h2>
+
+      <div class="field" data-field="judgment">
+        <span class="lbl" id="lbl-judgment">判定</span>
+        <div class="judge" id="f-judgment" role="radiogroup" aria-labelledby="lbl-judgment"></div>
+        <p class="err" role="alert" hidden></p>
+      </div>
+
+      <div class="field" data-field="abnormal">
+        <label class="lbl" for="f-abnormal">異常內容（選填）</label>
+        <textarea id="f-abnormal" class="ctl ctl-area" rows="3"></textarea>
+        <p class="err" role="alert" hidden></p>
+      </div>
+
+      <div class="field" data-field="measure">
+        <label class="lbl" for="f-measure">改善／處置措施（選填）</label>
+        <textarea id="f-measure" class="ctl ctl-area" rows="3"></textarea>
+        <p class="err" role="alert" hidden></p>
+      </div>
+    </section>
+
+    <p class="form-err" id="form-err" role="alert" hidden></p>
+  </form>
+
+  <section id="screen-done" class="screen" hidden aria-live="polite">
+    <h1 class="big-title" id="done-title">已送出</h1>
+    <p class="big-msg" id="done-msg"></p>
+    <button type="button" class="btn" id="btn-again">再填一筆</button>
+  </section>
+</main>
+
+<div id="bar" class="bar" hidden>
+  <div class="bar-in">
+    <div class="bar-missing" id="bar-missing" aria-live="polite"></div>
+    <button type="button" class="bar-send" id="btn-submit">送出</button>
+  </div>
+</div>
+
+<script src="config.js"></script>
+<script src="logic.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

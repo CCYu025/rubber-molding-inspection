@@ -1,0 +1,175 @@
+/* ADR-0002：HMI 灰階 × 手套尺寸。只用系統字型，不從網路載入任何資源。藍色只用於「選取」。 */
+:root {
+  --page: #D4D6D8;
+  --sec: #E6E7E9;
+  --sec-line: #A5A9AE;
+  --in: #F3F4F5;
+  --in-line: #8E9399;
+  --text: #1E2124;
+  --text2: #3E4349;
+  --bar: #3A3E43;
+  --bar-text: #E9EBED;
+  --bar-text2: #C3C7CB;
+  --select: #1F4F8A;
+  --ng: #A1262A;
+  --offline: #E0A000;
+  --ph: #5F646A;
+  --font: system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  --mono: ui-monospace, Consolas, monospace;
+  --bar-h: 76px;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 17px;
+  line-height: 1.4;
+  overflow-x: hidden;
+}
+[hidden] { display: none !important; }
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: var(--text); text-decoration: underline; }
+.mono { font-family: var(--mono); }
+
+:focus { outline: 3px solid var(--text); outline-offset: 2px; }
+
+/* ---------- 頁首 ---------- */
+.hdr {
+  position: sticky; top: 0; z-index: 20;
+  background: var(--bar); color: var(--bar-text);
+  padding: 8px 16px; padding-top: calc(8px + env(safe-area-inset-top));
+}
+.hdr.offline { background: var(--offline); color: #000; }
+.hdr-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; max-width: 560px; margin: 0 auto; flex-wrap: wrap; }
+.hdr-id { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.hdr-machine { font-family: var(--mono); font-size: 28px; font-weight: 700; }
+.hdr-area { font-size: 15px; color: var(--bar-text2); }
+.hdr.offline .hdr-area { color: #000; }
+.hdr-badges { display: flex; gap: 8px; flex-wrap: wrap; }
+.hdr-status { max-width: 560px; margin: 0 auto; font-size: 13px; color: var(--bar-text2); }
+.hdr.offline .hdr-status { color: #000; font-weight: 700; }
+.badge {
+  display: inline-block; min-height: 32px; padding: 4px 10px; border-radius: 4px;
+  background: var(--bar-text); color: var(--bar); font-size: 15px; font-weight: 700; border: 0;
+}
+.hdr.offline .badge { background: #000; color: var(--offline); }
+.badge-btn { min-height: 44px; text-decoration: underline; cursor: pointer; }
+
+.rejected-panel {
+  max-width: 560px; margin: 8px auto 0; padding: 12px 16px;
+  background: var(--sec); border: 1px solid var(--sec-line);
+}
+.rejected-list { list-style: none; margin: 0; padding: 0; }
+.rejected-list li { border-top: 1px solid var(--sec-line); padding: 12px 0; }
+.rejected-reason { font-weight: 700; margin: 0 0 4px; overflow-wrap: anywhere; }
+.rejected-meta { font-size: 13px; color: var(--text2); margin: 0 0 8px; overflow-wrap: anywhere; }
+.rejected-del {
+  min-height: 56px; padding: 0 16px; border: 2px solid var(--in-line); border-radius: 6px;
+  background: var(--in); font-weight: 700; cursor: pointer;
+}
+.rejected-del.confirm { border: 4px solid var(--ng); }
+
+/* ---------- 版面 ---------- */
+.wrap {
+  max-width: 560px; margin: 0 auto;
+  padding: 12px 16px;
+  padding-bottom: calc(var(--bar-h) + 40px + env(safe-area-inset-bottom));
+}
+.screen { margin: 0; }
+.big-title { font-size: 26px; margin: 24px 0 8px; }
+.big-msg { font-size: 20px; margin: 12px 0 20px; overflow-wrap: anywhere; }
+.hint { font-size: 13px; color: var(--text2); margin: 4px 0 0; overflow-wrap: anywhere; }
+
+.sec {
+  background: var(--sec); border: 1px solid var(--sec-line); border-radius: 8px;
+  padding: 16px; margin: 0 0 16px; min-width: 0;
+}
+.sec-title { font-size: 15px; letter-spacing: .08em; margin: 0 0 12px; color: var(--text2); }
+.field { margin: 0 0 18px; min-width: 0; }
+.field:last-child { margin-bottom: 0; }
+.lbl { display: block; font-size: 15px; font-weight: 700; margin: 0 0 6px; }
+
+.ctl {
+  display: block; width: 100%; height: 56px; padding: 0 12px;
+  background: var(--in); border: 2px solid var(--in-line); border-radius: 6px; font-size: 18px;
+}
+.ctl::placeholder { color: var(--ph); opacity: 1; }
+select.ctl { appearance: auto; }
+.ctl-area { height: auto; min-height: 96px; padding: 10px 12px; resize: vertical; line-height: 1.4; }
+.ctl-temp { height: 64px; text-align: center; font-size: 26px; min-width: 0; }
+.ctl-thick { height: 80px; font-size: 44px; text-align: center; }
+
+/* 錯誤 */
+.err { color: var(--ng); font-size: 14px; font-weight: 700; margin: 6px 0 0; overflow-wrap: anywhere; }
+.field.has-error .ctl,
+.field.has-error .seg,
+.field.has-error .judge,
+.field.has-error .grid { border: 3px solid var(--ng); border-radius: 6px; }
+.field.has-error .seg, .field.has-error .judge, .field.has-error .grid { padding: 4px; }
+.form-err { color: var(--ng); font-weight: 700; margin: 0 0 16px; padding: 12px; border: 3px solid var(--ng); background: var(--sec); overflow-wrap: anywhere; }
+
+/* 切換按鈕（選取 ＝ 藍底白字加 ✓） */
+.seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.tog {
+  min-width: 0; min-height: 56px; padding: 6px 8px; border: 2px solid var(--in-line); border-radius: 6px;
+  background: var(--in); font-size: 17px; line-height: 1.2; cursor: pointer; text-align: center;
+}
+.seg .tog { min-height: 60px; font-size: 20px; font-weight: 700; }
+.tog[aria-checked="true"], .tog[aria-pressed="true"] { background: var(--select); border-color: var(--select); color: #fff; font-weight: 700; }
+.tog[aria-checked="true"]::before, .tog[aria-pressed="true"]::before { content: "✓ "; }
+
+.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+@media (min-width: 600px) { .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+
+.judge { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.judge .tog { min-height: 72px; font-size: 26px; font-weight: 700; }
+.judge .tog[data-value="NG"][aria-checked="true"] { outline: 4px solid var(--ng); outline-offset: 2px; }
+
+/* 溫度 ± */
+.step { display: flex; gap: 8px; align-items: stretch; }
+.step-btn {
+  flex: 0 0 68px; width: 68px; height: 64px; border: 2px solid var(--in-line); border-radius: 6px;
+  background: var(--in); font-size: 32px; font-weight: 700; line-height: 1; cursor: pointer;
+}
+.step-btn:active { background: var(--sec-line); }
+
+/* 厚度規格（參考）：虛線框，避免看起來像可填欄位 */
+.spec { border: 2px dashed var(--in-line); border-radius: 6px; padding: 10px 12px; margin: 0 0 18px; }
+.spec-title { font-size: 13px; color: var(--text2); font-weight: 700; }
+.spec-body { font-family: var(--mono); font-size: 20px; margin: 2px 0; overflow-wrap: anywhere; }
+.spec-body.warn { font-family: var(--font); font-weight: 700; color: var(--ng); font-size: 17px; }
+
+/* 品名 combobox */
+.combo { position: relative; }
+.combo-list {
+  position: absolute; left: 0; right: 0; top: 100%; z-index: 10; margin: 2px 0 0; padding: 0; list-style: none;
+  max-height: 280px; overflow-y: auto; background: var(--in); border: 2px solid var(--text); border-radius: 6px;
+}
+.combo-list li { min-height: 56px; padding: 0 12px; display: flex; align-items: center; font-size: 18px; border-top: 1px solid var(--sec-line); cursor: pointer; overflow-wrap: anywhere; }
+.combo-list li:first-child { border-top: 0; }
+.combo-list li[aria-selected="true"] { background: var(--select); color: #fff; }
+.combo-list li[aria-selected="true"]::before { content: "✓ "; }
+
+/* 按鈕 */
+.btn {
+  display: block; width: 100%; min-height: 64px; border: 2px solid var(--text); border-radius: 6px;
+  background: var(--in); font-size: 22px; font-weight: 700; cursor: pointer;
+}
+
+/* 底部固定列 */
+.bar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; background: var(--bar); color: var(--bar-text);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.bar-in { max-width: 560px; margin: 0 auto; height: var(--bar-h); padding: 0 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.bar-missing { font-size: 18px; font-weight: 700; min-width: 0; }
+.bar-send {
+  flex: 0 0 auto; min-width: 150px; height: 56px; padding: 0 20px; border: 3px solid var(--bar-text); border-radius: 6px;
+  background: var(--bar-text); color: var(--text); font-size: 22px; font-weight: 700; cursor: pointer;
+}
+.bar-send:disabled { opacity: .65; cursor: default; }
+.bar :focus { outline-color: var(--bar-text); }
