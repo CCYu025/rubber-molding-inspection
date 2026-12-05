@@ -1,9 +1,10 @@
 /*
  * Service worker：只快取 app shell（html、css、js），讓沒網路時也能開啟頁面。
  * API 請求（跨來源）一律不攔截、不快取。
- * 修改 shell 檔案後請把 VERSION 加一；啟用時會刪掉舊版快取。
+ * VERSION 由 scripts/build-web.mjs 依 shell 檔案內容的 hash 自動寫入（請勿手改；npm run build:web）。
+ * 啟用時會刪掉舊版快取。
  */
-var VERSION = 'v1';
+var VERSION = '09f75c2f85';
 var CACHE = 'rmi-shell-' + VERSION;
 var SHELL = ['./', 'index.html', 'style.css', 'config.js', 'logic.js', 'core.js', 'app.js'];
 var NETWORK_WAIT_MS = 4000;

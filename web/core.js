@@ -166,7 +166,7 @@
   function classifyResponse(res) {
     if (!isObject(res)) return 'retry';
     if (res.ok === true) return 'ok';
-    if (res.ok === false && Array.isArray(res.errors)) return 'rejected';
+    if (res.ok === false && Array.isArray(res.errors) && res.errors.length > 0) return 'rejected';
     return 'retry';
   }
 
@@ -355,6 +355,48 @@
     return { sent: sent, rejected: rejected, remaining: queue.pendingCount() };
   }
 
+  // ---------- 送出流程 ----------
+  // 把後端拒絕的內容整理成 [{field, message}]；項目沒有訊息時，至少給一則通用訊息
+  function rejectionErrors(res) {
+    var out = [];
+    if (isObject(res) && Array.isArray(res.errors)) {
+      res.errors.forEach(function (e) {
+        if (isObject(e) && typeof e.message === 'string' && e.message !== '') {
+          out.push({ field: typeof e.field === 'string' ? e.field : '', message: e.message });
+        }
+      });
+    }
+    if (out.length === 0) {
+      var why = isObject(res) && typeof res.error === 'string' && res.error !== '' ? res.error : '未提供原因';
+      out.push({ field: '', message: '後端拒絕此紀錄：' + why });
+    }
+    return out;
+  }
+
+  // 送出一筆。sendFn(payload) 回傳解析後的回應（或 null）。
+  // 'ok'：已寫入；'rejected'：驗證錯誤，不進佇列；'queued'：可重試錯誤，已進佇列；
+  // 'queue-failed'：需要重試但本機也存不下（呼叫端不得重置表單）
+  async function submitOrQueue(payload, sendFn, queue) {
+    var res;
+    try {
+      res = await sendFn(payload);
+    } catch (e) {
+      res = null;
+    }
+    var kind = classifyResponse(res);
+    if (kind === 'ok') return { kind: 'ok', errors: [] };
+    if (kind === 'rejected') return { kind: 'rejected', errors: rejectionErrors(res) };
+    if (!queue.add(payload)) return { kind: 'queue-failed', errors: [] };
+    return { kind: 'queued', errors: [] };
+  }
+
+  // 成功（或已進佇列）後：記住上一筆溫度與人員，回傳「再填一筆」的新表單
+  function afterSuccess(form, storage, machine, uuidFn) {
+    saveLastTemps(storage, machine, form.tempUpper, form.tempLower);
+    saveInspector(storage, form.inspector);
+    return resetForNext(form, uuidFn);
+  }
+
   // ---------- 品名搜尋、連結 ----------
   function searchProducts(specs, query, limit) {
     var q = Logic.normalizeText(query);
@@ -371,8 +413,16 @@
   // 只有 https:// 開頭才當連結
   function safeFormUrl(url) {
     if (typeof url !== 'string') return null;
-    var u = url.trim();
-    return /^https:\/\/\S+$/i.test(u) ? u : null;
+    var s = url.trim();
+    // 必須明確是 https://，且不含空白、引號、角括號、反斜線（URL 解析器對這些很寬鬆）
+    if (!/^https:\/\/[^\s"'<>\\\/][^\s"'<>\\]*$/i.test(s)) return null;
+    var u;
+    try {
+      u = new URL(s);
+    } catch (e) {
+      return null;
+    }
+    return u.protocol === 'https:' && /^[a-z0-9][a-z0-9.-]*$/i.test(u.hostname) ? u.href : null;
   }
 
   return {
@@ -386,6 +436,9 @@
     newForm: newForm,
     resetForNext: resetForNext,
     classifyResponse: classifyResponse,
+    rejectionErrors: rejectionErrors,
+    submitOrQueue: submitOrQueue,
+    afterSuccess: afterSuccess,
     classifyInit: classifyInit,
     rejectReason: rejectReason,
     fetchInit: fetchInit,

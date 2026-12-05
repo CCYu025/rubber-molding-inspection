@@ -85,7 +85,7 @@ test('ADR-0002：藍色 #1F4F8A 只用在選取（變數定義 + 選取狀態）
 });
 test('A-sw：sw.js 不快取 API（跨來源直接放行）、快取名稱帶版本並清舊版', () => {
   const sw = read('sw.js');
-  assert.match(sw, /VERSION\s*=\s*'v\d+'/);
+  assert.match(sw, /^var VERSION = '[0-9a-f]{10}';$/m);
   assert.match(sw, /'rmi-shell-' \+ VERSION/);
   assert.match(sw, /url\.origin !== self\.location\.origin\) return/);
   assert.match(sw, /caches\.delete/);

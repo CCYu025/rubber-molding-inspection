@@ -461,29 +461,22 @@
     setSubmitting(true);
     var form = S.form;
     var payload = Core.buildPayload(form, new Date());
-    var res = await sendPayload(payload);
-    var kind = Core.classifyResponse(res);
-    if (kind === 'rejected') {
-      setSubmitting(false);
-      showErrors(res.errors.filter(function (e) { return e && typeof e.message === 'string'; })
-        .map(function (e) { return { field: String(e.field || ''), message: e.message }; }));
+    var r = await Core.submitOrQueue(payload, sendPayload, S.queue);
+    setSubmitting(false);
+    if (r.kind === 'rejected') {
+      showErrors(r.errors);
       return;
     }
-    if (kind === 'retry') {
-      if (!S.queue.add(payload)) {
-        setSubmitting(false);
-        $('form-err').textContent = '無法存到本機（儲存空間已滿或被停用），請稍後再試，內容保留在畫面上。';
-        $('form-err').hidden = false;
-        $('form-err').scrollIntoView({ block: 'center', behavior: 'smooth' });
-        return;
-      }
+    if (r.kind === 'queue-failed') {
+      $('form-err').textContent = '無法存到本機（儲存空間已滿或被停用），請稍後再試，內容保留在畫面上。';
+      $('form-err').hidden = false;
+      $('form-err').scrollIntoView({ block: 'center', behavior: 'smooth' });
+      return;
     }
-    Core.saveLastTemps(store, S.machine, form.tempUpper, form.tempLower);
-    Core.saveInspector(store, form.inspector);
+    S.form = Core.afterSuccess(form, store, S.machine);
     S.lastTemps = Core.lastTemps(store, S.machine);
-    setSubmitting(false);
-    showDone(kind === 'ok');
-    if (kind === 'ok') flush();
+    showDone(r.kind === 'ok');
+    if (r.kind === 'ok') flush();
     renderHeader();
   }
 
@@ -494,7 +487,6 @@
   }
 
   function onAgain() {
-    S.form = Core.resetForNext(S.form);
     clearAllErrors();
     renderTempPlaceholders();
     syncInputsFromForm();

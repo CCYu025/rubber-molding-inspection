@@ -47,6 +47,9 @@ function payloadN(n) {
   return core.buildPayload(fullForm({ recordId: uid(String(n)) }), NOW, () => UUID_A);
 }
 
+// 逾時機制失效時，讓測試以失敗結束而不是掛住
+const within = (p, ms = 1500) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('測試逾時：被測程式沒有在時限內回傳')), ms))]);
+
 // ---------- parseMachineParam（A1） ----------
 test('A1 parseMachineParam：缺少 m 回 null', () => {
   assert.equal(core.parseMachineParam(''), null);
@@ -506,9 +509,8 @@ test('A9 postSubmit：逾時以 AbortController 中止 → null', async () => {
   const fetchFn = (url, opts) => new Promise((_, reject) => {
     opts.signal.addEventListener('abort', () => reject(new Error('aborted')));
   });
-  const t0 = Date.now();
-  assert.equal(await core.postSubmit(fetchFn, 'u', {}, 30), null);
-  assert.ok(Date.now() - t0 < 2000);
+  const r = await within(core.postSubmit(fetchFn, 'u', {}, 30));
+  assert.equal(r, null);
 });
 test('fetchInit：URL 帶 action 與編碼後的機台；成功回傳資料', async () => {
   let url;
@@ -545,4 +547,158 @@ test('safeFormUrl：只放行 https://', () => {
     'https://', 'https://a b', ' JAVASCRIPT:alert(1)']) {
     assert.equal(core.safeFormUrl(bad), null, String(bad));
   }
+});
+
+// ---------- 第二輪修正：送出流程、拒絕訊息、逾時、safeFormUrl ----------
+const neverResolves = () => new Promise(() => {});
+test('A8 classifyResponse：ok:false 帶空陣列 errors → retry（沒有理由的拒絕不進退回區）', () => {
+  assert.equal(core.classifyResponse({ ok: false, error: 'x', errors: [] }), 'retry');
+});
+test('A9 flushQueue：空 errors 的拒絕視為可重試，保留在佇列', async () => {
+  const q = queueWith(1);
+  const r = await core.flushQueue(q, async () => ({ ok: false, errors: [] }));
+  assert.deepEqual(r, { sent: 0, rejected: 0, remaining: 1 });
+  assert.equal(q.rejectedCount(), 0);
+});
+test('A9 postSubmit：逾時一定會回傳 null（計時器失效時此測試會失敗而非掛住）', async () => {
+  const hang = (url, opts) => new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(new Error('a'))));
+  assert.equal(await within(core.postSubmit(hang, 'u', {}, 20)), null);
+  assert.equal(await within(core.fetchInit(hang, 'u', 'H2', 20)), null);
+});
+test('A9 postSubmit：fetch 完全不回應也不抓得到 signal 時，逾時測試會判失敗（within 守門）', async () => {
+  await assert.rejects(within(neverResolves(), 50), /測試逾時/);
+});
+
+function submitCase(sendFn, payload = payloadN(1)) {
+  const q = core.createQueue(fakeStorage());
+  return core.submitOrQueue(payload, sendFn, q).then((r) => ({ r, q, payload }));
+}
+test('A9 submitOrQueue：網路錯誤（null）→ queued，佇列多一筆且 payload 相同', async () => {
+  const { r, q, payload } = await submitCase(async () => null);
+  assert.equal(r.kind, 'queued');
+  assert.equal(q.pendingCount(), 1);
+  assert.deepEqual(q.list()[0].payload, payload);
+});
+test('A9 submitOrQueue：sendFn 拋例外 → queued', async () => {
+  const { r, q } = await submitCase(async () => { throw new Error('offline'); });
+  assert.equal(r.kind, 'queued');
+  assert.equal(q.pendingCount(), 1);
+});
+test('A9 submitOrQueue：逾時（真的走 postSubmit 與 AbortController）→ queued', async () => {
+  const hang = (url, opts) => new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(new Error('a'))));
+  const { r, q } = await within(submitCase((p) => core.postSubmit(hang, 'u', p, 20)));
+  assert.equal(r.kind, 'queued');
+  assert.equal(q.pendingCount(), 1);
+});
+test('A9 submitOrQueue：回應不是 JSON → queued', async () => {
+  const { r, q } = await submitCase((p) => core.postSubmit(async () => ({ text: async () => '<html>' }), 'u', p, 1000));
+  assert.equal(r.kind, 'queued');
+  assert.equal(q.pendingCount(), 1);
+});
+test('A9 submitOrQueue：ok:false 不帶 errors（忙碌、伺服器錯誤）→ queued', async () => {
+  for (const res of [{ ok: false, error: '系統忙碌中，請稍後再試' }, { ok: false, error: 'x', errors: [] }]) {
+    const { r, q } = await submitCase(async () => res);
+    assert.equal(r.kind, 'queued');
+    assert.equal(q.pendingCount(), 1);
+  }
+});
+test('A4 submitOrQueue：帶 errors → rejected，佇列不變，錯誤訊息帶回', async () => {
+  const { r, q } = await submitCase(async () => ({ ok: false, errors: [{ field: 'inspector', message: '檢查人員不在啟用名單' }] }));
+  assert.equal(r.kind, 'rejected');
+  assert.deepEqual(r.errors, [{ field: 'inspector', message: '檢查人員不在啟用名單' }]);
+  assert.equal(q.list().length, 0);
+});
+test('A8 submitOrQueue：ok 與 duplicate → ok，不進佇列', async () => {
+  for (const res of [{ ok: true }, { ok: true, duplicate: true }]) {
+    const { r, q } = await submitCase(async () => res);
+    assert.equal(r.kind, 'ok');
+    assert.equal(q.list().length, 0);
+  }
+});
+test('A9 submitOrQueue：需重試但本機存不下 → queue-failed（呼叫端不得重置表單）', async () => {
+  const s = fakeStorage();
+  const q = core.createQueue(s);
+  s.setItem = () => { throw new Error('quota'); };
+  const r = await core.submitOrQueue(payloadN(1), async () => null, q);
+  assert.equal(r.kind, 'queue-failed');
+});
+test('A9 submitOrQueue：只送出一次 sendFn，且傳入原 payload', async () => {
+  let calls = 0, got;
+  await submitCase(async (p) => { calls++; got = p; return { ok: true }; });
+  assert.equal(calls, 1);
+  assert.deepEqual(got, payloadN(1));
+});
+
+test('rejectionErrors：保留欄位與訊息', () => {
+  assert.deepEqual(core.rejectionErrors({ ok: false, errors: [{ field: 'product', message: 'm1' }, { field: 'mold', message: 'm2' }] }),
+    [{ field: 'product', message: 'm1' }, { field: 'mold', message: 'm2' }]);
+});
+test('rejectionErrors：項目沒有 message → 通用訊息，含後端 error 文字', () => {
+  const r = core.rejectionErrors({ ok: false, error: '某原因', errors: [{ field: 'x' }, null, 5, { message: '' }] });
+  assert.equal(r.length, 1);
+  assert.equal(r[0].field, '');
+  assert.equal(r[0].message, '後端拒絕此紀錄：某原因');
+});
+test('rejectionErrors：什麼原因都沒有 → 「未提供原因」；永遠至少一則', () => {
+  assert.equal(core.rejectionErrors({ ok: false, errors: [{}] })[0].message, '後端拒絕此紀錄：未提供原因');
+  assert.equal(core.rejectionErrors(null).length, 1);
+});
+test('A4 submitOrQueue：rejected 且項目沒有 message → errors 仍有通用訊息可顯示', async () => {
+  const { r } = await submitCase(async () => ({ ok: false, errors: [{ field: 'zzz' }] }));
+  assert.equal(r.kind, 'rejected');
+  assert.ok(r.errors.length >= 1 && r.errors.every((e) => e.message));
+});
+
+test('A9 afterSuccess：存上一筆溫度與人員、回傳重置後的新表單', () => {
+  const s = fakeStorage();
+  const f = fullForm({ abnormal: 'x', judgment: 'NG' });
+  const next = core.afterSuccess(f, s, 'H2', () => UUID_B);
+  assert.deepEqual(core.lastTemps(s, 'H2'), { tempUpper: 165, tempLower: 160 });
+  assert.equal(core.loadInspector(s), '測試員A');
+  assert.equal(next.recordId, UUID_B);
+  assert.notEqual(next.recordId, f.recordId);
+  assert.equal(next.product, '');
+  assert.equal(next.judgment, '');
+  assert.equal(next.thickness, '');
+  assert.deepEqual(next.defects, []);
+  assert.equal(next.mold, 'twg-10');
+  assert.equal(next.category, '首模');
+  assert.equal(next.machine, 'H2');
+});
+test('A9 afterSuccess：不修改原表單；預設換成新的隨機 recordId', () => {
+  const f = fullForm();
+  const next = core.afterSuccess(f, fakeStorage(), 'H2');
+  assert.equal(f.product, 'TEST-A100');
+  assert.equal(f.recordId, UUID_A);
+  assert.notEqual(next.recordId, UUID_A);
+});
+test('A9 afterSuccess：storage 壞掉也不拋錯，仍回傳新表單', () => {
+  const next = core.afterSuccess(fullForm(), brokenStorage(), 'H2', () => UUID_B);
+  assert.equal(next.recordId, UUID_B);
+});
+test('A9 送出完整流程：ok → afterSuccess → 新表單缺項回到初始、下一筆 payload 換 recordId', async () => {
+  const s = fakeStorage();
+  const q = core.createQueue(s);
+  const f = fullForm();
+  const r = await core.submitOrQueue(core.buildPayload(f, NOW), async () => ({ ok: true }), q);
+  assert.equal(r.kind, 'ok');
+  const next = core.afterSuccess(f, s, 'H2', () => UUID_B);
+  assert.deepEqual(core.missingFields(next, ctx), ['product', 'tempUpper', 'tempLower', 'thickness', 'judgment']);
+  assert.equal(core.buildPayload({ ...next, product: 'TEST-A100' }, NOW).recordId, UUID_B);
+});
+
+test('safeFormUrl：用 URL 解析，只接受 https:', () => {
+  assert.equal(core.safeFormUrl(' https://forms.example.test/a?b=1#c '), 'https://forms.example.test/a?b=1#c');
+  for (const bad of ['ftp://x.test', 'HTTP://x.test', 'javascript://x.test/%0aalert(1)', 'vbscript:x', 'https:///x', 'https:x', 'file:///x']) {
+    assert.equal(core.safeFormUrl(bad), null, bad);
+  }
+});
+test('safeFormUrl：夾帶引號等字元的字串，結果為 null 或已被編碼（不含未跳脫的 " 與空白）', () => {
+  for (const s of ['https://a.b"onmouseover=x', 'https://a.b/"onmouseover=x', 'https://a.b/x y"<z>']) {
+    const r = core.safeFormUrl(s);
+    assert.ok(r === null || (r.startsWith('https://') && !/["<> ]/.test(r)), s + ' → ' + r);
+  }
+});
+test('safeFormUrl：大寫協定正規化為小寫 https', () => {
+  assert.equal(core.safeFormUrl('HTTPS://Forms.Example.test/x'), 'https://forms.example.test/x');
 });
