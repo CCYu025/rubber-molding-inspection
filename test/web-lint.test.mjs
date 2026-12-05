@@ -120,7 +120,9 @@ test('2.4 完成畫面沒有「再填一筆」：btn-again、onAgain 與相關�
     assert.ok(!t.includes('onAgain'), name + ' 含 onAgain');
   }
   assert.ok(!read('style.css').includes('btn-outline'), 'style.css 仍有 btn-outline');
-  assert.match(html, /<p class="recent-note">首模或補記，可直接填寫。<\/p>/);
+  assert.ok(!html.includes('可直接填寫'), 'index.html 仍含「可直接填寫」');
+  assert.match(html, /id="s-existing-note"/);
+  assert.match(html, /id="recent-box"/);
 });
 test('2.4 app.js 送出成功路徑呼叫 Core.afterSuccess(', () => {
   assert.ok(read('app.js').includes('Core.afterSuccess('));
