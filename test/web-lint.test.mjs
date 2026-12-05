@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 
 const webDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const read = (f) => readFileSync(join(webDir, f), 'utf8');
@@ -64,6 +65,15 @@ test('A-lint：config.js 的 apiUrl 是 https 的 Web App 網址，另有 reques
     const c = runConfig(h);
     assert.match(c.apiUrl, /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/);
     assert.equal(c.requestTimeoutMs, 15000);
+  }
+});
+const sha = (s) => createHash('sha256').update(s).digest('hex').slice(0, 16);
+const TEST_HASH = '8c273c1dc4493268';
+const PROD_HASH = '899d961a3d9eec00';
+test('A-lint：config.js 本機 hostname 選測試網址、其餘（含偽裝）選正式網址（以雜湊釘住）', () => {
+  for (const h of ['127.0.0.1', 'localhost']) assert.equal(sha(runConfig(h).apiUrl), TEST_HASH, h);
+  for (const h of ['ccyu025.github.io', '', 'localhost.evil.com', '127.0.0.1.evil.com', 'evil-localhost']) {
+    assert.equal(sha(runConfig(h).apiUrl), PROD_HASH, JSON.stringify(h));
   }
 });
 test('A-lint：config.js 含兩個不同的 /exec 網址，依 hostname 選擇（本機＝測試、其他＝正式）', () => {
