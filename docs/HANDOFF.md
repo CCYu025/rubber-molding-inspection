@@ -1,7 +1,7 @@
 # 橡膠成型檢查紀錄表 — 專案交接
 
 > 交接對象：Claude Code
-> 狀態（2026-12-05）：第一期已合併；**第二期程式完成並通過 L1／L2（242 個測試），PR 合併中**。合併後：開啟 GitHub Pages、在測試 Sheet 實測 §0.2 未驗項目、請使用者手機實測。簡報：`docs/briefs/phase-2.md`。
+> 狀態（2026-12-05）：第一、二期已合併。**前端已上線 GitHub Pages（接測試後端），真實 Sheet 實測通過（見 §0.2、§0.4）**。等使用者手機實測（含斷網開頁、斷網送出後補送）；通過後進第三期。簡報：`docs/briefs/phase-2.md`。
 > 位置：`C:\dev` 下的本專案資料夾（2026-12-04 由 OneDrive 桌面搬移）。`reference/` 為內部參考資料，已列入 `.gitignore`，只存在本機。GitHub：`CCYu025/rubber-molding-inspection`（公開，2026-12-04 建立）。之後的變更一律走分支 → PR → 合併；推送前確認 `npm run verify` 的 repo-scan 通過（公開 repo 不得含 Sheet ID、人名、個人路徑；Web App 網址例外，見 §2「Web App 網址」）。尚未設 CI（第二期第一步）。
 
 ## 0. 現況速覽
@@ -11,15 +11,15 @@
 | 期 | 狀態 | 內容 |
 |---|---|---|
 | 1 | ✅ 2026-12-04 合併 | `shared/logic.js`、`gas/Code.gs`、`gas/Logic.gs`（由 `npm run build:gas` 產生，不可手改）、`npm run verify`、`docs/deploy-gas.md`。簡報：`docs/briefs/phase-1.md`。共 4 輪修正：L2 抓出 Sheet 自動轉型、寫入列格式、flush 競態等問題，皆已修 |
-| 2 | 程式完成，L1／L2 通過（2026-12-05） | `web/`（index、style、core、app、sw、config）、CI（verify、pages）、repo-scan 的 Web App 網址例外。L2 兩輪：第一輪抓出送出流程無測試覆蓋，已抽進 `core.js` 補測。待辦：Pages 上線、測試 Sheet 實測、使用者手機實測 |
+| 2 | ✅ 2026-12-05 合併（PR #5），Pages 已上線，待使用者手機實測 | `web/`（index、style、core、app、sw、config）、CI（verify、pages）、repo-scan 的 Web App 網址例外。L2 兩輪：第一輪抓出送出流程無測試覆蓋，已抽進 `core.js` 補測。網址 `https://ccyu025.github.io/rubber-molding-inspection/?m=H2` |
 | 3 | 未開始 | 定網址、部署 GitHub Pages、產生 QR、試行 |
 
 ### 0.2 第二期必須在真實 Sheet 實測的項目（本機 fake 驗不到）
 
-1. 文字欄先設 `@` 再 `setValues`：模號 `001`、`1E5`、`1-2`、`TRUE` 是否原樣保存。— **部分驗過（2026-12-04）**：`007` 原樣保存；`1E5`、`1-2`、`TRUE` 待驗。
+1. 文字欄先設 `@` 再 `setValues`：模號 `001`、`1E5`、`1-2`、`TRUE` 是否原樣保存。— **已驗（2026-12-05）**：`007`、`001`、`1E5`、`1-2`、`TRUE` 全部原樣保存。
 2. `insertRowsAfter` 後新列以 `getRangeList(...).setNumberFormat('@')` 設格式是否生效。— 待驗（需寫超過既有列數）。
 3. 公式跳脫的 `'` 前綴在 `@` 格是否顯示為可見字元。— **已驗（2026-12-04）**：`=1+1` 在格內顯示為 `=1+1`，`'` 只在公式列出現，不需移除 `escapeCell`。
-4. 兩筆同時送出：`flush` + 鎖是否避免寫到同一列。— 待驗。
+4. 兩筆同時送出：`flush` + 鎖是否避免寫到同一列。— **已驗（2026-12-05）**：4 筆同時送出，各自一列，無覆寫。
 5. `getLastRow()` 在尾端空白列、部分欄位有值時的行為。— 待驗。
 6. `setupSheets` 對整欄設格式的耗時；鎖等待 10 秒逾時的實際回應。— setup 實測數秒內完成；逾時待驗。
 7. 規格 Sheet 時間戳記在真實 `getValues` 下是 Date 或字串，`skipped` 是否為空。— **已驗（2026-12-04）**：回傳 Date，`skipped` 為空，同品名取最新一列正確。
@@ -40,6 +40,9 @@
 - Web App：執行身分「我」、存取「所有人」，版本 1。**試算表 ID 不寫入 repo**，記在本機 `reference/test-env.md`（已被 `.gitignore` 排除）；Web App 網址也記在該檔，第二期起可寫入前端設定檔（見 §2「Web App 網址」）。
 - 實測結果：`init`（H2）回傳啟用人員、規格與空 `skipped`；未知或格式錯誤的機台被拒；`submit` 寫入一列，同一紀錄ID 再送回傳 `duplicate: true` 且不重複寫入；格式錯誤的送出逐欄回報錯誤。
 - 部署時的坑：Apps Script 編輯器無法 fetch 本機檔案，程式碼改用編輯器的 Monaco model 直接設值，並以 SHA-256 比對本機檔案確認一致；Windows 的 Git Bash 以命令列參數傳中文給 curl 會亂碼，測試 POST 要把 body 寫成 UTF-8 檔再用 `--data-binary @檔案`。
+- 第二期 Pages 實測（2026-12-05，Chrome）：service worker 啟用並快取 7 個 shell 檔；`init` 快取存在 `rmi:cache:H2`；人員下拉只有啟用中的 2 人；品名搜尋小寫可找到；缺判定時按送出會跳到判定並標紅；送出成功寫入一列（模號正規化為大寫、外觀、NG、異常、規格快照皆正確）；再填一筆保留人員、類別、模號，清空品名與量測，溫度顯示「上一筆」；`?m=ZZ9` 顯示機台錯誤畫面。
+- 未實測：新列超過既有列數時的 `insertRowsAfter`（測試表約 1000 列，量少時不會觸發）、鎖 10 秒逾時、A4b（人員改 N 後重開頁面）、手機上的斷網開頁與斷網送出補送（請使用者手機實測）。
+- 注意：Pages 網域 `ccyu025.github.io` 與使用者其他 Pages 專案共用同一個 origin，`localStorage` 互相看得到；本專案的鍵一律 `rmi:` 開頭，不會衝突。
 - 更新後端程式時：貼上新版 → 部署 → 管理部署作業 → 編輯 → 版本選「新版本」，網址不變。
 
 ### 0.5 第二期計畫（2026-12-04 向使用者說明，使用者同意「依建議」）
