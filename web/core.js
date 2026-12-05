@@ -153,7 +153,7 @@
     };
   }
 
-  // 再填一筆：保留機台、人員、類別、模號；其餘清空；recordId 換新
+  // 送出成功後的新表單：保留機台、人員、類別、模號；其餘清空；recordId 換新
   function resetForNext(form, uuidFn) {
     var f = newForm(form.machine, uuidFn);
     f.inspector = form.inspector;
@@ -390,7 +390,7 @@
     return { kind: 'queued', errors: [] };
   }
 
-  // 成功（或已進佇列）後：記住上一筆溫度與人員、記下本機最近紀錄、刪草稿，回傳「再填一筆」的新表單
+  // 成功（或已進佇列）後：記住上一筆溫度與人員、記下本機最近紀錄、刪草稿，回傳送出後的新表單
   function afterSuccess(form, storage, machine, uuidFn, nowMs) {
     saveLastTemps(storage, machine, form.tempUpper, form.tempLower);
     saveInspector(storage, form.inspector);
@@ -582,7 +582,7 @@
     return f;
   }
 
-  // 草稿是否有使用者新填的內容。人員、類別、模號是「再填一筆」保留下來的，不算（只剩這些時靜默還原）
+  // 草稿是否有使用者新填的內容。人員、類別、模號是送出後保留下來的，不算（只剩這些時靜默還原）
   function draftHasContent(form) {
     if (!isObject(form)) return false;
     return ['product', 'tempUpper', 'tempLower', 'thickness', 'judgment', 'abnormal', 'measure']
