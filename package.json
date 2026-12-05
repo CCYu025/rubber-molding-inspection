@@ -5,6 +5,8 @@
   "description": "橡膠成型檢查紀錄表：共用邏輯與 Apps Script 後端",
   "scripts": {
     "verify": "node scripts/verify.mjs",
-    "build:gas": "node scripts/build-gas.mjs"
+    "build:gas": "node scripts/build-gas.mjs",
+    "build:web": "node scripts/build-web.mjs",
+    "serve:web": "node scripts/serve-web.mjs"
   }
 }
