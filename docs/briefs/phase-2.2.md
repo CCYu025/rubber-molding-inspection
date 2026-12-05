@@ -43,6 +43,7 @@ POST body：`{ action: "addSpec", requestId, product, lower, upper, registrant, 
 驗證（純函式 `validateSpecAdd`，Node 可測），回 `{ ok, errors, value }`：
 - `requestId`：UUID 格式（同 recordId 規則），必填。
 - `product`：`normalizeText` 後符合 `PRODUCT_RE = /^[A-Z0-9][A-Z0-9\-_.\/()]{0,39}$/`（1–40 字，英數開頭，只允許英數與 `- _ . / ( )`）。不符 → 錯誤「品名只能用英數字與 - _ . / ( )，最多 40 字」。
+  - **例外**：正規化後的品名已存在於規格清單（更新既有品名）時，不套 `PRODUCT_RE`，只檢查 `hasBadChars`、長度 ≤ 60。這樣既有的中文或含空白的舊品名仍可在系統內更新。
 - `lower`、`upper`：`parseNumber` 成功；`0 < lower < upper ≤ 50`；最多 3 位小數。
 - `registrant`：必須在啟用中的人員名單（`ctx.inspectors`）。
 - 已存在（`ctx.specs` 以 `normalizeText` 為鍵）且 `confirmUpdate !== true` → 錯誤欄位 `confirmUpdate`，並在回應中附 `existing: { product, lower, upper, timestamp }`（最新規格）。
@@ -85,6 +86,10 @@ POST body：`{ action: "addSpec", requestId, product, lower, upper, registrant, 
   - 驗證錯誤 → 標到對應欄位；`confirmUpdate` 錯誤 → 切到已存在狀態（用 `existing`）並要求勾選。
   - 網路錯誤、逾時、非 JSON、`ok:false` 無 errors → 畫面上方顯示「不確定是否已儲存，請按重試（不會重複新增）」，按鈕文字變「重試」。
 - 取消：欄位有任何輸入時，先在畫面內顯示確認列「已有內容，確定放棄？」〔放棄〕〔繼續編輯〕（都高 56），不用 `confirm()`。
+- **歷史與 `popstate` 規則**（顧問第二輪必改）：
+  - 程式自己要離開新增畫面時（儲存成功、〔放棄〕、離線畫面的〔返回填寫〕、欄位空白時的〔取消〕），先設旗標 `leavingByCode = true` 再 `history.back()`；`popstate` 處理器看到旗標就只做「回到檢查表單」並清旗標，**不得**顯示放棄確認。
+  - 使用者按返回鍵（`popstate` 且旗標為假）時，歷史已退一層：欄位空白 → 直接回檢查表單；有內容 → 顯示放棄確認列，並**立刻再 `pushState` 一次**補回這一層。之後選〔繼續編輯〕就留在新增畫面（歷史已補回，下次返回鍵仍會再問）；選〔放棄〕則照程式離開的規則處理。
+  - 這段狀態轉換寫成 core 的純函式 `specNavOnPop(state)`／`specNavLeave(state)`（回傳要做的動作，例如 `{show:'form'}`、`{confirm:true, push:true}`），app.js 只負責執行，方便在 Node 測試。
 
 ### 2.4 回到檢查表單
 
@@ -123,10 +128,10 @@ POST body：`{ action: "addSpec", requestId, product, lower, upper, registrant, 
 ## 6. 測試（最低要求）
 
 - `clientTimeText`：`2026-12-05T01:42:22.118Z` → `2026-12-05 09:42:22`；跨日（`…T16:30:00Z` → 隔日 00:30:00）；帶 `+08:00` 的輸入；無法解析回原值。`buildRecordRow` 最後一欄是台灣時間。
-- `validateSpecAdd`：每條規則的通過與失敗；全形與小寫正規化；已存在無確認 → `confirmUpdate` 錯誤且附 `existing`；已存在有確認 → 通過；變動 > 20% 附 warnings；人員停用被拒；requestId 格式。
+- `validateSpecAdd`：每條規則的通過與失敗；既有中文或含空白的品名可更新、同樣的字串當新品名被拒；全形與小寫正規化；已存在無確認 → `confirmUpdate` 錯誤且附 `existing`；已存在有確認 → 通過；變動 > 20% 附 warnings；人員停用被拒；requestId 格式。
 - `buildSpecRow`：5 欄、Date、`escapeCell`。
 - 後端（vm 假環境）：新增寫一列且第 5 欄為登錄人員；同 requestId 重送回 `duplicate` 不重寫；鎖內重讀（模擬兩次請求，第二次同品名無確認被拒）；`_specRequests` 不存在時自動建立；分頁不存在 → 伺服器錯誤；`init` 讀到新規格；表單寫入的 `Twg-12h8` 與新增的 `TWG-12H8` 合併為一品名、取較新。
-- core：§3 每個函式；`onProductEdit` 取消勾選；`classifySpecResponse` 各分類；`mergeSpec` 取代與新增。
+- core：§3 每個函式；`specNavOnPop`／`specNavLeave` 涵蓋「程式離開不確認」「返回鍵＋有內容 → 確認＋補 push」「返回鍵＋空白 → 回表單」「繼續編輯後再返回仍確認」；`onProductEdit` 取消勾選；`classifySpecResponse` 各分類；`mergeSpec` 取代與新增。
 - `web-lint`：§2.5 的禁用字串；新增畫面相關元素存在；介面仍無「更正」。
 
 ## 7. 紅線
@@ -140,6 +145,6 @@ commit：`git -c user.name=CCYu025 -c user.email=209191500+CCYu025@users.noreply
 - **L1（Haiku，每輪）**：`npm run verify` exit 0；最後一行 `pass: true`、`tests.fail = 0`、`tests.pass ≥ 320`、四項檢查皆 `pass`；commit trailer 皆為 Opus 5.5。
 - **L2（Sonnet，期末，換新的）**：
   1. 突變（每項都必須讓測試失敗）：`clientTimeText` 不加 8 小時；`buildRecordRow` 仍寫 ISO；`PRODUCT_RE` 放寬到任何字元；`lower < upper` 改 `<=`；上限 50 拿掉；已存在不要求確認；`requestId` 不去重；鎖內不重讀；第 5 欄不寫登錄人員；`onProductEdit` 不取消勾選；`classifySpecResponse` 把無 errors 的 `ok:false` 判成 rejected；`mergeSpec` 用原字串而非正規化鍵；`index.html` 出現 `target="_blank"`。
-  2. 邊角：連按儲存；儲存逾時後重試（不重複寫入）；返回鍵在新增畫面與確認列；離線進入；品名含 `<img onerror>`、`=1+1`、全形、前後空白；後端回 needConfirm 時的畫面；320px 寬；新增畫面中切換人員停用（後端拒絕）。
+  2. 邊角：儲存成功後不出現放棄確認；返回鍵後選〔繼續編輯〕再按返回鍵仍會再問、不離開整頁；連按儲存；儲存逾時後重試（不重複寫入）；返回鍵在新增畫面與確認列；離線進入；品名含 `<img onerror>`、`=1+1`、全形、前後空白；後端回 needConfirm 時的畫面；320px 寬；新增畫面中切換人員停用（後端拒絕）。
   3. 逐條對照本簡報 §2、ADR-0002（含修訂 1、2）、spec。
 - **交工報告**：完成項目、`npm run verify` 最後一行、偏離簡報之處、發現的規格問題。
