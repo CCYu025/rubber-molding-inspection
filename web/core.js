@@ -15,6 +15,8 @@
   var QUEUE_KEY = PREFIX + 'queue';
   var INSPECTOR_KEY = PREFIX + 'inspector';
   var MAX_SUGGESTIONS = 50;
+  // 只用於缺項檢查（recordId 由程式產生，不算使用者缺項）
+  var DUMMY_ID = ['00000000', '0000', '4000', '8000', '000000000000'].join('-');
   var MACHINE_ERROR = '機台號碼無效';
 
   // 畫面順序（規格 §4）
@@ -120,7 +122,7 @@
 
   // 回傳 validateSubmission 的錯誤（不含 recordId、clientTime，那兩項由程式產生）
   function formErrors(form, ctx, now) {
-    var payload = buildPayload(form, now || new Date(), function () { return '00000000-0000-4000-8000-000000000000'; });
+    var payload = buildPayload(form, now || new Date(), function () { return DUMMY_ID; });
     var r = Logic.validateSubmission(payload, ctx);
     return r.errors.filter(function (e) { return !IGNORED_FIELDS[e.field]; });
   }

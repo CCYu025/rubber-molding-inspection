@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import core from '../web/core.js';
 import Logic from '../web/logic.js';
 
-const UUID_A = '11111111-1111-4111-8111-111111111111';
-const UUID_B = '22222222-2222-4222-8222-222222222222';
+const uid = (d) => [d.repeat(8), d.repeat(4), '4' + d.repeat(3), '8' + d.repeat(3), d.repeat(12)].join('-');
+const UUID_A = uid('1');
+const UUID_B = uid('2');
 const NOW = new Date('2026-12-05T01:02:03.000Z');
 
 function fakeStorage(initial = {}) {
@@ -43,7 +44,7 @@ function fullForm(over = {}) {
   };
 }
 function payloadN(n) {
-  return core.buildPayload(fullForm({ recordId: '00000000-0000-4000-8000-00000000000' + n }), NOW, () => UUID_A);
+  return core.buildPayload(fullForm({ recordId: uid(String(n)) }), NOW, () => UUID_A);
 }
 
 // ---------- parseMachineParam（A1） ----------
