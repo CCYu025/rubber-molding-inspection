@@ -702,3 +702,278 @@ test('safeFormUrl：夾帶引號等字元的字串，結果為 null 或已被編
 test('safeFormUrl：大寫協定正規化為小寫 https', () => {
   assert.equal(core.safeFormUrl('HTTPS://Forms.Example.test/x'), 'https://forms.example.test/x');
 });
+
+// ================= 2.1 期 =================
+const T0 = Date.parse('2026-12-05T02:00:00Z');
+const MIN = 60000;
+const recEntry = (n, ageMin, over = {}) => ({
+  recordId: uid(String(n)), atMs: T0 - ageMin * MIN, category: '巡檢', inspector: '測試員A', mold: 'M' + n,
+  product: 'TEST-A100', judgment: 'OK', ...over,
+});
+const srvItem = (ageMin, mold, over = {}) => ({ minutesAgo: ageMin, category: '首模', inspector: '測試員B', mold, product: 'TEST-B200', judgment: 'NG', ...over });
+
+// ---------- saveLocalRecent / loadLocalRecent ----------
+test('saveLocalRecent：新到舊、最多 5 筆', () => {
+  const s = fakeStorage();
+  for (let i = 1; i <= 7; i++) core.saveLocalRecent(s, 'H2', recEntry(i, 0));
+  const arr = core.loadLocalRecent(s, 'H2');
+  assert.equal(arr.length, 5);
+  assert.deepEqual(arr.map((e) => e.mold), ['M7', 'M6', 'M5', 'M4', 'M3']);
+});
+test('saveLocalRecent：同 recordId 只留一筆（更新而非重複）', () => {
+  const s = fakeStorage();
+  core.saveLocalRecent(s, 'H2', recEntry(1, 0));
+  core.saveLocalRecent(s, 'H2', recEntry(1, 0, { judgment: 'NG' }));
+  const arr = core.loadLocalRecent(s, 'H2');
+  assert.equal(arr.length, 1);
+  assert.equal(arr[0].judgment, 'NG');
+});
+test('loadLocalRecent：壞 JSON、非陣列、壞項目都當作沒有；storage 壞掉不拋錯', () => {
+  assert.deepEqual(core.loadLocalRecent(fakeStorage({ [core.recentKey('H2')]: '{壞' }), 'H2'), []);
+  assert.deepEqual(core.loadLocalRecent(fakeStorage({ [core.recentKey('H2')]: '{"a":1}' }), 'H2'), []);
+  const s = fakeStorage({ [core.recentKey('H2')]: JSON.stringify([null, 5, { recordId: 'x' }, recEntry(1, 0)]) });
+  assert.equal(core.loadLocalRecent(s, 'H2').length, 1);
+  assert.deepEqual(core.loadLocalRecent(brokenStorage(), 'H2'), []);
+  assert.equal(core.saveLocalRecent(brokenStorage(), 'H2', recEntry(1, 0)), false);
+});
+test('saveLocalRecent：不同機台分開存；壞掉的 JSON 之後仍能存新的', () => {
+  const s = fakeStorage({ [core.recentKey('H2')]: '{壞' });
+  assert.equal(core.saveLocalRecent(s, 'H2', recEntry(1, 0)), true);
+  core.saveLocalRecent(s, 'H3', recEntry(2, 0));
+  assert.equal(core.loadLocalRecent(s, 'H2').length, 1);
+  assert.equal(core.loadLocalRecent(s, 'H3')[0].mold, 'M2');
+});
+
+// ---------- mergeRecent ----------
+test('mergeRecent：線上合併伺服器與還在待送佇列的本機紀錄；標題帶機台', () => {
+  const local = [recEntry(1, 1), recEntry(2, 2)];
+  const r = core.mergeRecent([srvItem(4, 'S1')], local, [local[0].recordId], T0, true, 'H2');
+  assert.equal(r.title, 'H2 在 5 分鐘內已有紀錄');
+  assert.deepEqual(r.items.map((x) => x.mold), ['M1', 'S1']); // 本機 2 不在佇列、伺服器應該已有，不重複算
+});
+test('mergeRecent：同 recordId 只算一次（本機重複項）', () => {
+  const e = recEntry(1, 1);
+  const r = core.mergeRecent([], [e, { ...e, mold: 'OTHER' }], [e.recordId], T0, true, 'H2');
+  assert.equal(r.items.length, 1);
+  assert.equal(r.items[0].mold, 'M1');
+});
+test('mergeRecent：同模號伺服器與待送同時存在只留最新一筆', () => {
+  const e = recEntry(1, 1, { mold: 's1' });
+  const r = core.mergeRecent([srvItem(3, 'S1')], [e], [e.recordId], T0, true, 'H2');
+  assert.equal(r.items.length, 1);
+  assert.equal(r.items[0].minutesAgo, 1);
+});
+test('mergeRecent：最多 2 筆，新到舊', () => {
+  const r = core.mergeRecent([srvItem(4, 'A'), srvItem(1, 'B'), srvItem(2, 'C')], [], [], T0, true, 'H2');
+  assert.deepEqual(r.items.map((x) => x.mold), ['B', 'C']);
+});
+test('mergeRecent：離線忽略伺服器資料與 pendingIds，只用本機，標題換成離線版', () => {
+  const local = [recEntry(1, 2), recEntry(2, 3)];
+  const r = core.mergeRecent([srvItem(0, 'SRV')], local, [], T0, false, 'H2');
+  assert.equal(r.title, '這支手機 5 分鐘內已送出');
+  assert.deepEqual(r.items.map((x) => x.mold), ['M1', 'M2']);
+});
+test('mergeRecent：離線且本機沒有 → null（伺服器資料不算）', () => {
+  assert.equal(core.mergeRecent([srvItem(0, 'SRV')], [], [], T0, false, 'H2'), null);
+});
+test('mergeRecent：全部過期（本機超過 5 分鐘、未來 > 1 分鐘）或沒有資料 → null；5 分鐘整仍算', () => {
+  assert.equal(core.mergeRecent([], [recEntry(1, 5.01)], ['x'], T0, false, 'H2'), null);
+  assert.equal(core.mergeRecent([], [recEntry(1, -1.5)], [], T0, false, 'H2'), null);
+  assert.equal(core.mergeRecent([], [], [], T0, true, 'H2'), null);
+  assert.equal(core.mergeRecent([srvItem(6, 'A')], [], [], T0, true, 'H2'), null);
+  assert.equal(core.mergeRecent([], [recEntry(1, 5)], [], T0, false, 'H2').items.length, 1);
+});
+test('mergeRecent：舊版後端（recent 缺少或格式錯）不報錯', () => {
+  for (const bad of [undefined, null, 'x', 5, {}, [null, 1, 'a', { minutesAgo: 'x' }, { minutesAgo: -1 }]]) {
+    assert.equal(core.mergeRecent(bad, [], [], T0, true, 'H2'), null);
+  }
+  const e = recEntry(1, 1);
+  assert.equal(core.mergeRecent(undefined, [e], new Set([e.recordId]), T0, true, 'H2').items.length, 1);
+});
+test('mergeRecent：伺服器元素模號與人員都空白（或空白字元）→ 略過；只有一個空白則保留', () => {
+  const r = core.mergeRecent([srvItem(1, '', { inspector: '' }), srvItem(1, ' ', { inspector: '  ' }), srvItem(2, 'K', { inspector: '' }), srvItem(3, '', { inspector: '甲' })], [], [], T0, true, 'H2');
+  assert.deepEqual(r.items.map((x) => x.mold), ['K', '']);
+  assert.equal(core.mergeRecent([srvItem(1, '', { inspector: '' })], [], [], T0, true, 'H2'), null);
+});
+test('mergeRecent：項目文字欄位不是字串時轉成空字串，不拋錯', () => {
+  const r = core.mergeRecent([{ minutesAgo: 1, mold: 5, inspector: '甲', product: 5, category: null }], [], [], T0, true, 'H2');
+  assert.equal(r.items[0].mold, '');
+  assert.equal(r.items[0].product, '');
+  assert.equal(r.items[0].category, '');
+  assert.equal(core.mergeRecent([{ minutesAgo: 1, mold: 5, inspector: null }], [], [], T0, true, 'H2'), null);
+});
+test('recentLine：格式與 0 分鐘', () => {
+  assert.equal(core.recentLine({ minutesAgo: 3, inspector: '測試員A', category: '巡檢', mold: 'TEST-A100-2', judgment: 'OK' }),
+    '3 分鐘前 ・ 測試員A ・ 巡檢 ・ 模號 TEST-A100-2 ・ OK');
+  assert.match(core.recentLine({ minutesAgo: 0, inspector: 'x', category: 'y', mold: 'z', judgment: 'NG' }), /^不到 1 分鐘前/);
+});
+
+// ---------- buildSummary / doneHeadline ----------
+test('buildSummary：順序、厚度帶 mm、NG 旗標', () => {
+  const p = core.buildPayload(fullForm({ judgment: 'NG', thickness: '1.85' }), NOW, () => UUID_A);
+  const s = core.buildSummary(p);
+  assert.deepEqual(s.map((x) => x.label), ['檢查人員', '類別', '品名', '模號', '厚度', '判定']);
+  assert.deepEqual(s.map((x) => x.value), ['測試員A', '首模', 'TEST-A100', 'TWG-10', '1.85 mm', 'NG']);
+  assert.deepEqual(s.map((x) => x.ng), [false, false, false, false, false, true]);
+});
+test('buildSummary：OK 不標 NG；缺值不拋錯', () => {
+  assert.equal(core.buildSummary(core.buildPayload(fullForm(), NOW, () => UUID_A))[5].ng, false);
+  const s = core.buildSummary(null);
+  assert.equal(s.length, 6);
+  assert.equal(s[4].value, '');
+});
+test('doneHeadline：首模、巡檢、已記錄、已存好', () => {
+  assert.equal(core.doneHeadline('H2', '首模', false), 'H2 本次首模已記錄');
+  assert.equal(core.doneHeadline('H2', '巡檢', false), 'H2 本次巡檢已記錄');
+  assert.equal(core.doneHeadline('H2', '首模', true), 'H2 本次首模已存好');
+  assert.equal(core.doneHeadline('G1', '巡檢', true), 'G1 本次巡檢已存好');
+});
+
+// ---------- diffProducts / refreshMessage ----------
+const specsOf = (...names) => names.map((p) => ({ product: p, lower: 1, upper: 2 }));
+test('diffProducts：沒有新增、新增 1 項、大小寫與全形視為同一品名、新清單內重複只算一次', () => {
+  assert.deepEqual(core.diffProducts(specsOf('A', 'B'), specsOf('A', 'B')), []);
+  assert.deepEqual(core.diffProducts(specsOf('A'), specsOf('A', 'NEW-1')), ['NEW-1']);
+  assert.deepEqual(core.diffProducts(specsOf('abc-1'), specsOf('ＡＢＣ-1', 'Abc-1')), []);
+  assert.deepEqual(core.diffProducts(specsOf('A'), specsOf('x1', 'X1', 'X１')), ['x1']);
+});
+test('diffProducts：壞資料不拋錯', () => {
+  assert.deepEqual(core.diffProducts(undefined, [null, { product: 5 }, { product: ' ' }, { product: 'Z' }]), ['Z']);
+  assert.deepEqual(core.diffProducts(specsOf('A'), undefined), []);
+});
+test('refreshMessage：新增 0 項（顯示重新整理）、1 項、3 項、4 項（列 3 個加「等」）', () => {
+  assert.deepEqual(core.refreshMessage({ added: [] }), { text: '還沒看到新品名', showRetry: true });
+  assert.deepEqual(core.refreshMessage({ added: ['A'] }), { text: '新增 1 項：A', showRetry: false });
+  assert.equal(core.refreshMessage({ added: ['A', 'B', 'C'] }).text, '新增 3 項：A、B、C');
+  assert.equal(core.refreshMessage({ added: ['A', 'B', 'C', 'D'] }).text, '新增 4 項：A、B、C 等');
+});
+test('refreshMessage：離線 → 「離線，無法更新清單」；逾時或失敗、壞資料 → 「無法更新清單」；都附重新整理', () => {
+  assert.deepEqual(core.refreshMessage({ offline: true }), { text: '離線，無法更新清單', showRetry: true });
+  assert.deepEqual(core.refreshMessage({ failed: true }), { text: '無法更新清單', showRetry: true });
+  assert.deepEqual(core.refreshMessage(null), { text: '無法更新清單', showRetry: true });
+});
+
+// ---------- 草稿 ----------
+const MIN_MS = 60000;
+test('草稿：存取來回（含 recordId 沿用）', () => {
+  const s = fakeStorage();
+  core.saveDraft(s, 'H2', fullForm(), T0);
+  const d = core.loadDraft(s, 'H2', T0 + MIN_MS, ctx);
+  assert.deepEqual(d, fullForm({ defects: Logic.DEFECTS.filter((x) => ['塞孔', '針孔拉傷'].includes(x)) })); // 外觀項目依固定順序
+  assert.equal(d.recordId, UUID_A);
+});
+test('草稿：59 分鐘（與整 60 分鐘）還原；61 分鐘不還原並刪除', () => {
+  const s = fakeStorage();
+  core.saveDraft(s, 'H2', fullForm(), T0);
+  assert.ok(core.loadDraft(s, 'H2', T0 + 59 * MIN_MS, ctx));
+  assert.ok(core.loadDraft(s, 'H2', T0 + 60 * MIN_MS, ctx));
+  assert.equal(core.loadDraft(s, 'H2', T0 + 61 * MIN_MS, ctx), null);
+  assert.equal(s.getItem(core.draftKey('H2')), null);
+});
+test('草稿：壞 JSON、缺欄位、型別錯都回 null 並刪除', () => {
+  for (const raw of ['{壞', 'null', '5', '{"savedAtMs":"x","form":{}}', '{"savedAtMs":1}', '{"savedAtMs":' + T0 + ',"form":"x"}']) {
+    const s = fakeStorage({ [core.draftKey('H2')]: raw });
+    assert.equal(core.loadDraft(s, 'H2', T0, ctx), null, raw);
+    assert.equal(s.getItem(core.draftKey('H2')), null, raw);
+  }
+});
+test('草稿：沒有草稿回 null；storage 壞掉不拋錯', () => {
+  assert.equal(core.loadDraft(fakeStorage(), 'H2', T0, ctx), null);
+  assert.equal(core.loadDraft(brokenStorage(), 'H2', T0, ctx), null);
+  assert.equal(core.saveDraft(brokenStorage(), 'H2', fullForm(), T0), false);
+});
+test('草稿：品名已不在清單時清空，其餘保留', () => {
+  const s = fakeStorage();
+  core.saveDraft(s, 'H2', fullForm({ product: 'GONE-1' }), T0);
+  const d = core.loadDraft(s, 'H2', T0, ctx);
+  assert.equal(d.product, '');
+  assert.equal(d.mold, 'twg-10');
+});
+test('草稿：品名大小寫不同但仍在清單 → 保留', () => {
+  const s = fakeStorage();
+  core.saveDraft(s, 'H2', fullForm({ product: 'test-a100' }), T0);
+  assert.equal(core.loadDraft(s, 'H2', T0, ctx).product, 'test-a100');
+});
+test('草稿：人員已停用時清空', () => {
+  const s = fakeStorage();
+  core.saveDraft(s, 'H2', fullForm({ inspector: '離職者' }), T0);
+  assert.equal(core.loadDraft(s, 'H2', T0, ctx).inspector, '');
+});
+test('草稿：H2 的草稿不會被 H3 讀到', () => {
+  const s = fakeStorage();
+  core.saveDraft(s, 'H2', fullForm(), T0);
+  assert.equal(core.loadDraft(s, 'H3', T0, ctx), null);
+  assert.ok(core.loadDraft(s, 'H2', T0, ctx));
+  assert.notEqual(core.draftKey('H2'), core.draftKey('H3'));
+});
+test('草稿：內容的 machine 與機台不符 → 不還原並刪除', () => {
+  const s = fakeStorage({ [core.draftKey('H3')]: JSON.stringify({ savedAtMs: T0, form: fullForm({ machine: 'H2' }) }) });
+  assert.equal(core.loadDraft(s, 'H3', T0, ctx), null);
+  assert.equal(s.getItem(core.draftKey('H3')), null);
+});
+test('草稿：欄位清理（外觀項目不存在或重複、類別與判定非法、數字轉字串、缺 recordId 產生新的）', () => {
+  const raw = { savedAtMs: T0, form: { machine: 'H2', category: 'X', judgment: 'MAYBE', defects: ['塞孔', '塞孔', '不存在', 5], tempUpper: 165, mold: { a: 1 } } };
+  const s = fakeStorage({ [core.draftKey('H2')]: JSON.stringify(raw) });
+  const d = core.loadDraft(s, 'H2', T0, ctx, () => UUID_B);
+  assert.equal(d.category, '');
+  assert.equal(d.judgment, '');
+  assert.deepEqual(d.defects, ['塞孔']);
+  assert.equal(d.tempUpper, '165');
+  assert.equal(d.mold, '');
+  assert.equal(d.recordId, UUID_B);
+});
+test('draftHasContent：只剩人員、類別、模號 → false；品名、溫度、厚度、外觀、判定、異常、措施任一有值 → true', () => {
+  const base = { ...core.newForm('H2', () => UUID_A), inspector: '測試員A', category: '巡檢', mold: 'M1' };
+  assert.equal(core.draftHasContent(base), false);
+  for (const o of [{ product: 'P' }, { tempUpper: '1' }, { tempLower: '1' }, { thickness: '1' }, { defects: ['塞孔'] }, { judgment: 'OK' }, { abnormal: 'x' }, { measure: 'x' }]) {
+    assert.equal(core.draftHasContent({ ...base, ...o }), true, JSON.stringify(o));
+  }
+  // 只剩保留欄位的草稿仍會被還原
+  const s = fakeStorage();
+  core.saveDraft(s, 'H2', base, T0);
+  assert.equal(core.loadDraft(s, 'H2', T0, ctx).mold, 'M1');
+});
+test('draftHasContent：空白表單 false、有填 true', () => {
+  assert.equal(core.draftHasContent(core.newForm('H2', () => UUID_A)), false);
+  assert.equal(core.draftHasContent(fullForm()), true);
+  assert.equal(core.draftHasContent(core.newForm('H2', () => UUID_A) && { ...core.newForm('H2', () => UUID_A), defects: ['塞孔'] }), true);
+  assert.equal(core.draftHasContent(null), false);
+});
+test('草稿：送出成功（afterSuccess）後已刪除，並記下本機最近紀錄', () => {
+  const s = fakeStorage();
+  core.saveDraft(s, 'H2', fullForm(), T0);
+  core.afterSuccess(fullForm(), s, 'H2', () => UUID_B, T0);
+  assert.equal(s.getItem(core.draftKey('H2')), null);
+  const r = core.loadLocalRecent(s, 'H2');
+  assert.equal(r.length, 1);
+  assert.equal(r[0].recordId, UUID_A);
+  assert.equal(r[0].mold, 'TWG-10');
+  assert.equal(r[0].atMs, T0);
+});
+test('草稿：進佇列（submitOrQueue queued → afterSuccess）後也已刪除；H3 的草稿不受影響', async () => {
+  const s = fakeStorage();
+  core.saveDraft(s, 'H2', fullForm(), T0);
+  core.saveDraft(s, 'H3', fullForm({ machine: 'H3' }), T0);
+  const q = core.createQueue(s);
+  const r = await core.submitOrQueue(payloadN(1), async () => null, q);
+  assert.equal(r.kind, 'queued');
+  core.afterSuccess(fullForm(), s, 'H2', () => UUID_B, T0);
+  assert.equal(s.getItem(core.draftKey('H2')), null);
+  assert.notEqual(s.getItem(core.draftKey('H3')), null);
+});
+test('草稿：dropDraft 只刪該機台；存了新表單照常覆蓋', () => {
+  const s = fakeStorage();
+  core.saveDraft(s, 'H2', fullForm(), T0);
+  core.saveDraft(s, 'H3', fullForm({ machine: 'H3' }), T0);
+  core.dropDraft(s, 'H2');
+  assert.equal(s.getItem(core.draftKey('H2')), null);
+  assert.ok(s.getItem(core.draftKey('H3')));
+  core.saveDraft(s, 'H3', fullForm({ machine: 'H3', mold: 'NEW' }), T0);
+  assert.equal(core.loadDraft(s, 'H3', T0, ctx).mold, 'NEW');
+});
+test('resetForNext 保留機台、人員、類別、模號，不保留品名（既有行為）', () => {
+  const n = core.resetForNext(fullForm(), () => UUID_B);
+  assert.equal(n.product, '');
+  assert.equal(n.mold, 'twg-10');
+  assert.equal(n.recordId, UUID_B);
+});

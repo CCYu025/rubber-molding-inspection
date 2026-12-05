@@ -31,8 +31,15 @@ export function makeEnv(overrides = {}) {
     [new Date('2026-12-03T01:00:00Z'), 'abc-1', 1.6, 2.1],
     ['2026-12-02T01:00:00Z', 'XYZ-9', 3, 4],
   ]);
+  // 預設走過渡期相容路徑（SPEC_SHEET_ID 指向另一份試算表）。specMode: 'active' ＝ 規格分頁「品名規格」在綁定的試算表內
   const byId = { [TEST_SPEC_ID]: new FakeSpreadsheet([specSheet]) };
-  const props = { SPEC_SHEET_ID: TEST_SPEC_ID, FORM_URL: 'https://example.invalid/form', ...(overrides.props || {}) };
+  let baseProps = { SPEC_SHEET_ID: TEST_SPEC_ID, SPEC_SHEET_NAME: '表單回覆 1', FORM_URL: 'https://example.invalid/form' };
+  if (overrides.specMode === 'active') {
+    specSheet.name = '品名規格';
+    active.sheets.push(specSheet);
+    baseProps = { FORM_URL: 'https://example.invalid/form' };
+  }
+  const props = { ...baseProps, ...(overrides.props || {}) };
   const fake = createFakeGlobals({ active, byId, props, lockFails: overrides.lockFails });
   const ctx = loadGas(fake.globals);
   return { ctx, records, machines, people, active, specSheet, props, ...fake };

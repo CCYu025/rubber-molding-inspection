@@ -99,3 +99,36 @@ test('A-sw：app shell 清單涵蓋 index.html 載入的所有本地檔案', () 
   assert.ok(refs.length >= 5);
   for (const r of refs) assert.ok(shell.includes("'" + r + "'"), r + ' 不在 SHELL');
 });
+
+test('2.1 介面文字不得出現「更正」（index.html、app.js、core.js）', () => {
+  for (const f of ['index.html', 'app.js', 'core.js']) assert.ok(!read(f).includes('更正'), f);
+});
+test('2.1 index.html 有完成畫面、提醒、新增品名連結與浮動提示的元件', () => {
+  const html = read('index.html');
+  for (const id of ['recent-box', 'spec-add', 'done-stamp', 'done-summary', 'done-headline', 'btn-again', 'toast', 'toast-retry']) {
+    assert.ok(html.includes('id="' + id + '"'), id);
+  }
+  assert.match(html, /id="spec-add"[^>]*rel="noopener noreferrer"/);
+  assert.match(html, /id="spec-add"[^>]*target="_blank"/);
+  assert.match(html, /id="done-stamp"[^>]*tabindex="-1"/);
+  assert.match(html, /同機台另一副模具，再填一筆/);
+});
+test('2.1 app.js：常駐連結與「找不到品名」連結都在 click、auxclick 設 pendingSpecRefresh', () => {
+  const js = read('app.js');
+  assert.equal((js.match(/S\.pendingSpecRefresh = true/g) || []).length, 2);
+  assert.equal((js.match(/\['click', 'auxclick'\]\.forEach/g) || []).length, 2);
+  const none = js.slice(js.indexOf('function renderNoProduct'), js.indexOf('function chooseProduct'));
+  assert.match(none, /auxclick[\s\S]*pendingSpecRefresh = true/);
+});
+test('2.1 style.css：完成畫面（無底部列）的浮動提示貼近底部且保留 safe-area', () => {
+  assert.match(read('style.css'), /\.toast\.no-bar\s*\{[^}]*bottom:\s*calc\(8px \+ env\(safe-area-inset-bottom\)\)/);
+  assert.match(read('app.js'), /classList\.toggle\('no-bar'/);
+});
+test('2.1 style.css：次要按鈕高 56、外框 1px；提醒不用藍紅黃；浮動提示 fixed', () => {
+  const css = read('style.css');
+  assert.match(css, /\.btn-outline\s*\{[^}]*height:\s*56px[^}]*1px solid var\(--in-line\)/);
+  assert.match(css, /\.btn-outline\s*\{[^}]*margin-top:\s*20px/);
+  const recent = css.match(/\.recent\s*\{[^}]*\}/)[0];
+  assert.ok(!/--select|--ng|--offline/.test(recent));
+  assert.match(css, /\.toast\s*\{[^}]*position:\s*fixed/);
+});

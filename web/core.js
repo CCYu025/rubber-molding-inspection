@@ -390,11 +390,236 @@
     return { kind: 'queued', errors: [] };
   }
 
-  // 成功（或已進佇列）後：記住上一筆溫度與人員，回傳「再填一筆」的新表單
-  function afterSuccess(form, storage, machine, uuidFn) {
+  // 成功（或已進佇列）後：記住上一筆溫度與人員、記下本機最近紀錄、刪草稿，回傳「再填一筆」的新表單
+  function afterSuccess(form, storage, machine, uuidFn, nowMs) {
     saveLastTemps(storage, machine, form.tempUpper, form.tempLower);
     saveInspector(storage, form.inspector);
+    saveLocalRecent(storage, machine, {
+      recordId: form.recordId,
+      atMs: typeof nowMs === 'number' ? nowMs : Date.now(),
+      category: form.category,
+      inspector: form.inspector,
+      mold: Logic.normalizeText(form.mold),
+      product: form.product,
+      judgment: form.judgment
+    });
+    dropDraft(storage, machine);
     return resetForNext(form, uuidFn);
+  }
+
+  // ---------- 5 分鐘內的最近紀錄（提醒） ----------
+  var RECENT_LOCAL_MAX = 5;
+  var RECENT_MS = Logic.RECENT_MINUTES * 60000;
+  var FUTURE_TOLERANCE_MS = 60000;
+
+  function recentKey(machine) { return PREFIX + 'recent:' + machine; }
+
+  function str(v) { return typeof v === 'string' ? v : ''; }
+
+  function validLocalRecent(e) {
+    return isObject(e) && typeof e.recordId === 'string' && e.recordId !== '' &&
+      typeof e.atMs === 'number' && isFinite(e.atMs);
+  }
+
+  function loadLocalRecent(storage, machine) {
+    var arr = readJson(storage, recentKey(machine));
+    if (!Array.isArray(arr)) return [];
+    return arr.filter(validLocalRecent).slice(0, RECENT_LOCAL_MAX);
+  }
+
+  // 新到舊，最多 5 筆；同一 recordId 只留一筆
+  function saveLocalRecent(storage, machine, entry) {
+    if (!validLocalRecent(entry)) return false;
+    var clean = {
+      recordId: entry.recordId, atMs: entry.atMs, category: str(entry.category), inspector: str(entry.inspector),
+      mold: str(entry.mold), product: str(entry.product), judgment: str(entry.judgment)
+    };
+    var arr = loadLocalRecent(storage, machine).filter(function (e) { return e.recordId !== clean.recordId; });
+    arr.unshift(clean);
+    return writeJson(storage, recentKey(machine), arr.slice(0, RECENT_LOCAL_MAX));
+  }
+
+  function recentItem(ageMs, e) {
+    return {
+      ageMs: ageMs,
+      minutesAgo: Math.max(0, Math.floor(ageMs / 60000)),
+      category: str(e.category), inspector: str(e.inspector), mold: str(e.mold),
+      product: str(e.product), judgment: str(e.judgment)
+    };
+  }
+
+  // 合併伺服器與本機最近紀錄。
+  // 線上：伺服器的紀錄 ＋ 本機還在待送佇列的紀錄；離線：只用本機紀錄（手機時間），忽略伺服器與 pendingIds。
+  // 每個模號只留最新一筆，最多 2 筆。回傳 { title, items }；沒有就回 null。machine 只用於標題。
+  function mergeRecent(serverRecent, localRecent, pendingIds, nowMs, online, machine) {
+    var pending = {};
+    var ids = pendingIds instanceof Set ? Array.from(pendingIds) : (Array.isArray(pendingIds) ? pendingIds : []);
+    ids.forEach(function (id) { if (typeof id === 'string') pending[id] = true; });
+    var cands = [];
+    if (online) {
+      (Array.isArray(serverRecent) ? serverRecent : []).forEach(function (e) {
+        if (!isObject(e) || typeof e.minutesAgo !== 'number' || !isFinite(e.minutesAgo)) return;
+        if (e.minutesAgo < 0 || e.minutesAgo > Logic.RECENT_MINUTES) return;
+        if (str(e.mold).trim() === '' && str(e.inspector).trim() === '') return;
+        cands.push(recentItem(e.minutesAgo * 60000, e));
+      });
+    }
+    var seenId = {};
+    (Array.isArray(localRecent) ? localRecent : []).forEach(function (e) {
+      if (!validLocalRecent(e) || seenId[e.recordId] === true) return;
+      seenId[e.recordId] = true;
+      if (online && pending[e.recordId] !== true) return;
+      var age = nowMs - e.atMs;
+      if (age < -FUTURE_TOLERANCE_MS || age > RECENT_MS) return;
+      cands.push(recentItem(age, e));
+    });
+    cands.sort(function (a, b) { return a.ageMs - b.ageMs; });
+    var seenMold = {};
+    var items = [];
+    for (var i = 0; i < cands.length && items.length < 2; i++) {
+      var key = Logic.normalizeText(cands[i].mold);
+      if (seenMold[key] === true) continue;
+      seenMold[key] = true;
+      items.push({
+        minutesAgo: cands[i].minutesAgo, category: cands[i].category, inspector: cands[i].inspector,
+        mold: cands[i].mold, product: cands[i].product, judgment: cands[i].judgment
+      });
+    }
+    if (items.length === 0) return null;
+    var title = online
+      ? (machine ? machine + ' ' : '') + '在 ' + Logic.RECENT_MINUTES + ' 分鐘內已有紀錄'
+      : '這支手機 ' + Logic.RECENT_MINUTES + ' 分鐘內已送出';
+    return { title: title, items: items };
+  }
+
+  // 提醒的一行文字：「3 分鐘前 ・ 測試員A ・ 巡檢 ・ 模號 X ・ OK」
+  function recentLine(item) {
+    var when = item.minutesAgo < 1 ? '不到 1 分鐘前' : item.minutesAgo + ' 分鐘前';
+    return [when, item.inspector, item.category, '模號 ' + item.mold, item.judgment].join(' ・ ');
+  }
+
+  // ---------- 完成畫面 ----------
+  // 摘要表：依畫面順序；判定為 NG 的那格 ng = true
+  function buildSummary(payload) {
+    var p = isObject(payload) ? payload : {};
+    var thick = p.thickness === undefined || p.thickness === null || p.thickness === '' ? '' : String(p.thickness) + ' mm';
+    return [
+      { label: '檢查人員', value: str(p.inspector), ng: false },
+      { label: '類別', value: str(p.category), ng: false },
+      { label: '品名', value: str(p.product), ng: false },
+      { label: '模號', value: str(p.mold), ng: false },
+      { label: '厚度', value: thick, ng: false },
+      { label: '判定', value: str(p.judgment), ng: p.judgment === 'NG' }
+    ];
+  }
+
+  function doneHeadline(machine, category, queued) {
+    return machine + ' 本次' + (category === '首模' ? '首模' : '巡檢') + (queued ? '已存好' : '已記錄');
+  }
+
+  // ---------- 回到頁面重抓品名 ----------
+  // 回傳 newSpecs 中、oldSpecs 沒有的品名（依 normalizeText 比對與去重）
+  function diffProducts(oldSpecs, newSpecs) {
+    var known = {};
+    (Array.isArray(oldSpecs) ? oldSpecs : []).forEach(function (s) {
+      if (isObject(s) && typeof s.product === 'string') known[Logic.normalizeText(s.product)] = true;
+    });
+    var out = [];
+    (Array.isArray(newSpecs) ? newSpecs : []).forEach(function (s) {
+      if (!isObject(s) || typeof s.product !== 'string') return;
+      var k = Logic.normalizeText(s.product);
+      if (k === '' || known[k] === true) return;
+      known[k] = true;
+      out.push(s.product);
+    });
+    return out;
+  }
+
+  // result：{ offline: true }（navigator.onLine 為 false）、{ failed: true }（逾時或抓取失敗）或 { added: [...] }
+  function refreshMessage(result) {
+    if (isObject(result) && result.offline === true) {
+      return { text: '離線，無法更新清單', showRetry: true };
+    }
+    if (!isObject(result) || !Array.isArray(result.added)) {
+      return { text: '無法更新清單', showRetry: true };
+    }
+    var added = result.added;
+    if (added.length === 0) return { text: '還沒看到新品名', showRetry: true };
+    var shown = added.slice(0, 3).join('、');
+    return { text: '新增 ' + added.length + ' 項：' + shown + (added.length > 3 ? ' 等' : ''), showRetry: false };
+  }
+
+  // ---------- 草稿 ----------
+  var DRAFT_MAX_MS = 60 * 60000;
+
+  function draftKey(machine) { return PREFIX + 'draft:' + machine; }
+
+  function saveDraft(storage, machine, form, nowMs) {
+    if (!isObject(form)) return false;
+    return writeJson(storage, draftKey(machine), {
+      savedAtMs: typeof nowMs === 'number' ? nowMs : Date.now(),
+      form: form
+    });
+  }
+
+  function dropDraft(storage, machine) {
+    removeKey(storage, draftKey(machine));
+  }
+
+  function textField(v) {
+    if (typeof v === 'string') return v;
+    return typeof v === 'number' && isFinite(v) ? String(v) : '';
+  }
+
+  // 讀草稿。沒有、壞資料、超過 60 分鐘（含機台不符）回 null 並刪除。
+  // ctx 有給時：品名不在清單、人員已停用就清空。回傳整理過的表單物件（recordId 沿用草稿的）。
+  function loadDraft(storage, machine, nowMs, ctx, uuidFn) {
+    var d = readJson(storage, draftKey(machine));
+    if (d === null) {
+      removeKey(storage, draftKey(machine));
+      return null;
+    }
+    var age = nowMs - (isObject(d) ? d.savedAtMs : NaN);
+    if (!isObject(d) || typeof d.savedAtMs !== 'number' || !isObject(d.form) ||
+        !(age <= DRAFT_MAX_MS) || age < -FUTURE_TOLERANCE_MS ||
+        (d.form.machine !== undefined && d.form.machine !== machine)) {
+      dropDraft(storage, machine);
+      return null;
+    }
+    var src = d.form;
+    var f = newForm(machine, function () {
+      return typeof src.recordId === 'string' && src.recordId !== '' ? src.recordId : (uuidFn || newUuid)();
+    });
+    f.inspector = textField(src.inspector);
+    f.category = Logic.CATEGORIES.indexOf(src.category) >= 0 ? src.category : '';
+    f.product = textField(src.product);
+    f.mold = textField(src.mold);
+    f.tempUpper = textField(src.tempUpper);
+    f.tempLower = textField(src.tempLower);
+    f.thickness = textField(src.thickness);
+    f.judgment = Logic.JUDGMENTS.indexOf(src.judgment) >= 0 ? src.judgment : '';
+    f.abnormal = textField(src.abnormal);
+    f.measure = textField(src.measure);
+    var seen = {};
+    (Array.isArray(src.defects) ? src.defects : []).forEach(function (x) {
+      if (typeof x === 'string' && Logic.DEFECTS.indexOf(x) >= 0) seen[x] = true;
+    });
+    f.defects = Logic.DEFECTS.filter(function (x) { return seen[x] === true; });
+    if (ctx) {
+      if (f.product !== '' && !(ctx.specs && Object.prototype.hasOwnProperty.call(ctx.specs, Logic.normalizeText(f.product)))) {
+        f.product = '';
+      }
+      if (f.inspector !== '' && !(ctx.inspectors && ctx.inspectors.has(f.inspector))) f.inspector = '';
+    }
+    return f;
+  }
+
+  // 草稿是否有使用者新填的內容。人員、類別、模號是「再填一筆」保留下來的，不算（只剩這些時靜默還原）
+  function draftHasContent(form) {
+    if (!isObject(form)) return false;
+    return ['product', 'tempUpper', 'tempLower', 'thickness', 'judgment', 'abnormal', 'measure']
+      .some(function (k) { return typeof form[k] === 'string' && form[k] !== ''; }) ||
+      (Array.isArray(form.defects) && form.defects.length > 0);
   }
 
   // ---------- 品名搜尋、連結 ----------
@@ -454,6 +679,20 @@
     createQueue: createQueue,
     flushQueue: flushQueue,
     searchProducts: searchProducts,
-    safeFormUrl: safeFormUrl
+    safeFormUrl: safeFormUrl,
+    recentKey: recentKey,
+    loadLocalRecent: loadLocalRecent,
+    saveLocalRecent: saveLocalRecent,
+    mergeRecent: mergeRecent,
+    recentLine: recentLine,
+    buildSummary: buildSummary,
+    doneHeadline: doneHeadline,
+    diffProducts: diffProducts,
+    refreshMessage: refreshMessage,
+    draftKey: draftKey,
+    saveDraft: saveDraft,
+    loadDraft: loadDraft,
+    dropDraft: dropDraft,
+    draftHasContent: draftHasContent
   };
 });
