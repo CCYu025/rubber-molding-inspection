@@ -31,8 +31,17 @@
     lastTemps: { tempUpper: null, tempLower: null },
     comboIndex: -1,
     comboItems: [],
-    confirmDelete: null
+    confirmDelete: null,
+    screen: '',
+    shown: false,
+    pendingSpecRefresh: false,
+    refreshing: false,
+    draftTimer: null,
+    toastTimer: null
   };
+  var DRAFT_DEBOUNCE_MS = 500;
+  var TOAST_MS = 6000;
+  var TOAST_RETRY_MS = 10000;
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -49,6 +58,7 @@
   function isOnline() { return navigator.onLine !== false; }
 
   function showScreen(id) {
+    S.screen = id;
     SCREENS.forEach(function (s) { $(s).hidden = s !== id; });
     $('bar').hidden = id !== 'screen-form';
     $('hdr').hidden = !(id === 'screen-form' || id === 'screen-done');
@@ -125,7 +135,7 @@
         S.form.category = c;
         renderToggles();
         clearError('category');
-        renderMissing();
+        onFormChanged();
       });
       cat.appendChild(b);
     });
@@ -141,7 +151,7 @@
         if (i >= 0) S.form.defects.splice(i, 1); else S.form.defects.push(d);
         renderToggles();
         clearError('defects');
-        renderMissing();
+        onFormChanged();
       });
       defects.appendChild(b);
     });
@@ -157,7 +167,7 @@
         S.form.judgment = j;
         renderToggles();
         clearError('judgment');
-        renderMissing();
+        onFormChanged();
       });
       judge.appendChild(b);
     });
@@ -297,6 +307,38 @@
     $('bar-missing').textContent = n === 0 ? '資料齊全' : '尚缺 ' + n + ' 項';
   }
 
+  // ---------- 草稿（2.1 期）----------
+  function saveDraftNow() {
+    if (S.draftTimer !== null) { clearTimeout(S.draftTimer); S.draftTimer = null; }
+    if (S.screen !== 'screen-form' || !S.form || !S.machine) return;
+    Core.saveDraft(store, S.machine, S.form, Date.now());
+  }
+  function cancelDraftTimer() {
+    if (S.draftTimer !== null) { clearTimeout(S.draftTimer); S.draftTimer = null; }
+  }
+  function scheduleDraft() {
+    cancelDraftTimer();
+    S.draftTimer = setTimeout(saveDraftNow, DRAFT_DEBOUNCE_MS);
+  }
+  function onFormChanged() {
+    renderMissing();
+    scheduleDraft();
+  }
+
+  // ---------- 浮動提示（2.1 期）----------
+  function hideToast() {
+    if (S.toastTimer !== null) { clearTimeout(S.toastTimer); S.toastTimer = null; }
+    $('toast').hidden = true;
+  }
+  function showToast(text, withRetry) {
+    $('toast-text').textContent = text;
+    $('toast-retry').hidden = !withRetry;
+    $('toast-retry').disabled = false;
+    $('toast').hidden = false;
+    if (S.toastTimer !== null) clearTimeout(S.toastTimer);
+    S.toastTimer = setTimeout(hideToast, withRetry ? TOAST_RETRY_MS : TOAST_MS);
+  }
+
   // ---------- 品名 combobox ----------
   function openCombo(query) {
     var list = $('product-list');
@@ -343,6 +385,13 @@
     box.hidden = false;
   }
 
+  function renderSpecLink() {
+    var a = $('spec-add');
+    var url = Core.safeFormUrl(S.init ? S.init.formUrl : '');
+    if (url) a.href = url; else a.removeAttribute('href');
+    a.hidden = !url;
+  }
+
   function chooseProduct(name) {
     S.form.product = name;
     $('f-product').value = name;
@@ -350,7 +399,7 @@
     $('product-none').hidden = true;
     clearError('product');
     renderSpec();
-    renderMissing();
+    onFormChanged();
   }
 
   function moveCombo(delta) {
@@ -375,7 +424,7 @@
       openCombo(q);
       renderSpec();
       clearError('product');
-      renderMissing();
+      onFormChanged();
     });
     input.addEventListener('focus', function () { openCombo(input.value); });
     input.addEventListener('blur', function () { closeCombo(); });
@@ -405,14 +454,14 @@
     $('f-inspector').addEventListener('change', function () {
       S.form.inspector = $('f-inspector').value;
       clearError('inspector');
-      renderMissing();
+      onFormChanged();
     });
     [['f-mold', 'mold'], ['f-tempUpper', 'tempUpper'], ['f-tempLower', 'tempLower'],
       ['f-thickness', 'thickness'], ['f-abnormal', 'abnormal'], ['f-measure', 'measure']].forEach(function (p) {
       $(p[0]).addEventListener('input', function () {
         S.form[p[1]] = $(p[0]).value;
         clearError(p[1]);
-        renderMissing();
+        onFormChanged();
       });
     });
     Array.prototype.forEach.call(document.querySelectorAll('.step-btn'), function (b) {
@@ -423,13 +472,17 @@
         S.form[key] = String(v);
         $('f-' + key).value = String(v);
         clearError(key);
-        renderMissing();
+        onFormChanged();
       });
     });
     bindCombo();
     $('screen-form').addEventListener('submit', function (ev) { ev.preventDefault(); });
     $('btn-submit').addEventListener('click', onSubmit);
     $('btn-again').addEventListener('click', onAgain);
+    ['click', 'auxclick'].forEach(function (t) {
+      $('spec-add').addEventListener(t, function () { S.pendingSpecRefresh = true; });
+    });
+    $('toast-retry').addEventListener('click', function () { refreshSpecs(); });
     $('btn-retry').addEventListener('click', function () { start(); });
     $('hdr-rejected').addEventListener('click', function () {
       var open = $('rejected-panel').hidden;
@@ -458,32 +511,53 @@
       return;
     }
     clearAllErrors();
+    saveDraftNow();
     setSubmitting(true);
     var form = S.form;
-    var payload = Core.buildPayload(form, new Date());
+    var now = new Date();
+    var payload = Core.buildPayload(form, now);
     var r = await Core.submitOrQueue(payload, sendPayload, S.queue);
     setSubmitting(false);
     if (r.kind === 'rejected') {
       showErrors(r.errors);
+      scheduleDraft();
       return;
     }
     if (r.kind === 'queue-failed') {
       $('form-err').textContent = '無法存到本機（儲存空間已滿或被停用），請稍後再試，內容保留在畫面上。';
       $('form-err').hidden = false;
       $('form-err').scrollIntoView({ block: 'center', behavior: 'smooth' });
+      scheduleDraft();
       return;
     }
-    S.form = Core.afterSuccess(form, store, S.machine);
+    cancelDraftTimer();
+    S.form = Core.afterSuccess(form, store, S.machine, undefined, now.getTime());
     S.lastTemps = Core.lastTemps(store, S.machine);
-    showDone(r.kind === 'ok');
+    showDone(payload, r.kind === 'queued', now.getTime());
     if (r.kind === 'ok') flush();
     renderHeader();
   }
 
-  function showDone(sent) {
-    $('done-title').textContent = sent ? '已送出' : '已存本機';
-    $('done-msg').textContent = sent ? '紀錄已寫入。' : '已存本機，連線後自動送出。';
+  // 完成畫面：狀態章、摘要表、主訊息。之後補送成功只會更新頁首待送數字，這裡不再變動。
+  function showDone(payload, queued, atMs) {
+    var stamp = $('done-stamp');
+    stamp.classList.toggle('queued', queued);
+    $('done-mark').textContent = queued ? '…' : '✓';
+    $('done-state').textContent = queued ? '已存到手機，等待上傳' : '已送出';
+    $('done-sub').textContent = queued
+      ? '連上網路後自動上傳，不要重填。上傳前請勿清除瀏覽器資料。'
+      : hhmm(atMs) + ' 寫入紀錄表';
+    var tbody = $('done-summary');
+    tbody.textContent = '';
+    Core.buildSummary(payload).forEach(function (row) {
+      var tr = el('tr');
+      tr.appendChild(el('th', '', row.label)).scope = 'row';
+      tr.appendChild(el('td', row.ng ? 'ng' : '', row.value));
+      tbody.appendChild(tr);
+    });
+    $('done-headline').textContent = Core.doneHeadline(S.machine, payload.category, queued);
     showScreen('screen-done');
+    stamp.focus({ preventScroll: true });
   }
 
   function onAgain() {
@@ -491,7 +565,90 @@
     renderTempPlaceholders();
     syncInputsFromForm();
     renderMissing();
+    $('recent-box').hidden = true; // 使用者主動再填，不再提醒
     showScreen('screen-form');
+    var mold = $('f-mold');
+    mold.scrollIntoView({ block: 'center' });
+    mold.focus({ preventScroll: true });
+    mold.select();
+    scheduleDraft();
+  }
+
+  // ---------- 表單第一次顯示時：還原草稿、決定 5 分鐘提醒（之後不再變動）----------
+  function renderRecent(serverRecent, online) {
+    var box = $('recent-box');
+    var pendingIds = S.queue.list().filter(function (e) { return e.status === 'pending'; })
+      .map(function (e) { return e.id; });
+    var merged = Core.mergeRecent(serverRecent, Core.loadLocalRecent(store, S.machine), pendingIds,
+      Date.now(), online, S.machine);
+    if (!merged) { box.hidden = true; return; }
+    $('recent-title').textContent = merged.title;
+    var ul = $('recent-list');
+    ul.textContent = '';
+    merged.items.forEach(function (it) { ul.appendChild(el('li', '', Core.recentLine(it))); });
+    box.hidden = false;
+  }
+
+  function restoreDraft() {
+    var d = Core.loadDraft(store, S.machine, Date.now(), S.ctx);
+    if (!d || !Core.draftHasContent(d)) return;
+    if (d.inspector === '' && S.form) d.inspector = S.form.inspector;
+    S.form = d;
+    renderInspectors();
+    syncInputsFromForm();
+    renderMissing();
+    showToast('已還原未送出的內容', false);
+  }
+
+  function firstDisplay(serverRecent, online) {
+    if (S.shown) return;
+    S.shown = true;
+    restoreDraft();
+    renderRecent(serverRecent, online);
+  }
+
+  // ---------- 回到頁面重抓品名（2.1 期）----------
+  async function refreshSpecs() {
+    if (!S.init || !S.machine || S.refreshing) return;
+    if (!isOnline()) { showToast(Core.refreshMessage({ offline: true }).text, false); return; }
+    S.refreshing = true;
+    $('toast-retry').disabled = true;
+    try {
+      var res = await Core.fetchInit(window.fetch.bind(window), cfg.apiUrl, S.machine, TIMEOUT);
+      if (Core.classifyInit(res) !== 'ok') {
+        showToast(Core.refreshMessage({ offline: true }).text, false);
+        return;
+      }
+      var added = Core.diffProducts(S.init.specs, res.specs);
+      // 只換規格清單，人員、表單內容、5 分鐘提醒都不動
+      S.init = Object.assign({}, S.init, { specs: res.specs, skipped: res.skipped });
+      S.ctx = Core.buildCtx(S.init);
+      Core.saveCache(store, S.machine, S.init, Date.now());
+      if (S.form && S.form.product && !S.ctx.specs[Logic.normalizeText(S.form.product)]) {
+        S.form.product = '';
+        $('f-product').value = '';
+        showError('product', '這個品名已不在清單，請重新選擇');
+        scheduleDraft();
+      }
+      renderSpec();
+      renderMissing();
+      var msg = Core.refreshMessage({ added: added });
+      showToast(msg.text, msg.showRetry);
+    } finally {
+      S.refreshing = false;
+      $('toast-retry').disabled = false;
+    }
+  }
+
+  function onVisibilityChange() {
+    if (document.visibilityState === 'hidden') {
+      if (S.draftTimer !== null) saveDraftNow();
+      return;
+    }
+    if (document.visibilityState === 'visible' && S.pendingSpecRefresh) {
+      S.pendingSpecRefresh = false;
+      refreshSpecs();
+    }
   }
 
   // ---------- 補送 ----------
@@ -530,6 +687,7 @@
     }
     renderInspectors();
     renderTempPlaceholders();
+    renderSpecLink();
     if (firstTime) syncInputsFromForm(); else renderSpec();
     renderMissing();
     renderHeader();
@@ -578,11 +736,13 @@
       var now = Date.now();
       Core.saveCache(store, S.machine, res, now);
       applyInit(res, false, now);
+      firstDisplay(res.recent, true);
       showScreen('screen-form');
     } else {
       var cached = Core.loadCache(store, S.machine);
       if (cached) {
         applyInit(cached.init, true, cached.savedAt);
+        firstDisplay(null, false);
         showScreen('screen-form');
       } else {
         showScreen('screen-load-failed');
@@ -610,6 +770,8 @@
       flush();
     });
     window.addEventListener('offline', renderHeader);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', function () { if (S.draftTimer !== null) saveDraftNow(); });
     registerWorker();
     start();
   }

@@ -46,6 +46,12 @@
   </section>
 
   <form id="screen-form" class="screen" hidden novalidate autocomplete="off">
+    <section id="recent-box" class="recent" role="status" hidden>
+      <h2 class="recent-title" id="recent-title"></h2>
+      <ul class="recent-list" id="recent-list"></ul>
+      <p class="recent-note">首模、另一副模具或補記，可直接填寫。</p>
+    </section>
+
     <section class="sec" aria-labelledby="t1">
       <h2 class="sec-title" id="t1">作業資訊</h2>
 
@@ -62,7 +68,10 @@
       </div>
 
       <div class="field" data-field="product">
-        <label class="lbl" for="f-product">品名</label>
+        <div class="lbl-row">
+          <label class="lbl" for="f-product">品名</label>
+          <a id="spec-add" class="spec-add" target="_blank" rel="noopener noreferrer" hidden>＋新增品名規格 ↗</a>
+        </div>
         <div class="combo">
           <input id="f-product" class="ctl" type="text" role="combobox" aria-autocomplete="list"
                  aria-expanded="false" aria-controls="product-list" autocomplete="off"
@@ -151,12 +160,27 @@
     <p class="form-err" id="form-err" role="alert" hidden></p>
   </form>
 
-  <section id="screen-done" class="screen" hidden aria-live="polite">
-    <h1 class="big-title" id="done-title">已送出</h1>
-    <p class="big-msg" id="done-msg"></p>
-    <button type="button" class="btn" id="btn-again">再填一筆</button>
+  <section id="screen-done" class="screen" hidden>
+    <div id="done-stamp" class="stamp" tabindex="-1">
+      <div class="stamp-row">
+        <span class="stamp-mark" id="done-mark" aria-hidden="true">✓</span>
+        <span class="stamp-state" id="done-state">已送出</span>
+      </div>
+      <p class="stamp-sub" id="done-sub"></p>
+    </div>
+    <table class="summary" aria-label="本次紀錄摘要"><tbody id="done-summary"></tbody></table>
+    <div class="done-head">
+      <p class="done-headline" id="done-headline"></p>
+      <p class="done-small">下次巡檢時再掃機台 QR 碼</p>
+    </div>
+    <button type="button" class="btn-outline" id="btn-again">同機台另一副模具，再填一筆</button>
   </section>
 </main>
+
+<div id="toast" class="toast" role="status" hidden>
+  <span class="toast-text" id="toast-text"></span>
+  <button type="button" class="toast-retry" id="toast-retry" hidden>重新整理</button>
+</div>
 
 <div id="bar" class="bar" hidden>
   <div class="bar-in">

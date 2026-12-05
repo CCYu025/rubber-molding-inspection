@@ -29,6 +29,9 @@
   ];
   var MAX_TEXT = 500;
   var MAX_MOLD = 50;
+  var RECENT_MINUTES = 5;
+  var RECENT_MAX_ITEMS = 2;
+  var FUTURE_TOLERANCE_MS = 60 * 1000;
 
   var UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   var ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/;
@@ -289,12 +292,65 @@
     return row.map(escapeCell);
   }
 
+  // 還原 escapeCell 加上的前導 '
+  function unescapeCell(v) {
+    if (typeof v === 'string' && /^'[=+\-@]/.test(v)) return v.slice(1);
+    return v;
+  }
+
+  function cellText(v) {
+    v = unescapeCell(v);
+    return v === null || v === undefined ? '' : String(v);
+  }
+
+  /**
+   * 最近紀錄提醒。rows：「檢查紀錄」資料列（欄位順序依 RECORD_HEADERS）；machine：已正規化的機台。
+   * 只取「伺服器時間」為 Date、且距 nowMs 在 minutes 分鐘內（含）的列；未來時間超過 1 分鐘不算。
+   * 每個模號只取最新一筆，最多 2 筆，新到舊。
+   * 回傳 [{ minutesAgo, category, inspector, mold, product, judgment }]。
+   */
+  function findRecent(rows, machine, nowMs, minutes) {
+    var limit = minutes * 60000;
+    var found = [];
+    (Array.isArray(rows) ? rows : []).forEach(function (r, idx) {
+      if (!Array.isArray(r) || !isDate(r[1])) return;
+      var t = r[1].getTime();
+      if (!isFinite(t)) return;
+      var age = nowMs - t;
+      if (age < -FUTURE_TOLERANCE_MS || age > limit) return;
+      if (normalizeMachine(cellText(r[2])) !== machine) return;
+      found.push({ age: age, idx: idx, row: r });
+    });
+    // 新到舊；同一時間以較後的列為新
+    found.sort(function (a, b) { return a.age !== b.age ? a.age - b.age : b.idx - a.idx; });
+    var seen = {};
+    var out = [];
+    for (var i = 0; i < found.length && out.length < RECENT_MAX_ITEMS; i++) {
+      var r = found[i].row;
+      var mold = cellText(r[5]);
+      var key = normalizeText(mold);
+      if (hasOwn(seen, key)) continue;
+      seen[key] = true;
+      out.push({
+        minutesAgo: Math.max(0, Math.floor(found[i].age / 60000)),
+        category: cellText(r[4]),
+        inspector: cellText(r[3]),
+        mold: mold,
+        product: cellText(r[6]),
+        judgment: cellText(r[14])
+      });
+    }
+    return out;
+  }
+
   return {
     CATEGORIES: CATEGORIES,
     JUDGMENTS: JUDGMENTS,
     DEFECTS: DEFECTS,
     RECORD_HEADERS: RECORD_HEADERS,
     MAX_TEXT: MAX_TEXT,
+    RECENT_MINUTES: RECENT_MINUTES,
+    findRecent: findRecent,
     normalizeText: normalizeText,
     normalizeMachine: normalizeMachine,
     parseNumber: parseNumber,
