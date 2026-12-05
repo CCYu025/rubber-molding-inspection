@@ -59,6 +59,7 @@
 
   function showScreen(id) {
     S.screen = id;
+    $('toast').classList.toggle('no-bar', id !== 'screen-form');
     SCREENS.forEach(function (s) { $(s).hidden = s !== id; });
     $('bar').hidden = id !== 'screen-form';
     $('hdr').hidden = !(id === 'screen-form' || id === 'screen-done');
@@ -380,6 +381,9 @@
       a.href = url;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
+      ['click', 'auxclick'].forEach(function (t) {
+        a.addEventListener(t, function () { S.pendingSpecRefresh = true; });
+      });
       box.appendChild(a);
     }
     box.hidden = false;
@@ -591,13 +595,14 @@
 
   function restoreDraft() {
     var d = Core.loadDraft(store, S.machine, Date.now(), S.ctx);
-    if (!d || !Core.draftHasContent(d)) return;
+    if (!d) return;
     if (d.inspector === '' && S.form) d.inspector = S.form.inspector;
     S.form = d;
     renderInspectors();
     syncInputsFromForm();
     renderMissing();
-    showToast('已還原未送出的內容', false);
+    // 只剩保留欄位（人員、類別、模號）時靜默還原，不提示
+    if (Core.draftHasContent(d)) showToast('已還原未送出的內容', false);
   }
 
   function firstDisplay(serverRecent, online) {
@@ -610,13 +615,18 @@
   // ---------- 回到頁面重抓品名（2.1 期）----------
   async function refreshSpecs() {
     if (!S.init || !S.machine || S.refreshing) return;
-    if (!isOnline()) { showToast(Core.refreshMessage({ offline: true }).text, false); return; }
+    if (!isOnline()) {
+      var off = Core.refreshMessage({ offline: true });
+      showToast(off.text, off.showRetry);
+      return;
+    }
     S.refreshing = true;
     $('toast-retry').disabled = true;
     try {
       var res = await Core.fetchInit(window.fetch.bind(window), cfg.apiUrl, S.machine, TIMEOUT);
       if (Core.classifyInit(res) !== 'ok') {
-        showToast(Core.refreshMessage({ offline: true }).text, false);
+        var fail = Core.refreshMessage({ failed: true });
+        showToast(fail.text, fail.showRetry);
         return;
       }
       var added = Core.diffProducts(S.init.specs, res.specs);

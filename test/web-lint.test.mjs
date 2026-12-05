@@ -113,6 +113,17 @@ test('2.1 index.html 有完成畫面、提醒、新增品名連結與浮動提�
   assert.match(html, /id="done-stamp"[^>]*tabindex="-1"/);
   assert.match(html, /同機台另一副模具，再填一筆/);
 });
+test('2.1 app.js：常駐連結與「找不到品名」連結都在 click、auxclick 設 pendingSpecRefresh', () => {
+  const js = read('app.js');
+  assert.equal((js.match(/S\.pendingSpecRefresh = true/g) || []).length, 2);
+  assert.equal((js.match(/\['click', 'auxclick'\]\.forEach/g) || []).length, 2);
+  const none = js.slice(js.indexOf('function renderNoProduct'), js.indexOf('function chooseProduct'));
+  assert.match(none, /auxclick[\s\S]*pendingSpecRefresh = true/);
+});
+test('2.1 style.css：完成畫面（無底部列）的浮動提示貼近底部且保留 safe-area', () => {
+  assert.match(read('style.css'), /\.toast\.no-bar\s*\{[^}]*bottom:\s*calc\(8px \+ env\(safe-area-inset-bottom\)\)/);
+  assert.match(read('app.js'), /classList\.toggle\('no-bar'/);
+});
 test('2.1 style.css：次要按鈕高 56、外框 1px；提醒不用藍紅黃；浮動提示 fixed', () => {
   const css = read('style.css');
   assert.match(css, /\.btn-outline\s*\{[^}]*height:\s*56px[^}]*1px solid var\(--in-line\)/);

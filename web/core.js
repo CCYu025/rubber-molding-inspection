@@ -460,6 +460,7 @@
       (Array.isArray(serverRecent) ? serverRecent : []).forEach(function (e) {
         if (!isObject(e) || typeof e.minutesAgo !== 'number' || !isFinite(e.minutesAgo)) return;
         if (e.minutesAgo < 0 || e.minutesAgo > Logic.RECENT_MINUTES) return;
+        if (str(e.mold).trim() === '' && str(e.inspector).trim() === '') return;
         cands.push(recentItem(e.minutesAgo * 60000, e));
       });
     }
@@ -534,10 +535,13 @@
     return out;
   }
 
-  // result：{ offline: true } 或 { added: [...] }
+  // result：{ offline: true }（navigator.onLine 為 false）、{ failed: true }（逾時或抓取失敗）或 { added: [...] }
   function refreshMessage(result) {
+    if (isObject(result) && result.offline === true) {
+      return { text: '離線，無法更新清單', showRetry: true };
+    }
     if (!isObject(result) || !Array.isArray(result.added)) {
-      return { text: '離線，無法更新清單', showRetry: false };
+      return { text: '無法更新清單', showRetry: true };
     }
     var added = result.added;
     if (added.length === 0) return { text: '還沒看到新品名', showRetry: true };
@@ -610,10 +614,10 @@
     return f;
   }
 
-  // 草稿是否有使用者填的內容（只有機台與 recordId 的空白表單不用提示「已還原」）
+  // 草稿是否有使用者新填的內容。人員、類別、模號是「再填一筆」保留下來的，不算（只剩這些時靜默還原）
   function draftHasContent(form) {
     if (!isObject(form)) return false;
-    return ['inspector', 'category', 'product', 'mold', 'tempUpper', 'tempLower', 'thickness', 'judgment', 'abnormal', 'measure']
+    return ['product', 'tempUpper', 'tempLower', 'thickness', 'judgment', 'abnormal', 'measure']
       .some(function (k) { return typeof form[k] === 'string' && form[k] !== ''; }) ||
       (Array.isArray(form.defects) && form.defects.length > 0);
   }

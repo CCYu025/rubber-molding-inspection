@@ -790,10 +790,17 @@ test('mergeRecent：舊版後端（recent 缺少或格式錯）不報錯', () =>
   const e = recEntry(1, 1);
   assert.equal(core.mergeRecent(undefined, [e], new Set([e.recordId]), T0, true, 'H2').items.length, 1);
 });
+test('mergeRecent：伺服器元素模號與人員都空白（或空白字元）→ 略過；只有一個空白則保留', () => {
+  const r = core.mergeRecent([srvItem(1, '', { inspector: '' }), srvItem(1, ' ', { inspector: '  ' }), srvItem(2, 'K', { inspector: '' }), srvItem(3, '', { inspector: '甲' })], [], [], T0, true, 'H2');
+  assert.deepEqual(r.items.map((x) => x.mold), ['K', '']);
+  assert.equal(core.mergeRecent([srvItem(1, '', { inspector: '' })], [], [], T0, true, 'H2'), null);
+});
 test('mergeRecent：項目文字欄位不是字串時轉成空字串，不拋錯', () => {
-  const r = core.mergeRecent([{ minutesAgo: 1, mold: 5, inspector: null }], [], [], T0, true, 'H2');
+  const r = core.mergeRecent([{ minutesAgo: 1, mold: 5, inspector: '甲', product: 5, category: null }], [], [], T0, true, 'H2');
   assert.equal(r.items[0].mold, '');
-  assert.equal(r.items[0].inspector, '');
+  assert.equal(r.items[0].product, '');
+  assert.equal(r.items[0].category, '');
+  assert.equal(core.mergeRecent([{ minutesAgo: 1, mold: 5, inspector: null }], [], [], T0, true, 'H2'), null);
 });
 test('recentLine：格式與 0 分鐘', () => {
   assert.equal(core.recentLine({ minutesAgo: 3, inspector: '測試員A', category: '巡檢', mold: 'TEST-A100-2', judgment: 'OK' }),
@@ -840,9 +847,10 @@ test('refreshMessage：新增 0 項（顯示重新整理）、1 項、3 項、4 
   assert.equal(core.refreshMessage({ added: ['A', 'B', 'C'] }).text, '新增 3 項：A、B、C');
   assert.equal(core.refreshMessage({ added: ['A', 'B', 'C', 'D'] }).text, '新增 4 項：A、B、C 等');
 });
-test('refreshMessage：離線、壞資料 → 離線訊息、不顯示重新整理', () => {
-  assert.deepEqual(core.refreshMessage({ offline: true }), { text: '離線，無法更新清單', showRetry: false });
-  assert.equal(core.refreshMessage(null).text, '離線，無法更新清單');
+test('refreshMessage：離線 → 「離線，無法更新清單」；逾時或失敗、壞資料 → 「無法更新清單」；都附重新整理', () => {
+  assert.deepEqual(core.refreshMessage({ offline: true }), { text: '離線，無法更新清單', showRetry: true });
+  assert.deepEqual(core.refreshMessage({ failed: true }), { text: '無法更新清單', showRetry: true });
+  assert.deepEqual(core.refreshMessage(null), { text: '無法更新清單', showRetry: true });
 });
 
 // ---------- 草稿 ----------
@@ -913,6 +921,17 @@ test('草稿：欄位清理（外觀項目不存在或重複、類別與判定�
   assert.equal(d.tempUpper, '165');
   assert.equal(d.mold, '');
   assert.equal(d.recordId, UUID_B);
+});
+test('draftHasContent：只剩人員、類別、模號 → false；品名、溫度、厚度、外觀、判定、異常、措施任一有值 → true', () => {
+  const base = { ...core.newForm('H2', () => UUID_A), inspector: '測試員A', category: '巡檢', mold: 'M1' };
+  assert.equal(core.draftHasContent(base), false);
+  for (const o of [{ product: 'P' }, { tempUpper: '1' }, { tempLower: '1' }, { thickness: '1' }, { defects: ['塞孔'] }, { judgment: 'OK' }, { abnormal: 'x' }, { measure: 'x' }]) {
+    assert.equal(core.draftHasContent({ ...base, ...o }), true, JSON.stringify(o));
+  }
+  // 只剩保留欄位的草稿仍會被還原
+  const s = fakeStorage();
+  core.saveDraft(s, 'H2', base, T0);
+  assert.equal(core.loadDraft(s, 'H2', T0, ctx).mold, 'M1');
 });
 test('draftHasContent：空白表單 false、有填 true', () => {
   assert.equal(core.draftHasContent(core.newForm('H2', () => UUID_A)), false);
