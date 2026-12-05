@@ -768,6 +768,145 @@
     return { show: 'form', leavingByCode: false };
   }
 
+  // ---------- 2.3 期：品名全螢幕選單 ----------
+  var RECENT_PRODUCTS_LIMIT = 3;
+  var PICK_SCREEN = 'productPick';
+  var PICK_RECENT_TITLE = '這台機台最近用過';
+
+  function specText(s) {
+    if (s.invalid === true) return '規格有誤';
+    var lo = Logic.parseNumber(s.lower);
+    var up = Logic.parseNumber(s.upper);
+    if (lo === null || up === null || lo >= up) return '規格有誤';
+    return fmtMm(lo) + '–' + fmtMm(up);
+  }
+
+  function pickerItem(s) {
+    var text = specText(s);
+    return { product: s.product, specText: text, invalid: text === '規格有誤' };
+  }
+
+  function specList(specs) {
+    return (Array.isArray(specs) ? specs : []).filter(function (s) { return isObject(s) && typeof s.product === 'string' && s.product !== ''; });
+  }
+
+  // 選單內容。recent：品名字串或 { product } 的陣列（已合併，見 mergeRecentProducts）。
+  // 無搜尋字 → 最近用過組（可無）＋全部組；有搜尋字 → 單一結果組。清單一律用 naturalCompare 排序。
+  // 回 { groups:[{ key, title, items:[{ product, specText, invalid }] }], count, empty }
+  function pickerItems(specs, query, recent) {
+    var list = specList(specs);
+    var q = typeof query === 'string' ? query : '';
+    if (Logic.normalizeText(q) !== '') {
+      var found = searchProducts(list, q, Infinity).sort(function (a, b) { return Logic.naturalCompare(a.product, b.product); });
+      return {
+        groups: [{ key: 'found', title: '找到 ' + found.length + ' 筆', items: found.map(pickerItem) }],
+        count: found.length,
+        empty: found.length === 0
+      };
+    }
+    var all = list.slice().sort(function (a, b) { return Logic.naturalCompare(a.product, b.product); });
+    var groups = [];
+    var map = specsMap(list);
+    var seen = {};
+    var recentItems = [];
+    (Array.isArray(recent) ? recent : []).forEach(function (r) {
+      var name = typeof r === 'string' ? r : (isObject(r) && typeof r.product === 'string' ? r.product : '');
+      var k = Logic.normalizeText(name);
+      if (k === '' || seen[k] === true || !Object.prototype.hasOwnProperty.call(map, k)) return;
+      seen[k] = true;
+      recentItems.push(pickerItem(map[k]));
+    });
+    if (recentItems.length > 0) groups.push({ key: 'recent', title: PICK_RECENT_TITLE, items: recentItems });
+    groups.push({ key: 'all', title: '全部品名（共 ' + all.length + ' 筆）', items: all.map(pickerItem) });
+    return { groups: groups, count: all.length, empty: all.length === 0 };
+  }
+
+  // 合併後端 init.recentProducts（[{ product, timestamp }]）與本機紀錄（[{ product, atMs }]）。
+  // 依時間新到舊；無時間者排後；去重（normalizeText）；排除不在目前規格清單的品名；最多 limit 筆。
+  // 回傳規格清單中的品名字串陣列。
+  function mergeRecentProducts(server, local, specs, limit) {
+    var max = typeof limit === 'number' && limit >= 0 ? Math.floor(limit) : RECENT_PRODUCTS_LIMIT;
+    var map = specsMap(specs);
+    var cands = [];
+    function add(name, t, order) {
+      if (typeof name !== 'string') return;
+      var k = Logic.normalizeText(name);
+      if (k === '' || !Object.prototype.hasOwnProperty.call(map, k)) return;
+      cands.push({ key: k, t: t, order: order });
+    }
+    (Array.isArray(local) ? local : []).forEach(function (e, i) {
+      if (!isObject(e)) return;
+      var t = typeof e.atMs === 'number' && isFinite(e.atMs) ? e.atMs : NaN;
+      add(e.product, t, i);
+    });
+    (Array.isArray(server) ? server : []).forEach(function (e, i) {
+      if (!isObject(e)) return;
+      add(e.product, Date.parse(e.timestamp), 1000 + i);
+    });
+    cands.sort(function (a, b) {
+      var an = isFinite(a.t);
+      var bn = isFinite(b.t);
+      if (an !== bn) return an ? -1 : 1;
+      if (an && a.t !== b.t) return b.t - a.t;
+      return a.order - b.order;
+    });
+    var seen = {};
+    var out = [];
+    for (var i = 0; i < cands.length && out.length < max; i++) {
+      if (seen[cands[i].key] === true) continue;
+      seen[cands[i].key] = true;
+      out.push(map[cands[i].key].product);
+    }
+    return out;
+  }
+
+  // 品名按鈕的文字。空 → 提示；不在清單 → 「（已不在清單）」且算缺漏
+  function productButtonText(product, specs) {
+    var p = typeof product === 'string' ? product : '';
+    if (Logic.normalizeText(p) === '') return { text: '點此選擇品名', placeholder: true, missing: false };
+    var map = specsMap(specs);
+    if (!Object.prototype.hasOwnProperty.call(map, Logic.normalizeText(p))) {
+      return { text: p + '（已不在清單）', placeholder: false, missing: true };
+    }
+    return { text: p, placeholder: false, missing: false };
+  }
+
+  // 清單更新後對帳目前品名：已選的品名不在清單 → 移到 stale；stale 的品名又出現在清單 → 還原成清單中的寫法。
+  // 回 { product, stale, changed }
+  function reconcileProduct(product, stale, specs) {
+    var map = specsMap(specs);
+    var p = typeof product === 'string' ? product : '';
+    var st = typeof stale === 'string' ? stale : '';
+    if (p !== '') {
+      if (Object.prototype.hasOwnProperty.call(map, Logic.normalizeText(p))) return { product: p, stale: '', changed: false };
+      return { product: '', stale: p, changed: true };
+    }
+    var k = Logic.normalizeText(st);
+    if (k !== '' && Object.prototype.hasOwnProperty.call(map, k)) return { product: map[k].product, stale: '', changed: true };
+    return { product: '', stale: st, changed: false };
+  }
+
+  // 選單的歷史與返回鍵（比照新增畫面）。state：{ leavingByCode, open, target }
+  // 程式自己要關閉（選了一列、按 ✕、Esc）：設旗標並 history.back()；已在關閉中就不再 back（重入防護）
+  function pickNavLeave(state) {
+    if (isObject(state) && state.leavingByCode === true) return { back: false, leavingByCode: true };
+    return { back: true, leavingByCode: true };
+  }
+
+  // popstate：選單開著 → 直接關閉（無內容需確認）並清旗標；
+  // 選單沒開卻回到 productPick 的歷史（前進鍵）→ 不重新開啟，清掉那一層（replaceState(null)）
+  function pickNavOnPop(state) {
+    var st = isObject(state) ? state : {};
+    if (st.open === true) return { close: true, leavingByCode: false };
+    if (st.target === PICK_SCREEN) return { close: false, reopen: false, clean: true, leavingByCode: false };
+    return { close: false, reopen: false, clean: false, leavingByCode: false };
+  }
+
+  // 重新整理後 history.state 可能殘留 productPick／specAdd，啟動時要清掉
+  function isStaleNavState(state) {
+    return isObject(state) && (state.screen === PICK_SCREEN || state.screen === 'specAdd');
+  }
+
   // ---------- 品名搜尋 ----------
   function searchProducts(specs, query, limit) {
     var q = Logic.normalizeText(query);
@@ -810,6 +949,15 @@
     createQueue: createQueue,
     flushQueue: flushQueue,
     searchProducts: searchProducts,
+    RECENT_PRODUCTS_LIMIT: RECENT_PRODUCTS_LIMIT,
+    PICK_SCREEN: PICK_SCREEN,
+    pickerItems: pickerItems,
+    mergeRecentProducts: mergeRecentProducts,
+    productButtonText: productButtonText,
+    reconcileProduct: reconcileProduct,
+    pickNavLeave: pickNavLeave,
+    pickNavOnPop: pickNavOnPop,
+    isStaleNavState: isStaleNavState,
     SPEC_FIELD_ORDER: SPEC_FIELD_ORDER,
     newSpecDraft: newSpecDraft,
     specAddCheck: specAddCheck,

@@ -466,7 +466,71 @@
     return out;
   }
 
+  function naturalChunks(s) {
+    return normalizeText(typeof s === 'string' ? s : '').match(/\d+|\D+/g) || [];
+  }
+
+  /**
+   * 自然排序（大小寫不影響）：數字段依數值比較，A20 在 A100 前；TEST 在 TEST-A100 前。回傳 -1／0／1。
+   */
+  function naturalCompare(a, b) {
+    var x = naturalChunks(a);
+    var y = naturalChunks(b);
+    var n = Math.min(x.length, y.length);
+    for (var i = 0; i < n; i++) {
+      var p = x[i];
+      var q = y[i];
+      var pd = /^\d/.test(p);
+      var qd = /^\d/.test(q);
+      if (pd && qd) {
+        var pn = p.replace(/^0+(?=\d)/, '');
+        var qn = q.replace(/^0+(?=\d)/, '');
+        if (pn.length !== qn.length) return pn.length < qn.length ? -1 : 1;
+        if (pn !== qn) return pn < qn ? -1 : 1;
+      } else if (p !== q) {
+        return p < q ? -1 : 1;
+      }
+    }
+    if (x.length !== y.length) return x.length < y.length ? -1 : 1;
+    var ra = typeof a === 'string' ? a : '';
+    var rb = typeof b === 'string' ? b : '';
+    return ra === rb ? 0 : (ra < rb ? -1 : 1);
+  }
+
+  /**
+   * 這台機台最近用過的品名。rows：「檢查紀錄」資料列；machine 以 normalizeMachine 比對。
+   * 不限時間窗；不重複（normalizeText）；新到舊；最多 limit 筆。伺服器時間不是有效 Date 的列略過。
+   * 回傳 [{ product, timestamp }]（timestamp 為 ISO 字串）。
+   */
+  function recentProducts(rows, machine, limit) {
+    var m = normalizeMachine(typeof machine === 'string' ? machine : '');
+    var max = typeof limit === 'number' && limit >= 0 ? Math.floor(limit) : 3;
+    if (m === null || max === 0) return [];
+    var found = [];
+    (Array.isArray(rows) ? rows : []).forEach(function (r, idx) {
+      if (!Array.isArray(r) || !isDate(r[1])) return;
+      var t = r[1].getTime();
+      if (!isFinite(t)) return;
+      if (normalizeMachine(cellText(r[2])) !== m) return;
+      var product = cellText(r[6]);
+      if (normalizeText(product) === '') return;
+      found.push({ t: t, idx: idx, product: product });
+    });
+    found.sort(function (a, b) { return a.t !== b.t ? b.t - a.t : b.idx - a.idx; });
+    var seen = {};
+    var out = [];
+    for (var i = 0; i < found.length && out.length < max; i++) {
+      var key = normalizeText(found[i].product);
+      if (hasOwn(seen, key)) continue;
+      seen[key] = true;
+      out.push({ product: found[i].product, timestamp: new Date(found[i].t).toISOString() });
+    }
+    return out;
+  }
+
   return {
+    recentProducts: recentProducts,
+    naturalCompare: naturalCompare,
     CATEGORIES: CATEGORIES,
     JUDGMENTS: JUDGMENTS,
     DEFECTS: DEFECTS,
