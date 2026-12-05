@@ -639,11 +639,19 @@
   }
 
   // 前端檢查。回 { errors:[{field,message}]（依畫面順序、每欄一則）, existing, changeWarn, normalized }
-  function specAddCheck(draft, specs, inspectors) {
+  // serverExisting（選填）：後端回報的既有規格；本機快取沒有該品名時也當作已存在
+  function specAddCheck(draft, specs, inspectors, serverExisting) {
     draft = isObject(draft) ? draft : {};
+    var map = specsMap(specs);
+    if (isObject(serverExisting) && typeof serverExisting.product === 'string') {
+      var sk = Logic.normalizeText(serverExisting.product);
+      if (sk !== '' && sk === Logic.normalizeText(draft.product) && !Object.prototype.hasOwnProperty.call(map, sk)) {
+        map[sk] = serverExisting;
+      }
+    }
     var inspectorSet = inspectors instanceof Set ? inspectors
       : new Set(typeof draft.registrant === 'string' && draft.registrant !== '' ? [draft.registrant] : []);
-    var r = Logic.validateSpecAdd(specDraftPayload(Object.assign({}, draft, { requestId: DUMMY_ID })), { inspectors: inspectorSet, specs: specsMap(specs) });
+    var r = Logic.validateSpecAdd(specDraftPayload(Object.assign({}, draft, { requestId: DUMMY_ID })), { inspectors: inspectorSet, specs: map });
     var seen = {};
     var errors = [];
     r.errors.forEach(function (e) {
@@ -724,8 +732,32 @@
   // 新增畫面的歷史與返回鍵狀態轉換（純函式，app.js 只負責執行）。
   // state：{ leavingByCode: 程式自己要離開（已設旗標）, hasContent: 欄位有輸入 }
   // 程式自己要離開（儲存成功、〔放棄〕、離線畫面〔返回填寫〕、空白時〔取消〕）：設旗標並 history.back()
+  // 已在離開中（旗標已設）就不再 history.back()，避免連續兩次跳出整頁
   function specNavLeave(state) {
+    if (isObject(state) && state.leavingByCode === true) return { back: false, leavingByCode: true };
     return { back: true, leavingByCode: true };
+  }
+
+  // 儲存成功（含 duplicate）後的結果。select：使用者仍在新增畫面才改選該品名；已放棄則只併入清單、不改選。
+  // 回傳 { init, product, toast }；回應內容不合理時回 null
+  function applySpecResult(init, currentProduct, res, payload, select) {
+    var key = Logic.normalizeText(payload.product);
+    var hadBefore = Object.prototype.hasOwnProperty.call(buildCtx(init).specs, key);
+    var spec = isObject(res.spec) ? res.spec : {
+      product: key, lower: payload.lower, upper: payload.upper, timestamp: new Date().toISOString()
+    };
+    var merged = mergeSpec(init, spec);
+    if (merged === init) return null;
+    var updated = res.updated === true || (res.duplicate === true && hadBefore);
+    var name = Logic.normalizeText(spec.product);
+    var cur = typeof currentProduct === 'string' ? currentProduct : '';
+    var switched = select === true && cur !== '' && Logic.normalizeText(cur) !== name;
+    var entry = buildCtx(merged).specs[name] || spec;
+    return {
+      init: merged,
+      product: select === true ? name : cur,
+      toast: specToast(entry, updated, switched)
+    };
   }
 
   // popstate：旗標為真 → 只回表單並清旗標，不確認；返回鍵＋有內容 → 顯示確認並立刻補 pushState；返回鍵＋空白 → 回表單
@@ -791,6 +823,7 @@
     specDraftHasContent: specDraftHasContent,
     specNavOnPop: specNavOnPop,
     specNavLeave: specNavLeave,
+    applySpecResult: applySpecResult,
     recentKey: recentKey,
     loadLocalRecent: loadLocalRecent,
     saveLocalRecent: saveLocalRecent,

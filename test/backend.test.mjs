@@ -835,3 +835,19 @@ test('2.2 doPost：未知 action 仍被拒；submit 與 addSpec 以外不處理'
   assert.equal(post(env, { action: 'delete' }).ok, false);
   assert.equal(post(env, { ...specBody(), action: 'addspec' }).ok, false);
 });
+
+test('2.2 addSpec：每次請求都重讀規格（兩次請求之間外部寫入同品名，第二次要看到）', () => {
+  const env = activeEnv();
+  assert.equal(post(env, specBody({ product: 'FIRST-1' })).ok, true);
+  // 模擬 Google 表單在兩次請求之間寫入另一個品名
+  env.specSheet.rows.push([new Date('2026-12-06T00:00:00Z'), 'Form-Prod', 5, 6]);
+  const r = post(env, specBody({ requestId: RID2, product: 'form-prod', lower: '1', upper: '2' }));
+  assert.equal(r.ok, false);
+  assert.equal(r.errors[0].field, 'confirmUpdate');
+  assert.equal(r.existing.lower, 5);
+  // 外部更新既有品名後，existing 與警告都以最新列為準
+  env.specSheet.rows.push([new Date('2026-12-07T00:00:00Z'), 'FIRST-1', 1.1, 1.3]);
+  const w = post(env, specBody({ requestId: uid('523e4567'), product: 'first-1', lower: '2', upper: '3', confirmUpdate: true }));
+  assert.equal(w.ok, true);
+  assert.deepEqual(w.warnings, ['厚度規格變動超過 20%']);
+});

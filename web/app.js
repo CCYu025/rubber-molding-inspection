@@ -683,9 +683,7 @@
 
   // 目前的檢查結果（含伺服器回報的 existing）
   function specCheck() {
-    var chk = Core.specAddCheck(S.spec.draft, specSpecs(), S.ctx.inspectors);
-    if (!chk.existing && S.spec.existingFromServer) chk.existing = S.spec.existingFromServer;
-    return chk;
+    return Core.specAddCheck(S.spec.draft, specSpecs(), S.ctx.inspectors, S.spec.existingFromServer);
   }
 
   function renderSpecInputs() {
@@ -837,31 +835,24 @@
     else if (general.length > 0) $('spec-err').scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
-  // 成功：併入規格清單與快取、選取該品名、準備浮動提示
+  // 成功：併入規格清單與快取、準備浮動提示。onScreen 為真才改選該品名；已放棄（離開畫面）則不改選
   function applySpecSaved(res, payload, onScreen) {
-    var key = Logic.normalizeText(payload.product);
-    var hadBefore = !!S.ctx.specs[key];
-    var spec = res.spec && typeof res.spec === 'object' ? res.spec : {
-      product: key, lower: payload.lower, upper: payload.upper, timestamp: new Date().toISOString()
-    };
-    var merged = Core.mergeSpec(S.init, spec);
-    if (merged === S.init) return; // 回應內容不合理：不動清單
-    var updated = res.updated === true || (res.duplicate === true && hadBefore);
-    S.init = merged;
+    var r = Core.applySpecResult(S.init, S.form.product, res, payload, onScreen);
+    if (!r) return; // 回應內容不合理：不動清單
+    S.init = r.init;
     S.ctx = Core.buildCtx(S.init);
     Core.saveCache(store, S.machine, S.init, Date.now());
-    var name = Logic.normalizeText(spec.product);
-    var switched = S.form.product !== '' && Logic.normalizeText(S.form.product) !== name;
-    S.form.product = name;
-    $('f-product').value = name;
-    closeCombo();
-    $('product-none').hidden = true;
-    clearError('product');
+    if (onScreen) {
+      S.form.product = r.product;
+      $('f-product').value = r.product;
+      closeCombo();
+      $('product-none').hidden = true;
+      clearError('product');
+      scheduleDraft();
+    }
     renderSpec();
     renderMissing();
-    scheduleDraft();
-    S.pendingToast = Core.specToast(S.ctx.specs[name] || spec, updated, switched);
-    if (!onScreen) { showToast(S.pendingToast); S.pendingToast = ''; }
+    if (onScreen) { S.pendingToast = r.toast; } else { showToast(r.toast); }
   }
 
   async function onSpecSave() {
@@ -882,14 +873,14 @@
     var res = await Core.postSpec(window.fetch.bind(window), cfg.apiUrl, payload, TIMEOUT);
     sp.sending = false;
     var kind = Core.classifySpecResponse(res);
-    var here = S.spec === sp && S.screen === 'screen-spec';
+    var here = S.spec === sp && S.screen === 'screen-spec' && !sp.leavingByCode;
     if (kind === 'ok') {
       sp.uncertain = false;
       applySpecSaved(res, payload, here);
       if (here) leaveSpecByCode(); // 儲存成功：程式離開，不出現放棄確認
       return;
     }
-    if (!here) return; // 已離開（放棄）：失敗不必處理
+    if (!here) return; // 已離開（放棄）：失敗不必處理；成功時上面已併入清單並提示，但沒有改選
     if (kind === 'needConfirm') {
       sp.uncertain = false;
       if (res.existing && typeof res.existing === 'object') sp.existingFromServer = res.existing;

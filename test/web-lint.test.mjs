@@ -206,3 +206,13 @@ test('2.2 介面仍無「更正」（含新增畫面文字）', () => {
 test('2.2 sw.js 的 app shell 不含外部網址（新增畫面不需要新檔案）', () => {
   assert.ok(!/https?:\/\//.test(read('sw.js').replace(/\/\*[\s\S]*?\*\//g, '')));
 });
+
+test('2.2 app.js：leaveSpecByCode 只在 act.back 為真時 history.back()；放棄後成功不改選', () => {
+  const js = read('app.js');
+  const leave = js.slice(js.indexOf('function leaveSpecByCode'), js.indexOf('function onPopState'));
+  assert.match(leave, /if \(act\.back\) history\.back\(\)/);
+  assert.equal((leave.match(/history\.back\(\)/g) || []).length, 1);
+  assert.match(js, /Core\.applySpecResult\(S\.init, S\.form\.product, res, payload, onScreen\)/);
+  assert.match(js, /var here = S\.spec === sp && S\.screen === 'screen-spec' && !sp\.leavingByCode/);
+  assert.match(js, /Core\.specAddCheck\(S\.spec\.draft, specSpecs\(\), S\.ctx\.inspectors, S\.spec\.existingFromServer\)/);
+});

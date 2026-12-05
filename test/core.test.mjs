@@ -1122,3 +1122,63 @@ test('postSpec：以 text/plain POST 送出 JSON，逾時／非 JSON 回 null', 
 test('2.2 已移除：diffProducts、refreshMessage、safeFormUrl 不再匯出', () => {
   for (const k of ['diffProducts', 'refreshMessage', 'safeFormUrl']) assert.equal(core[k], undefined, k);
 });
+
+// ---------- 2.2 期 L2 修正 ----------
+test('specNavLeave：已在離開中（旗標已設）不再 history.back()（重入防護）', () => {
+  assert.deepEqual(core.specNavLeave({ leavingByCode: true, hasContent: true }), { back: false, leavingByCode: true });
+  assert.deepEqual(core.specNavLeave({ leavingByCode: false }), { back: true, leavingByCode: true });
+  // 同一事件迴圈連續呼叫兩次：只會 back 一次
+  let flag = false; let backs = 0;
+  for (let i = 0; i < 3; i++) { const a = core.specNavLeave({ leavingByCode: flag }); flag = a.leavingByCode; if (a.back) backs++; }
+  assert.equal(backs, 1);
+});
+test('specAddCheck：後端回報已存在（本機快取沒有）→ existing、changeWarn、confirmUpdate 錯誤', () => {
+  const server = { product: 'NEW-SRV', lower: 2, upper: 3, timestamp: '2026-12-05T00:00:00.000Z' };
+  const d = draftOf({ product: 'new-srv', lower: '1', upper: '3' });
+  const noConfirm = core.specAddCheck(d, INIT.specs, undefined, server);
+  assert.equal(noConfirm.existing.product, 'NEW-SRV');
+  assert.deepEqual(noConfirm.errors.map((e) => e.field), ['confirmUpdate']);
+  assert.equal(noConfirm.changeWarn, false); // 未勾選不警告
+  const c = core.specAddCheck({ ...d, confirmUpdate: true }, INIT.specs, undefined, server);
+  assert.deepEqual(c.errors, []);
+  assert.equal(c.changeWarn, true); // 下限 2 → 1 ＝ -50%
+  assert.equal(core.specAddCheck({ ...d, lower: '1.9', confirmUpdate: true }, INIT.specs, undefined, server).changeWarn, false);
+  // 品名改掉後，後端回報的 existing 不再適用
+  assert.equal(core.specAddCheck({ ...d, product: 'OTHER', confirmUpdate: true }, INIT.specs, undefined, server).existing, null);
+  // 沒給 serverExisting 時行為不變
+  assert.equal(core.specAddCheck({ ...d, confirmUpdate: true }, INIT.specs).existing, null);
+});
+test('specAddCheck：後端回報的既有舊品名（中文）可更新，不套 PRODUCT_RE', () => {
+  const server = { product: '舊品名', lower: 1, upper: 2, timestamp: '2026-12-01T00:00:00.000Z' };
+  const r = core.specAddCheck(draftOf({ product: '舊品名', lower: '1', upper: '2', confirmUpdate: true }), INIT.specs, undefined, server);
+  assert.deepEqual(r.errors, []);
+});
+test('applySpecResult：仍在畫面上 → 改選新品名並提示「，已改選」', () => {
+  const payload = { product: 'NEW-1', lower: 1.1, upper: 1.3 };
+  const res = { ok: true, updated: false, spec: { product: 'NEW-1', lower: 1.1, upper: 1.3, timestamp: '2026-12-05T02:00:00.000Z', invalid: false } };
+  const r = core.applySpecResult(INIT, 'TEST-A100', res, payload, true);
+  assert.equal(r.product, 'NEW-1');
+  assert.equal(r.toast, '已新增 NEW-1（1.10 – 1.30 mm），已改選');
+  assert.ok(r.init.specs.some((s) => s.product === 'NEW-1'));
+  assert.equal(core.applySpecResult(INIT, '', res, payload, true).toast, '已新增 NEW-1（1.10 – 1.30 mm）');
+});
+test('applySpecResult：已放棄（select=false）→ 併入清單與提示，但不改選、不提「已改選」', () => {
+  const payload = { product: 'TEST-A100', lower: 1.8, upper: 2 };
+  const res = { ok: true, updated: true, spec: { product: 'TEST-A100', lower: 1.8, upper: 2, timestamp: '2026-12-05T02:00:00.000Z' } };
+  const r = core.applySpecResult(INIT, 'TEST-B200', res, payload, false);
+  assert.equal(r.product, 'TEST-B200');
+  assert.equal(r.toast, '已更新 TEST-A100（1.80 – 2.00 mm）');
+  assert.equal(r.init.specs.find((s) => s.product === 'TEST-A100').lower, 1.8);
+  assert.equal(core.applySpecResult(INIT, '', res, payload, false).product, '');
+});
+test('applySpecResult：duplicate 沒有 spec → 用 payload；本機已有該品名視為更新；壞回應回 null；可存快取', () => {
+  const payload = { product: 'test-a100', lower: 1.8, upper: 2 };
+  const r = core.applySpecResult(INIT, '', { ok: true, duplicate: true }, payload, false);
+  assert.equal(r.toast, '已更新 TEST-A100（1.80 – 2.00 mm）');
+  const n = core.applySpecResult(INIT, '', { ok: true, duplicate: true }, { product: 'BRAND-NEW', lower: 1, upper: 2 }, false);
+  assert.match(n.toast, /^已新增 BRAND-NEW/);
+  assert.equal(core.applySpecResult(INIT, '', { ok: true, spec: { product: 'X', lower: 'a', upper: 2 } }, { product: 'X', lower: 1, upper: 2 }, false), null);
+  const s = fakeStorage();
+  core.saveCache(s, 'H2', n.init, 1);
+  assert.ok(core.loadCache(s, 'H2').init.specs.some((x) => x.product === 'BRAND-NEW'));
+});
