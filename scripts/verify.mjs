@@ -1,9 +1,10 @@
-// 一鍵驗證：gas-sync、tests、repo-scan。最後一行輸出 JSON 結果。
+// 一鍵驗證：gas-sync、web-sync、tests、repo-scan。最後一行輸出 JSON 結果。
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve, join } from 'node:path';
 import { buildLogicGs, TARGET } from './build-gas.mjs';
+import { buildLogicJs, buildSwJs, TARGET as WEB_TARGET, SW_TARGET } from './build-web.mjs';
 import { scanContent, isExcluded } from './repo-scan.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -17,6 +18,16 @@ try {
   checks['gas-sync'] = 'fail';
 }
 if (checks['gas-sync'] === 'fail') console.error('gas-sync 失敗：gas/Logic.gs 與 shared/logic.js 不一致，請執行 npm run build:gas');
+
+// 1b. web-sync
+try {
+  const actual = existsSync(WEB_TARGET) ? readFileSync(WEB_TARGET, 'utf8').replace(/\r\n/g, '\n') : null;
+  const sw = existsSync(SW_TARGET) ? readFileSync(SW_TARGET, 'utf8').replace(/\r\n/g, '\n') : null;
+  checks['web-sync'] = actual === buildLogicJs() && sw === buildSwJs() ? 'pass' : 'fail';
+} catch {
+  checks['web-sync'] = 'fail';
+}
+if (checks['web-sync'] === 'fail') console.error('web-sync 失敗：web/logic.js 與 shared/logic.js 不一致，請執行 npm run build:web');
 
 // 2. tests
 {
@@ -62,6 +73,6 @@ if (checks['gas-sync'] === 'fail') console.error('gas-sync 失敗：gas/Logic.gs
 }
 
 const pass =
-  checks['gas-sync'] === 'pass' && checks.tests.fail === 0 && checks.tests.pass > 0 && checks['repo-scan'] === 'pass';
+  checks['gas-sync'] === 'pass' && checks['web-sync'] === 'pass' && checks.tests.fail === 0 && checks.tests.pass > 0 && checks['repo-scan'] === 'pass';
 console.log(JSON.stringify({ pass, checks }));
 process.exit(pass ? 0 : 1);

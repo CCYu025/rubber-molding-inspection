@@ -1,0 +1,459 @@
+/*
+ * 前端核心邏輯：不碰 DOM，可在 Node 測試。
+ * 瀏覽器：全域 InspectionCore（需先載入 logic.js）；Node：module.exports。
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module && module.exports) {
+    module.exports = factory(require('./logic.js'));
+  } else {
+    root.InspectionCore = factory(root.InspectionLogic);
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (Logic) {
+  'use strict';
+
+  var PREFIX = 'rmi:';
+  var QUEUE_KEY = PREFIX + 'queue';
+  var INSPECTOR_KEY = PREFIX + 'inspector';
+  var MAX_SUGGESTIONS = 50;
+  // 只用於缺項檢查（recordId 由程式產生，不算使用者缺項）
+  var DUMMY_ID = ['00000000', '0000', '4000', '8000', '000000000000'].join('-');
+  var MACHINE_ERROR = '機台號碼無效';
+
+  // 畫面順序（規格 §4）
+  var FIELD_ORDER = [
+    'machine', 'inspector', 'category', 'product', 'mold',
+    'tempUpper', 'tempLower', 'thickness', 'defects', 'judgment', 'abnormal', 'measure'
+  ];
+  var IGNORED_FIELDS = { recordId: true, clientTime: true };
+
+  // ---------- 小工具 ----------
+  function isObject(v) {
+    return v !== null && typeof v === 'object' && !Array.isArray(v);
+  }
+
+  function newUuid() {
+    var c = typeof globalThis !== 'undefined' ? globalThis.crypto : null;
+    if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+    throw new Error('此瀏覽器不支援 crypto.randomUUID');
+  }
+
+  function readJson(storage, key) {
+    try {
+      var raw = storage.getItem(key);
+      if (raw === null || raw === undefined) return null;
+      return JSON.parse(raw);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function writeJson(storage, key, value) {
+    try {
+      storage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function removeKey(storage, key) {
+    try { storage.removeItem(key); } catch (e) { /* ignore */ }
+  }
+
+  // ---------- 機台參數、ctx、payload ----------
+  function parseMachineParam(search) {
+    if (typeof search !== 'string') return null;
+    var m;
+    try {
+      m = new URLSearchParams(search).get('m');
+    } catch (e) {
+      return null;
+    }
+    if (m === null) return null;
+    return Logic.normalizeMachine(m);
+  }
+
+  function buildCtx(init) {
+    var machines = new Set();
+    var inspectors = new Set();
+    var specs = {};
+    if (isObject(init)) {
+      var mm = Logic.normalizeMachine(typeof init.machine === 'string' ? init.machine : '');
+      if (mm !== null) machines.add(mm);
+      (Array.isArray(init.inspectors) ? init.inspectors : []).forEach(function (n) {
+        if (typeof n === 'string' && n !== '') inspectors.add(n);
+      });
+      (Array.isArray(init.specs) ? init.specs : []).forEach(function (s) {
+        if (isObject(s) && typeof s.product === 'string') {
+          var k = Logic.normalizeText(s.product);
+          if (k !== '') specs[k] = s;
+        }
+      });
+    }
+    return { machines: machines, inspectors: inspectors, specs: specs };
+  }
+
+  function numOrRaw(v) {
+    var n = Logic.parseNumber(v);
+    return n === null ? v : n;
+  }
+
+  function buildPayload(form, now, uuidFn) {
+    form = form || {};
+    var d = now instanceof Date ? now : new Date();
+    return {
+      action: 'submit',
+      recordId: typeof form.recordId === 'string' && form.recordId !== '' ? form.recordId : (uuidFn || newUuid)(),
+      machine: form.machine,
+      inspector: form.inspector,
+      category: form.category,
+      product: form.product,
+      mold: Logic.normalizeText(form.mold),
+      tempUpper: numOrRaw(form.tempUpper),
+      tempLower: numOrRaw(form.tempLower),
+      thickness: numOrRaw(form.thickness),
+      defects: Array.isArray(form.defects) ? form.defects.slice() : [],
+      judgment: form.judgment,
+      abnormal: typeof form.abnormal === 'string' ? form.abnormal : '',
+      measure: typeof form.measure === 'string' ? form.measure : '',
+      clientTime: d.toISOString()
+    };
+  }
+
+  // 回傳 validateSubmission 的錯誤（不含 recordId、clientTime，那兩項由程式產生）
+  function formErrors(form, ctx, now) {
+    var payload = buildPayload(form, now || new Date(), function () { return DUMMY_ID; });
+    var r = Logic.validateSubmission(payload, ctx);
+    return r.errors.filter(function (e) { return !IGNORED_FIELDS[e.field]; });
+  }
+
+  function missingFields(form, ctx) {
+    var seen = {};
+    formErrors(form, ctx).forEach(function (e) { seen[e.field] = true; });
+    var out = FIELD_ORDER.filter(function (f) { return seen[f]; });
+    Object.keys(seen).forEach(function (f) { if (out.indexOf(f) < 0) out.push(f); });
+    return out;
+  }
+
+  function newForm(machine, uuidFn) {
+    return {
+      recordId: (uuidFn || newUuid)(),
+      machine: machine,
+      inspector: '',
+      category: '',
+      product: '',
+      mold: '',
+      tempUpper: '',
+      tempLower: '',
+      thickness: '',
+      defects: [],
+      judgment: '',
+      abnormal: '',
+      measure: ''
+    };
+  }
+
+  // 再填一筆：保留機台、人員、類別、模號；其餘清空；recordId 換新
+  function resetForNext(form, uuidFn) {
+    var f = newForm(form.machine, uuidFn);
+    f.inspector = form.inspector;
+    f.category = form.category;
+    f.mold = form.mold;
+    return f;
+  }
+
+  // ---------- 回應分類 ----------
+  function classifyResponse(res) {
+    if (!isObject(res)) return 'retry';
+    if (res.ok === true) return 'ok';
+    if (res.ok === false && Array.isArray(res.errors) && res.errors.length > 0) return 'rejected';
+    return 'retry';
+  }
+
+  function rejectReason(res) {
+    if (isObject(res)) {
+      if (Array.isArray(res.errors) && res.errors.length > 0) {
+        var msgs = res.errors.map(function (e) {
+          return isObject(e) && typeof e.message === 'string' ? e.message : '';
+        }).filter(Boolean);
+        if (msgs.length > 0) return msgs.join('；');
+      }
+      if (typeof res.error === 'string' && res.error !== '') return res.error;
+    }
+    return '後端拒絕此紀錄';
+  }
+
+  // init 回應：'ok' | 'machine-error' | 'failed'
+  function classifyInit(res) {
+    if (!isObject(res)) return 'failed';
+    if (res.ok === true && Array.isArray(res.inspectors) && Array.isArray(res.specs)) return 'ok';
+    if (res.ok === false && typeof res.error === 'string' && res.error.indexOf(MACHINE_ERROR) >= 0) return 'machine-error';
+    return 'failed';
+  }
+
+  // ---------- 網路 ----------
+  // 回傳解析後的 JSON；網路錯誤、逾時、非 JSON 一律回 null
+  async function requestJson(fetchFn, url, options, timeoutMs) {
+    var timer = null;
+    var opts = Object.assign({}, options);
+    try {
+      if (typeof AbortController === 'function') {
+        var ctrl = new AbortController();
+        opts.signal = ctrl.signal;
+        timer = setTimeout(function () { ctrl.abort(); }, timeoutMs || 15000);
+      }
+      var resp = await fetchFn(url, opts);
+      var text = await resp.text();
+      return JSON.parse(text);
+    } catch (e) {
+      return null;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+
+  function fetchInit(fetchFn, apiUrl, machine, timeoutMs) {
+    var url = apiUrl + '?action=init&m=' + encodeURIComponent(machine);
+    return requestJson(fetchFn, url, { method: 'GET' }, timeoutMs);
+  }
+
+  function postSubmit(fetchFn, apiUrl, payload, timeoutMs) {
+    return requestJson(fetchFn, apiUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload)
+    }, timeoutMs);
+  }
+
+  // ---------- 快取 ----------
+  function cacheKey(machine) { return PREFIX + 'cache:' + machine; }
+
+  function loadCache(storage, machine) {
+    var c = readJson(storage, cacheKey(machine));
+    if (!isObject(c) || typeof c.savedAt !== 'number' || !isObject(c.init)) return null;
+    if (classifyInit(c.init) !== 'ok') return null;
+    return { savedAt: c.savedAt, init: c.init };
+  }
+
+  function saveCache(storage, machine, init, nowMs) {
+    return writeJson(storage, cacheKey(machine), {
+      savedAt: typeof nowMs === 'number' ? nowMs : Date.now(),
+      init: init
+    });
+  }
+
+  function dropCache(storage, machine) {
+    removeKey(storage, cacheKey(machine));
+  }
+
+  // ---------- 上一筆溫度、上次人員 ----------
+  function tempsKey(machine) { return PREFIX + 'temps:' + machine; }
+
+  function lastTemps(storage, machine) {
+    var t = readJson(storage, tempsKey(machine));
+    if (!isObject(t)) return { tempUpper: null, tempLower: null };
+    return { tempUpper: Logic.parseNumber(t.tempUpper), tempLower: Logic.parseNumber(t.tempLower) };
+  }
+
+  function saveLastTemps(storage, machine, tempUpper, tempLower) {
+    var u = Logic.parseNumber(tempUpper);
+    var l = Logic.parseNumber(tempLower);
+    if (u === null || l === null) return false;
+    return writeJson(storage, tempsKey(machine), { tempUpper: u, tempLower: l });
+  }
+
+  function loadInspector(storage) {
+    var v = readJson(storage, INSPECTOR_KEY);
+    return typeof v === 'string' ? v : '';
+  }
+
+  function saveInspector(storage, name) {
+    return writeJson(storage, INSPECTOR_KEY, name);
+  }
+
+  // ± 計算。current 空白時以 last 為起點；都空白回 null
+  function stepValue(current, last, delta) {
+    var base = Logic.parseNumber(current);
+    if (base === null) base = Logic.parseNumber(last);
+    if (base === null) return null;
+    return Math.round((base + delta) * 1e6) / 1e6;
+  }
+
+  // ---------- 待送佇列 ----------
+  function createQueue(storage) {
+    function load() {
+      var arr = readJson(storage, QUEUE_KEY);
+      if (!Array.isArray(arr)) return [];
+      return arr.filter(function (e) {
+        return isObject(e) && typeof e.id === 'string' && isObject(e.payload) &&
+          (e.status === 'pending' || e.status === 'rejected');
+      });
+    }
+    function save(arr) { return writeJson(storage, QUEUE_KEY, arr); }
+    function count(status) {
+      return load().filter(function (e) { return e.status === status; }).length;
+    }
+    return {
+      list: function () { return load(); },
+      // 回傳 true 表示已確實寫入（或已存在）；false 表示儲存失敗
+      add: function (payload) {
+        var arr = load();
+        var id = payload.recordId;
+        if (arr.some(function (e) { return e.id === id; })) return true;
+        arr.push({ id: id, payload: payload, status: 'pending', reason: '' });
+        return save(arr);
+      },
+      markRejected: function (id, reason) {
+        var arr = load();
+        arr.forEach(function (e) {
+          if (e.id === id) { e.status = 'rejected'; e.reason = String(reason || ''); }
+        });
+        return save(arr);
+      },
+      remove: function (id) {
+        return save(load().filter(function (e) { return e.id !== id; }));
+      },
+      pendingCount: function () { return count('pending'); },
+      rejectedCount: function () { return count('rejected'); }
+    };
+  }
+
+  var flushing = new WeakSet();
+
+  // 依加入順序逐筆補送。同一 queue 同時只跑一個；某筆可重試失敗就停止本輪。
+  async function flushQueue(queue, sendFn) {
+    if (flushing.has(queue)) {
+      return { sent: 0, rejected: 0, remaining: queue.pendingCount(), skipped: true };
+    }
+    flushing.add(queue);
+    var sent = 0;
+    var rejected = 0;
+    try {
+      var entries = queue.list().filter(function (e) { return e.status === 'pending'; });
+      for (var i = 0; i < entries.length; i++) {
+        var entry = entries[i];
+        var res;
+        try {
+          res = await sendFn(entry.payload);
+        } catch (e) {
+          res = null;
+        }
+        var kind = classifyResponse(res);
+        if (kind === 'ok') {
+          queue.remove(entry.id);
+          sent++;
+        } else if (kind === 'rejected') {
+          queue.markRejected(entry.id, rejectReason(res));
+          rejected++;
+        } else {
+          break;
+        }
+      }
+    } finally {
+      flushing.delete(queue);
+    }
+    return { sent: sent, rejected: rejected, remaining: queue.pendingCount() };
+  }
+
+  // ---------- 送出流程 ----------
+  // 把後端拒絕的內容整理成 [{field, message}]；項目沒有訊息時，至少給一則通用訊息
+  function rejectionErrors(res) {
+    var out = [];
+    if (isObject(res) && Array.isArray(res.errors)) {
+      res.errors.forEach(function (e) {
+        if (isObject(e) && typeof e.message === 'string' && e.message !== '') {
+          out.push({ field: typeof e.field === 'string' ? e.field : '', message: e.message });
+        }
+      });
+    }
+    if (out.length === 0) {
+      var why = isObject(res) && typeof res.error === 'string' && res.error !== '' ? res.error : '未提供原因';
+      out.push({ field: '', message: '後端拒絕此紀錄：' + why });
+    }
+    return out;
+  }
+
+  // 送出一筆。sendFn(payload) 回傳解析後的回應（或 null）。
+  // 'ok'：已寫入；'rejected'：驗證錯誤，不進佇列；'queued'：可重試錯誤，已進佇列；
+  // 'queue-failed'：需要重試但本機也存不下（呼叫端不得重置表單）
+  async function submitOrQueue(payload, sendFn, queue) {
+    var res;
+    try {
+      res = await sendFn(payload);
+    } catch (e) {
+      res = null;
+    }
+    var kind = classifyResponse(res);
+    if (kind === 'ok') return { kind: 'ok', errors: [] };
+    if (kind === 'rejected') return { kind: 'rejected', errors: rejectionErrors(res) };
+    if (!queue.add(payload)) return { kind: 'queue-failed', errors: [] };
+    return { kind: 'queued', errors: [] };
+  }
+
+  // 成功（或已進佇列）後：記住上一筆溫度與人員，回傳「再填一筆」的新表單
+  function afterSuccess(form, storage, machine, uuidFn) {
+    saveLastTemps(storage, machine, form.tempUpper, form.tempLower);
+    saveInspector(storage, form.inspector);
+    return resetForNext(form, uuidFn);
+  }
+
+  // ---------- 品名搜尋、連結 ----------
+  function searchProducts(specs, query, limit) {
+    var q = Logic.normalizeText(query);
+    var max = typeof limit === 'number' ? limit : MAX_SUGGESTIONS;
+    var out = [];
+    (Array.isArray(specs) ? specs : []).forEach(function (s) {
+      if (!isObject(s) || typeof s.product !== 'string') return;
+      if (q === '' || Logic.normalizeText(s.product).indexOf(q) >= 0) out.push(s);
+    });
+    out.sort(function (a, b) { return a.product < b.product ? -1 : a.product > b.product ? 1 : 0; });
+    return out.slice(0, max);
+  }
+
+  // 只有 https:// 開頭才當連結
+  function safeFormUrl(url) {
+    if (typeof url !== 'string') return null;
+    var s = url.trim();
+    // 必須明確是 https://，且不含空白、引號、角括號、反斜線（URL 解析器對這些很寬鬆）
+    if (!/^https:\/\/[^\s"'<>\\\/][^\s"'<>\\]*$/i.test(s)) return null;
+    var u;
+    try {
+      u = new URL(s);
+    } catch (e) {
+      return null;
+    }
+    return u.protocol === 'https:' && /^[a-z0-9][a-z0-9.-]*$/i.test(u.hostname) ? u.href : null;
+  }
+
+  return {
+    FIELD_ORDER: FIELD_ORDER,
+    MAX_SUGGESTIONS: MAX_SUGGESTIONS,
+    parseMachineParam: parseMachineParam,
+    buildCtx: buildCtx,
+    buildPayload: buildPayload,
+    formErrors: formErrors,
+    missingFields: missingFields,
+    newForm: newForm,
+    resetForNext: resetForNext,
+    classifyResponse: classifyResponse,
+    rejectionErrors: rejectionErrors,
+    submitOrQueue: submitOrQueue,
+    afterSuccess: afterSuccess,
+    classifyInit: classifyInit,
+    rejectReason: rejectReason,
+    fetchInit: fetchInit,
+    postSubmit: postSubmit,
+    loadCache: loadCache,
+    saveCache: saveCache,
+    dropCache: dropCache,
+    lastTemps: lastTemps,
+    saveLastTemps: saveLastTemps,
+    loadInspector: loadInspector,
+    saveInspector: saveInspector,
+    stepValue: stepValue,
+    createQueue: createQueue,
+    flushQueue: flushQueue,
+    searchProducts: searchProducts,
+    safeFormUrl: safeFormUrl
+  };
+});

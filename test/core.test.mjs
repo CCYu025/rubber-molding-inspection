@@ -1,0 +1,704 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import core from '../web/core.js';
+import Logic from '../web/logic.js';
+
+const uid = (d) => [d.repeat(8), d.repeat(4), '4' + d.repeat(3), '8' + d.repeat(3), d.repeat(12)].join('-');
+const UUID_A = uid('1');
+const UUID_B = uid('2');
+const NOW = new Date('2026-12-05T01:02:03.000Z');
+
+function fakeStorage(initial = {}) {
+  const m = new Map(Object.entries(initial));
+  return {
+    m,
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => { m.set(k, String(v)); },
+    removeItem: (k) => { m.delete(k); },
+  };
+}
+function brokenStorage() {
+  const boom = () => { throw new Error('quota'); };
+  return { getItem: boom, setItem: boom, removeItem: boom };
+}
+
+const INIT = {
+  ok: true,
+  machine: 'H2',
+  inspectors: ['測試員A', '測試員B'],
+  specs: [
+    { product: 'TEST-A100', lower: 1.75, upper: 1.95, timestamp: '2026-12-03T18:00:00.000Z', invalid: false },
+    { product: 'TEST-B200', lower: 3.6, upper: 4, timestamp: '2026-12-02T17:30:00.000Z', invalid: false },
+    { product: 'TEST-C300', lower: 2.3, upper: 2.1, timestamp: '2026-12-03T19:00:00.000Z', invalid: true },
+  ],
+  skipped: [],
+  formUrl: '',
+};
+const ctx = core.buildCtx(INIT);
+
+function fullForm(over = {}) {
+  return {
+    recordId: UUID_A, machine: 'H2', inspector: '測試員A', category: '首模', product: 'TEST-A100',
+    mold: 'twg-10', tempUpper: '165', tempLower: '160', thickness: '1.85',
+    defects: ['塞孔', '針孔拉傷'], judgment: 'OK', abnormal: '', measure: '', ...over,
+  };
+}
+function payloadN(n) {
+  return core.buildPayload(fullForm({ recordId: uid(String(n)) }), NOW, () => UUID_A);
+}
+
+// 逾時機制失效時，讓測試以失敗結束而不是掛住
+const within = (p, ms = 1500) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('測試逾時：被測程式沒有在時限內回傳')), ms))]);
+
+// ---------- parseMachineParam（A1） ----------
+test('A1 parseMachineParam：缺少 m 回 null', () => {
+  assert.equal(core.parseMachineParam(''), null);
+  assert.equal(core.parseMachineParam('?x=1'), null);
+  assert.equal(core.parseMachineParam('?m='), null);
+  assert.equal(core.parseMachineParam(undefined), null);
+});
+test('A1 parseMachineParam：格式錯回 null', () => {
+  for (const s of ['?m=../', '?m=H 2', '?m=H-2', '?m=ABCDEFGHI', '?m=%3Cscript%3E', '?m=H2%00']) {
+    assert.equal(core.parseMachineParam(s), null, s);
+  }
+});
+test('A1 parseMachineParam：大小寫與全形正規化', () => {
+  assert.equal(core.parseMachineParam('?m=H2'), 'H2');
+  assert.equal(core.parseMachineParam('?m=h2'), 'H2');
+  assert.equal(core.parseMachineParam('?m=' + encodeURIComponent('Ｈ２')), 'H2');
+  assert.equal(core.parseMachineParam('?m=%20g1%20'), 'G1');
+});
+test('A1 parseMachineParam：多個 m 取第一個；其他參數不影響', () => {
+  assert.equal(core.parseMachineParam('?a=1&m=h3&m=h4'), 'H3');
+});
+
+// ---------- buildCtx ----------
+test('buildCtx：轉成 Set 與以正規化品名為鍵的 specs', () => {
+  assert.ok(ctx.machines.has('H2'));
+  assert.ok(ctx.inspectors.has('測試員A'));
+  assert.ok(ctx.specs['TEST-A100']);
+  assert.equal(Object.keys(ctx.specs).length, 3);
+});
+test('buildCtx：壞資料不拋錯', () => {
+  for (const bad of [null, undefined, 5, 'x', {}, { inspectors: 'x', specs: 3 }]) {
+    const c = core.buildCtx(bad);
+    assert.equal(c.machines.size, 0);
+    assert.equal(c.inspectors.size, 0);
+    assert.deepEqual(c.specs, {});
+  }
+});
+test('buildCtx：品名鍵正規化（小寫規格列也能對上）', () => {
+  const c = core.buildCtx({ machine: 'h2', inspectors: [], specs: [{ product: 'ａｂｃ', lower: 1, upper: 2 }] });
+  assert.ok(c.specs.ABC);
+  assert.ok(c.machines.has('H2'));
+});
+
+// ---------- buildPayload ----------
+test('buildPayload：欄位與 clientTime ISO 8601', () => {
+  const p = core.buildPayload(fullForm(), NOW, () => UUID_B);
+  assert.equal(p.action, 'submit');
+  assert.equal(p.recordId, UUID_A);
+  assert.equal(p.clientTime, '2026-12-05T01:02:03.000Z');
+  assert.equal(p.mold, 'TWG-10');
+  assert.equal(p.tempUpper, 165);
+  assert.equal(p.thickness, 1.85);
+});
+test('buildPayload：沒有 recordId 時用 uuidFn', () => {
+  const p = core.buildPayload(fullForm({ recordId: '' }), NOW, () => UUID_B);
+  assert.equal(p.recordId, UUID_B);
+});
+test('buildPayload：產生的 payload 通過 validateSubmission', () => {
+  const r = Logic.validateSubmission(core.buildPayload(fullForm(), NOW, () => UUID_A), ctx);
+  assert.equal(r.ok, true, JSON.stringify(r.errors));
+});
+test('buildPayload：非數字保留原字串讓驗證指出錯誤；不修改傳入表單', () => {
+  const f = fullForm({ tempUpper: 'abc' });
+  const copy = JSON.stringify(f);
+  const p = core.buildPayload(f, NOW, () => UUID_A);
+  assert.equal(p.tempUpper, 'abc');
+  assert.equal(JSON.stringify(f), copy);
+  p.defects.push('x');
+  assert.equal(f.defects.length, 2);
+});
+
+// ---------- missingFields ----------
+test('missingFields：完整表單回空陣列', () => {
+  assert.deepEqual(core.missingFields(fullForm(), ctx), []);
+});
+test('missingFields：判定未選、溫度空白、品名不在清單都列出', () => {
+  const f = fullForm({ judgment: '', tempUpper: '', product: 'NOPE' });
+  assert.deepEqual(core.missingFields(f, ctx), ['product', 'tempUpper', 'judgment']);
+});
+test('missingFields：順序依畫面（全空表單）', () => {
+  const f = core.newForm('H2', () => UUID_A);
+  assert.deepEqual(core.missingFields(f, ctx), [
+    'inspector', 'category', 'product', 'mold', 'tempUpper', 'tempLower', 'thickness', 'judgment',
+  ]);
+});
+test('missingFields：不把 recordId、clientTime 當缺項', () => {
+  const f = fullForm({ recordId: '' });
+  assert.deepEqual(core.missingFields(f, ctx), []);
+});
+test('missingFields：人員不在名單、厚度 0、模號空白', () => {
+  const f = fullForm({ inspector: '路人', thickness: '0', mold: '  ' });
+  assert.deepEqual(core.missingFields(f, ctx), ['inspector', 'mold', 'thickness']);
+});
+test('missingFields：外觀不選不算缺項（A7）', () => {
+  assert.deepEqual(core.missingFields(fullForm({ defects: [] }), ctx), []);
+});
+test('missingFields：異常內容與處置可空白（A6）；NG 也可', () => {
+  assert.deepEqual(core.missingFields(fullForm({ judgment: 'NG', abnormal: '', measure: '' }), ctx), []);
+});
+test('missingFields：機台不在 ctx 時列出 machine', () => {
+  assert.deepEqual(core.missingFields(fullForm({ machine: 'Z9' }), ctx), ['machine']);
+});
+test('formErrors：回傳欄位與訊息', () => {
+  const e = core.formErrors(fullForm({ judgment: '' }), ctx, NOW);
+  assert.equal(e.length, 1);
+  assert.equal(e[0].field, 'judgment');
+  assert.ok(e[0].message);
+});
+
+// ---------- newForm / resetForNext ----------
+test('newForm：預設都空白、判定未選', () => {
+  const f = core.newForm('H2', () => UUID_A);
+  assert.equal(f.machine, 'H2');
+  assert.equal(f.judgment, '');
+  assert.equal(f.category, '');
+  assert.deepEqual(f.defects, []);
+  assert.equal(f.recordId, UUID_A);
+});
+test('resetForNext：保留機台、人員、類別、模號', () => {
+  const r = core.resetForNext(fullForm(), () => UUID_B);
+  assert.equal(r.machine, 'H2');
+  assert.equal(r.inspector, '測試員A');
+  assert.equal(r.category, '首模');
+  assert.equal(r.mold, 'twg-10');
+});
+test('resetForNext：品名、溫度、厚度、外觀、判定、異常、處置清空', () => {
+  const r = core.resetForNext(fullForm({ abnormal: 'x', measure: 'y', judgment: 'NG' }), () => UUID_B);
+  assert.equal(r.product, '');
+  assert.equal(r.tempUpper, '');
+  assert.equal(r.tempLower, '');
+  assert.equal(r.thickness, '');
+  assert.deepEqual(r.defects, []);
+  assert.equal(r.judgment, '');
+  assert.equal(r.abnormal, '');
+  assert.equal(r.measure, '');
+});
+test('resetForNext：recordId 換新；預設用 crypto.randomUUID', () => {
+  assert.equal(core.resetForNext(fullForm(), () => UUID_B).recordId, UUID_B);
+  const r = core.resetForNext(fullForm());
+  assert.notEqual(r.recordId, UUID_A);
+  assert.match(r.recordId, /^[0-9a-f-]{36}$/);
+});
+test('resetForNext：不修改原表單、不共用陣列', () => {
+  const f = fullForm();
+  const r = core.resetForNext(f, () => UUID_B);
+  r.defects.push('塞孔');
+  assert.equal(f.defects.length, 2);
+  assert.equal(f.product, 'TEST-A100');
+});
+
+// ---------- classifyResponse ----------
+test('A8 classifyResponse：null 與非物件 → retry', () => {
+  for (const v of [null, undefined, 'x', 5, true, [], ['ok']]) assert.equal(core.classifyResponse(v), 'retry');
+});
+test('A8 classifyResponse：ok:true 與 duplicate → ok', () => {
+  assert.equal(core.classifyResponse({ ok: true }), 'ok');
+  assert.equal(core.classifyResponse({ ok: true, duplicate: true }), 'ok');
+});
+test('A8 classifyResponse：ok:false 帶 errors → rejected', () => {
+  assert.equal(core.classifyResponse({ ok: false, error: 'x', errors: [{ field: 'inspector', message: 'm' }] }), 'rejected');
+});
+test('A8 classifyResponse：ok:false 不帶 errors（系統忙碌、伺服器錯誤）→ retry', () => {
+  assert.equal(core.classifyResponse({ ok: false, error: '系統忙碌中，請稍後再試' }), 'retry');
+  assert.equal(core.classifyResponse({ ok: false, error: '伺服器錯誤，請稍後再試' }), 'retry');
+  assert.equal(core.classifyResponse({ ok: false, errors: 'x' }), 'retry');
+});
+test('A8 classifyResponse：缺少 ok 欄位 → retry', () => {
+  assert.equal(core.classifyResponse({}), 'retry');
+  assert.equal(core.classifyResponse({ ok: 'true' }), 'retry');
+});
+test('classifyInit：ok、機台錯誤、其他失敗', () => {
+  assert.equal(core.classifyInit(INIT), 'ok');
+  assert.equal(core.classifyInit({ ok: false, error: '機台號碼無效或不在機台清單' }), 'machine-error');
+  assert.equal(core.classifyInit({ ok: false, error: '伺服器錯誤，請稍後再試' }), 'failed');
+  assert.equal(core.classifyInit(null), 'failed');
+  assert.equal(core.classifyInit({ ok: true }), 'failed');
+});
+test('rejectReason：優先 errors 訊息，其次 error，最後預設', () => {
+  assert.equal(core.rejectReason({ ok: false, errors: [{ message: 'a' }, { message: 'b' }] }), 'a；b');
+  assert.equal(core.rejectReason({ ok: false, error: 'e' }), 'e');
+  assert.ok(core.rejectReason(null));
+  assert.ok(core.rejectReason({ ok: false, errors: [] }));
+});
+
+// ---------- 快取（A9 離線資料） ----------
+test('快取：存取與取得時間', () => {
+  const s = fakeStorage();
+  assert.equal(core.loadCache(s, 'H2'), null);
+  assert.equal(core.saveCache(s, 'H2', INIT, 1234), true);
+  const c = core.loadCache(s, 'H2');
+  assert.equal(c.savedAt, 1234);
+  assert.deepEqual(c.init, INIT);
+  assert.equal(core.loadCache(s, 'H3'), null);
+});
+test('快取：鍵以 rmi: 開頭', () => {
+  const s = fakeStorage();
+  core.saveCache(s, 'H2', INIT, 1);
+  core.createQueue(s).add(payloadN(1));
+  core.saveLastTemps(s, 'H2', 1, 2);
+  core.saveInspector(s, '測試員A');
+  for (const k of s.m.keys()) assert.ok(k.startsWith('rmi:'), k);
+});
+test('快取：壞 JSON 當作沒有資料', () => {
+  const s = fakeStorage({ 'rmi:cache:H2': '{壞掉' });
+  assert.equal(core.loadCache(s, 'H2'), null);
+});
+test('快取：結構不符（不是物件、缺欄位、init 不合格）當作沒有資料', () => {
+  for (const v of ['null', '5', '"x"', '[]', '{}', '{"savedAt":1}', '{"savedAt":"a","init":{}}',
+    JSON.stringify({ savedAt: 1, init: { ok: false } })]) {
+    assert.equal(core.loadCache(fakeStorage({ 'rmi:cache:H2': v }), 'H2'), null, v);
+  }
+});
+test('快取：dropCache 刪除該機台，不影響其他機台', () => {
+  const s = fakeStorage();
+  core.saveCache(s, 'H2', INIT, 1);
+  core.saveCache(s, 'H3', INIT, 1);
+  core.dropCache(s, 'H2');
+  assert.equal(core.loadCache(s, 'H2'), null);
+  assert.notEqual(core.loadCache(s, 'H3'), null);
+});
+test('快取：storage 丟例外時不讓頁面掛掉', () => {
+  const s = brokenStorage();
+  assert.equal(core.loadCache(s, 'H2'), null);
+  assert.equal(core.saveCache(s, 'H2', INIT, 1), false);
+  assert.doesNotThrow(() => core.dropCache(s, 'H2'));
+  assert.equal(core.createQueue(s).pendingCount(), 0);
+  assert.deepEqual(core.lastTemps(s, 'H2'), { tempUpper: null, tempLower: null });
+  assert.equal(core.loadInspector(s), '');
+});
+
+// ---------- 上一筆溫度、人員 ----------
+test('lastTemps：存取、每台機台各自記住', () => {
+  const s = fakeStorage();
+  assert.deepEqual(core.lastTemps(s, 'H2'), { tempUpper: null, tempLower: null });
+  assert.equal(core.saveLastTemps(s, 'H2', '165', 160.5), true);
+  assert.deepEqual(core.lastTemps(s, 'H2'), { tempUpper: 165, tempLower: 160.5 });
+  assert.deepEqual(core.lastTemps(s, 'H3'), { tempUpper: null, tempLower: null });
+});
+test('lastTemps：非數字不儲存；壞 JSON 當作沒有', () => {
+  const s = fakeStorage({ 'rmi:temps:H2': 'oops' });
+  assert.equal(core.saveLastTemps(s, 'H2', 'x', 1), false);
+  assert.deepEqual(core.lastTemps(s, 'H2'), { tempUpper: null, tempLower: null });
+});
+test('loadInspector / saveInspector：記住上次選擇；壞資料回空字串', () => {
+  const s = fakeStorage();
+  assert.equal(core.loadInspector(s), '');
+  core.saveInspector(s, '測試員B');
+  assert.equal(core.loadInspector(s), '測試員B');
+  assert.equal(core.loadInspector(fakeStorage({ 'rmi:inspector': '{x' })), '');
+  assert.equal(core.loadInspector(fakeStorage({ 'rmi:inspector': '5' })), '');
+});
+
+// ---------- stepValue ----------
+test('stepValue：有目前值就用目前值', () => {
+  assert.equal(core.stepValue('170', 165, 1), 171);
+  assert.equal(core.stepValue(170, 165, -1), 169);
+});
+test('stepValue：空白時以上一筆為起點', () => {
+  assert.equal(core.stepValue('', 165, 1), 166);
+  assert.equal(core.stepValue('  ', 165, -1), 164);
+  assert.equal(core.stepValue('abc', '165', 1), 166);
+});
+test('stepValue：都空白回 null', () => {
+  assert.equal(core.stepValue('', null, 1), null);
+  assert.equal(core.stepValue('', undefined, -1), null);
+  assert.equal(core.stepValue('', '', 1), null);
+});
+test('stepValue：小數不累積浮點誤差；可為負數；全形數字可解析', () => {
+  assert.equal(core.stepValue('0.1', null, 0.2), 0.3);
+  assert.equal(core.stepValue('0', null, -1), -1);
+  assert.equal(core.stepValue('１６５', null, 1), 166);
+  assert.equal(core.stepValue('1.15', null, 1), 2.15);
+});
+
+// ---------- 佇列 ----------
+test('A9 createQueue：add、list、計數；同 recordId 不重複加入', () => {
+  const q = core.createQueue(fakeStorage());
+  const p1 = payloadN(1);
+  assert.equal(q.add(p1), true);
+  assert.equal(q.add(p1), true);
+  assert.equal(q.list().length, 1);
+  assert.equal(q.pendingCount(), 1);
+  assert.equal(q.rejectedCount(), 0);
+  assert.deepEqual(q.list()[0].payload, p1);
+});
+test('A9 createQueue：保持加入順序', () => {
+  const q = core.createQueue(fakeStorage());
+  [3, 1, 2].forEach((n) => q.add(payloadN(n)));
+  assert.deepEqual(q.list().map((e) => e.id.slice(-1)), ['3', '1', '2']);
+});
+test('A9 createQueue：markRejected 與 remove', () => {
+  const q = core.createQueue(fakeStorage());
+  q.add(payloadN(1)); q.add(payloadN(2));
+  const id1 = q.list()[0].id;
+  q.markRejected(id1, '人員停用');
+  assert.equal(q.pendingCount(), 1);
+  assert.equal(q.rejectedCount(), 1);
+  assert.equal(q.list()[0].reason, '人員停用');
+  q.remove(id1);
+  assert.equal(q.list().length, 1);
+  assert.equal(q.rejectedCount(), 0);
+});
+test('A9 createQueue：重新建立（模擬重新整理）資料仍在', () => {
+  const s = fakeStorage();
+  core.createQueue(s).add(payloadN(1));
+  assert.equal(core.createQueue(s).pendingCount(), 1);
+});
+test('A9 createQueue：壞 JSON 與壞項目當作沒有資料', () => {
+  assert.equal(core.createQueue(fakeStorage({ 'rmi:queue': '{{' })).list().length, 0);
+  assert.equal(core.createQueue(fakeStorage({ 'rmi:queue': '{"a":1}' })).list().length, 0);
+  const good = { id: 'x', payload: { a: 1 }, status: 'pending', reason: '' };
+  const q = core.createQueue(fakeStorage({ 'rmi:queue': JSON.stringify([null, 5, { id: 1 }, good, { ...good, status: 'weird' }]) }));
+  assert.equal(q.list().length, 1);
+});
+test('A9 createQueue：storage 寫入失敗時 add 回 false（不假裝已存）', () => {
+  const s = fakeStorage();
+  const q = core.createQueue(s);
+  s.setItem = () => { throw new Error('quota'); };
+  assert.equal(q.add(payloadN(1)), false);
+});
+
+// ---------- flushQueue ----------
+function queueWith(...ns) {
+  const q = core.createQueue(fakeStorage());
+  ns.forEach((n) => q.add(payloadN(n)));
+  return q;
+}
+test('A9 flushQueue：成功的移除', async () => {
+  const q = queueWith(1, 2);
+  const r = await core.flushQueue(q, async () => ({ ok: true }));
+  assert.deepEqual(r, { sent: 2, rejected: 0, remaining: 0 });
+  assert.equal(q.list().length, 0);
+});
+test('A8 flushQueue：duplicate 也移除', async () => {
+  const q = queueWith(1);
+  const r = await core.flushQueue(q, async () => ({ ok: true, duplicate: true }));
+  assert.equal(r.sent, 1);
+  assert.equal(q.list().length, 0);
+});
+test('A9 flushQueue：驗證錯誤標記退回、保留原因、不再自動重送', async () => {
+  const q = queueWith(1);
+  const rej = async () => ({ ok: false, error: 'x', errors: [{ field: 'inspector', message: '檢查人員不在啟用名單' }] });
+  const r = await core.flushQueue(q, rej);
+  assert.deepEqual(r, { sent: 0, rejected: 1, remaining: 0 });
+  assert.equal(q.rejectedCount(), 1);
+  assert.equal(q.list()[0].reason, '檢查人員不在啟用名單');
+  let calls = 0;
+  await core.flushQueue(q, async () => { calls++; return { ok: true }; });
+  assert.equal(calls, 0);
+  assert.equal(q.rejectedCount(), 1);
+});
+test('A9 flushQueue：可重試錯誤保留，且停止本輪', async () => {
+  const q = queueWith(1, 2, 3);
+  let calls = 0;
+  const r = await core.flushQueue(q, async () => { calls++; return { ok: false, error: '系統忙碌中，請稍後再試' }; });
+  assert.equal(calls, 1);
+  assert.deepEqual(r, { sent: 0, rejected: 0, remaining: 3 });
+  assert.equal(q.pendingCount(), 3);
+});
+test('A9 flushQueue：網路錯誤（null、拋例外）保留', async () => {
+  const q = queueWith(1);
+  await core.flushQueue(q, async () => null);
+  assert.equal(q.pendingCount(), 1);
+  await core.flushQueue(q, async () => { throw new Error('offline'); });
+  assert.equal(q.pendingCount(), 1);
+});
+test('A9 flushQueue：中途失敗停止本輪；成功的已移除、其餘留下且順序不變', async () => {
+  const q = queueWith(1, 2, 3, 4);
+  const seen = [];
+  const r = await core.flushQueue(q, async (p) => {
+    seen.push(p.recordId.slice(-1));
+    return p.recordId.endsWith('3') ? null : { ok: true };
+  });
+  assert.deepEqual(seen, ['1', '2', '3']);
+  assert.deepEqual(r, { sent: 2, rejected: 0, remaining: 2 });
+  assert.deepEqual(q.list().map((e) => e.id.slice(-1)), ['3', '4']);
+});
+test('A9 flushQueue：退回後繼續送下一筆', async () => {
+  const q = queueWith(1, 2);
+  const r = await core.flushQueue(q, async (p) =>
+    p.recordId.endsWith('1') ? { ok: false, errors: [{ message: 'm' }] } : { ok: true });
+  assert.deepEqual(r, { sent: 1, rejected: 1, remaining: 0 });
+});
+test('A9 flushQueue：依加入順序逐筆送（序列、非並行）', async () => {
+  const q = queueWith(2, 1, 3);
+  let active = 0, maxActive = 0;
+  const order = [];
+  await core.flushQueue(q, async (p) => {
+    active++; maxActive = Math.max(maxActive, active);
+    order.push(p.recordId.slice(-1));
+    await new Promise((r) => setTimeout(r, 5));
+    active--;
+    return { ok: true };
+  });
+  assert.deepEqual(order, ['2', '1', '3']);
+  assert.equal(maxActive, 1);
+});
+test('A8 flushQueue：並行呼叫只送一次，第二次立即回傳', async () => {
+  const q = queueWith(1, 2);
+  const sentIds = [];
+  const send = async (p) => {
+    sentIds.push(p.recordId);
+    await new Promise((r) => setTimeout(r, 10));
+    return { ok: true };
+  };
+  const [a, b] = await Promise.all([core.flushQueue(q, send), core.flushQueue(q, send)]);
+  assert.equal(sentIds.length, 2);
+  assert.equal(new Set(sentIds).size, 2);
+  assert.equal(a.sent + b.sent, 2);
+  assert.equal(b.sent, 0);
+  assert.equal(b.skipped, true);
+});
+test('A8 flushQueue：結束後（含失敗）可再次執行', async () => {
+  const q = queueWith(1);
+  await core.flushQueue(q, async () => null);
+  const r = await core.flushQueue(q, async () => ({ ok: true }));
+  assert.equal(r.sent, 1);
+});
+test('A8 flushQueue：重送的 payload 與原始完全相同', async () => {
+  const s = fakeStorage();
+  const q = core.createQueue(s);
+  const original = payloadN(1);
+  const snapshot = JSON.stringify(original);
+  q.add(original);
+  const got = [];
+  await core.flushQueue(core.createQueue(s), async (p) => { got.push(JSON.stringify(p)); return null; });
+  await core.flushQueue(core.createQueue(s), async (p) => { got.push(JSON.stringify(p)); return { ok: true }; });
+  assert.deepEqual(got, [snapshot, snapshot]);
+});
+test('A9 flushQueue：空佇列不呼叫 sendFn', async () => {
+  let calls = 0;
+  const r = await core.flushQueue(core.createQueue(fakeStorage()), async () => { calls++; });
+  assert.equal(calls, 0);
+  assert.deepEqual(r, { sent: 0, rejected: 0, remaining: 0 });
+});
+
+// ---------- 網路層（可注入 fetch） ----------
+const okResp = (obj) => async () => ({ text: async () => JSON.stringify(obj) });
+test('A9 postSubmit：以 text/plain 傳 JSON；成功回傳解析結果', async () => {
+  let seen;
+  const r = await core.postSubmit(async (url, opts) => {
+    seen = { url, opts };
+    return { text: async () => '{"ok":true}' };
+  }, 'https://example.test/exec', { a: 1 }, 1000);
+  assert.deepEqual(r, { ok: true });
+  assert.equal(seen.opts.method, 'POST');
+  assert.equal(seen.opts.headers['Content-Type'], 'text/plain;charset=utf-8');
+  assert.equal(seen.opts.body, '{"a":1}');
+});
+test('A9 postSubmit：網路錯誤 → null', async () => {
+  assert.equal(await core.postSubmit(async () => { throw new TypeError('Failed to fetch'); }, 'u', {}, 1000), null);
+});
+test('A9 postSubmit：回應不是 JSON（例如 HTML 錯誤頁）→ null', async () => {
+  assert.equal(await core.postSubmit(async () => ({ text: async () => '<html>' }), 'u', {}, 1000), null);
+});
+test('A9 postSubmit：逾時以 AbortController 中止 → null', async () => {
+  const fetchFn = (url, opts) => new Promise((_, reject) => {
+    opts.signal.addEventListener('abort', () => reject(new Error('aborted')));
+  });
+  const r = await within(core.postSubmit(fetchFn, 'u', {}, 30));
+  assert.equal(r, null);
+});
+test('fetchInit：URL 帶 action 與編碼後的機台；成功回傳資料', async () => {
+  let url;
+  const r = await core.fetchInit(async (u) => { url = u; return { text: async () => JSON.stringify(INIT) }; },
+    'https://example.test/exec', 'H2', 1000);
+  assert.equal(url, 'https://example.test/exec?action=init&m=H2');
+  assert.equal(core.classifyInit(r), 'ok');
+});
+test('fetchInit：失敗 → null', async () => {
+  assert.equal(await core.fetchInit(async () => { throw new Error('x'); }, 'u', 'H2', 1000), null);
+  assert.equal(await core.fetchInit(okResp('not-an-object-but-json'), 'u', 'H2', 1000), 'not-an-object-but-json');
+  assert.equal(core.classifyInit('not-an-object-but-json'), 'failed');
+});
+
+// ---------- 品名搜尋與連結 ----------
+test('A2 searchProducts：以 normalizeText 比對「包含」', () => {
+  assert.deepEqual(core.searchProducts(INIT.specs, 'a1').map((s) => s.product), ['TEST-A100']);
+  assert.deepEqual(core.searchProducts(INIT.specs, 'ｔｅｓｔ').length, 3);
+  assert.deepEqual(core.searchProducts(INIT.specs, '  b2 ').map((s) => s.product), ['TEST-B200']);
+});
+test('A2 searchProducts：無結果回空陣列；空查詢列出全部', () => {
+  assert.deepEqual(core.searchProducts(INIT.specs, 'zzz'), []);
+  assert.equal(core.searchProducts(INIT.specs, '').length, 3);
+  assert.deepEqual(core.searchProducts(null, 'a'), []);
+});
+test('A2 searchProducts：最多 50 筆', () => {
+  const many = Array.from({ length: 80 }, (_, i) => ({ product: 'P' + String(i).padStart(3, '0'), lower: 1, upper: 2 }));
+  assert.equal(core.searchProducts(many, 'p').length, 50);
+  assert.equal(core.searchProducts(many, 'p', 5).length, 5);
+});
+test('safeFormUrl：只放行 https://', () => {
+  assert.equal(core.safeFormUrl('https://forms.example.test/x'), 'https://forms.example.test/x');
+  for (const bad of ['javascript:alert(1)', 'http://x.test', 'data:text/html,x', '//x.test', '', '  ', null, undefined, 5,
+    'https://', 'https://a b', ' JAVASCRIPT:alert(1)']) {
+    assert.equal(core.safeFormUrl(bad), null, String(bad));
+  }
+});
+
+// ---------- 第二輪修正：送出流程、拒絕訊息、逾時、safeFormUrl ----------
+const neverResolves = () => new Promise(() => {});
+test('A8 classifyResponse：ok:false 帶空陣列 errors → retry（沒有理由的拒絕不進退回區）', () => {
+  assert.equal(core.classifyResponse({ ok: false, error: 'x', errors: [] }), 'retry');
+});
+test('A9 flushQueue：空 errors 的拒絕視為可重試，保留在佇列', async () => {
+  const q = queueWith(1);
+  const r = await core.flushQueue(q, async () => ({ ok: false, errors: [] }));
+  assert.deepEqual(r, { sent: 0, rejected: 0, remaining: 1 });
+  assert.equal(q.rejectedCount(), 0);
+});
+test('A9 postSubmit：逾時一定會回傳 null（計時器失效時此測試會失敗而非掛住）', async () => {
+  const hang = (url, opts) => new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(new Error('a'))));
+  assert.equal(await within(core.postSubmit(hang, 'u', {}, 20)), null);
+  assert.equal(await within(core.fetchInit(hang, 'u', 'H2', 20)), null);
+});
+test('A9 postSubmit：fetch 完全不回應也不抓得到 signal 時，逾時測試會判失敗（within 守門）', async () => {
+  await assert.rejects(within(neverResolves(), 50), /測試逾時/);
+});
+
+function submitCase(sendFn, payload = payloadN(1)) {
+  const q = core.createQueue(fakeStorage());
+  return core.submitOrQueue(payload, sendFn, q).then((r) => ({ r, q, payload }));
+}
+test('A9 submitOrQueue：網路錯誤（null）→ queued，佇列多一筆且 payload 相同', async () => {
+  const { r, q, payload } = await submitCase(async () => null);
+  assert.equal(r.kind, 'queued');
+  assert.equal(q.pendingCount(), 1);
+  assert.deepEqual(q.list()[0].payload, payload);
+});
+test('A9 submitOrQueue：sendFn 拋例外 → queued', async () => {
+  const { r, q } = await submitCase(async () => { throw new Error('offline'); });
+  assert.equal(r.kind, 'queued');
+  assert.equal(q.pendingCount(), 1);
+});
+test('A9 submitOrQueue：逾時（真的走 postSubmit 與 AbortController）→ queued', async () => {
+  const hang = (url, opts) => new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(new Error('a'))));
+  const { r, q } = await within(submitCase((p) => core.postSubmit(hang, 'u', p, 20)));
+  assert.equal(r.kind, 'queued');
+  assert.equal(q.pendingCount(), 1);
+});
+test('A9 submitOrQueue：回應不是 JSON → queued', async () => {
+  const { r, q } = await submitCase((p) => core.postSubmit(async () => ({ text: async () => '<html>' }), 'u', p, 1000));
+  assert.equal(r.kind, 'queued');
+  assert.equal(q.pendingCount(), 1);
+});
+test('A9 submitOrQueue：ok:false 不帶 errors（忙碌、伺服器錯誤）→ queued', async () => {
+  for (const res of [{ ok: false, error: '系統忙碌中，請稍後再試' }, { ok: false, error: 'x', errors: [] }]) {
+    const { r, q } = await submitCase(async () => res);
+    assert.equal(r.kind, 'queued');
+    assert.equal(q.pendingCount(), 1);
+  }
+});
+test('A4 submitOrQueue：帶 errors → rejected，佇列不變，錯誤訊息帶回', async () => {
+  const { r, q } = await submitCase(async () => ({ ok: false, errors: [{ field: 'inspector', message: '檢查人員不在啟用名單' }] }));
+  assert.equal(r.kind, 'rejected');
+  assert.deepEqual(r.errors, [{ field: 'inspector', message: '檢查人員不在啟用名單' }]);
+  assert.equal(q.list().length, 0);
+});
+test('A8 submitOrQueue：ok 與 duplicate → ok，不進佇列', async () => {
+  for (const res of [{ ok: true }, { ok: true, duplicate: true }]) {
+    const { r, q } = await submitCase(async () => res);
+    assert.equal(r.kind, 'ok');
+    assert.equal(q.list().length, 0);
+  }
+});
+test('A9 submitOrQueue：需重試但本機存不下 → queue-failed（呼叫端不得重置表單）', async () => {
+  const s = fakeStorage();
+  const q = core.createQueue(s);
+  s.setItem = () => { throw new Error('quota'); };
+  const r = await core.submitOrQueue(payloadN(1), async () => null, q);
+  assert.equal(r.kind, 'queue-failed');
+});
+test('A9 submitOrQueue：只送出一次 sendFn，且傳入原 payload', async () => {
+  let calls = 0, got;
+  await submitCase(async (p) => { calls++; got = p; return { ok: true }; });
+  assert.equal(calls, 1);
+  assert.deepEqual(got, payloadN(1));
+});
+
+test('rejectionErrors：保留欄位與訊息', () => {
+  assert.deepEqual(core.rejectionErrors({ ok: false, errors: [{ field: 'product', message: 'm1' }, { field: 'mold', message: 'm2' }] }),
+    [{ field: 'product', message: 'm1' }, { field: 'mold', message: 'm2' }]);
+});
+test('rejectionErrors：項目沒有 message → 通用訊息，含後端 error 文字', () => {
+  const r = core.rejectionErrors({ ok: false, error: '某原因', errors: [{ field: 'x' }, null, 5, { message: '' }] });
+  assert.equal(r.length, 1);
+  assert.equal(r[0].field, '');
+  assert.equal(r[0].message, '後端拒絕此紀錄：某原因');
+});
+test('rejectionErrors：什麼原因都沒有 → 「未提供原因」；永遠至少一則', () => {
+  assert.equal(core.rejectionErrors({ ok: false, errors: [{}] })[0].message, '後端拒絕此紀錄：未提供原因');
+  assert.equal(core.rejectionErrors(null).length, 1);
+});
+test('A4 submitOrQueue：rejected 且項目沒有 message → errors 仍有通用訊息可顯示', async () => {
+  const { r } = await submitCase(async () => ({ ok: false, errors: [{ field: 'zzz' }] }));
+  assert.equal(r.kind, 'rejected');
+  assert.ok(r.errors.length >= 1 && r.errors.every((e) => e.message));
+});
+
+test('A9 afterSuccess：存上一筆溫度與人員、回傳重置後的新表單', () => {
+  const s = fakeStorage();
+  const f = fullForm({ abnormal: 'x', judgment: 'NG' });
+  const next = core.afterSuccess(f, s, 'H2', () => UUID_B);
+  assert.deepEqual(core.lastTemps(s, 'H2'), { tempUpper: 165, tempLower: 160 });
+  assert.equal(core.loadInspector(s), '測試員A');
+  assert.equal(next.recordId, UUID_B);
+  assert.notEqual(next.recordId, f.recordId);
+  assert.equal(next.product, '');
+  assert.equal(next.judgment, '');
+  assert.equal(next.thickness, '');
+  assert.deepEqual(next.defects, []);
+  assert.equal(next.mold, 'twg-10');
+  assert.equal(next.category, '首模');
+  assert.equal(next.machine, 'H2');
+});
+test('A9 afterSuccess：不修改原表單；預設換成新的隨機 recordId', () => {
+  const f = fullForm();
+  const next = core.afterSuccess(f, fakeStorage(), 'H2');
+  assert.equal(f.product, 'TEST-A100');
+  assert.equal(f.recordId, UUID_A);
+  assert.notEqual(next.recordId, UUID_A);
+});
+test('A9 afterSuccess：storage 壞掉也不拋錯，仍回傳新表單', () => {
+  const next = core.afterSuccess(fullForm(), brokenStorage(), 'H2', () => UUID_B);
+  assert.equal(next.recordId, UUID_B);
+});
+test('A9 送出完整流程：ok → afterSuccess → 新表單缺項回到初始、下一筆 payload 換 recordId', async () => {
+  const s = fakeStorage();
+  const q = core.createQueue(s);
+  const f = fullForm();
+  const r = await core.submitOrQueue(core.buildPayload(f, NOW), async () => ({ ok: true }), q);
+  assert.equal(r.kind, 'ok');
+  const next = core.afterSuccess(f, s, 'H2', () => UUID_B);
+  assert.deepEqual(core.missingFields(next, ctx), ['product', 'tempUpper', 'tempLower', 'thickness', 'judgment']);
+  assert.equal(core.buildPayload({ ...next, product: 'TEST-A100' }, NOW).recordId, UUID_B);
+});
+
+test('safeFormUrl：用 URL 解析，只接受 https:', () => {
+  assert.equal(core.safeFormUrl(' https://forms.example.test/a?b=1#c '), 'https://forms.example.test/a?b=1#c');
+  for (const bad of ['ftp://x.test', 'HTTP://x.test', 'javascript://x.test/%0aalert(1)', 'vbscript:x', 'https:///x', 'https:x', 'file:///x']) {
+    assert.equal(core.safeFormUrl(bad), null, bad);
+  }
+});
+test('safeFormUrl：夾帶引號等字元的字串，結果為 null 或已被編碼（不含未跳脫的 " 與空白）', () => {
+  for (const s of ['https://a.b"onmouseover=x', 'https://a.b/"onmouseover=x', 'https://a.b/x y"<z>']) {
+    const r = core.safeFormUrl(s);
+    assert.ok(r === null || (r.startsWith('https://') && !/["<> ]/.test(r)), s + ' → ' + r);
+  }
+});
+test('safeFormUrl：大寫協定正規化為小寫 https', () => {
+  assert.equal(core.safeFormUrl('HTTPS://Forms.Example.test/x'), 'https://forms.example.test/x');
+});

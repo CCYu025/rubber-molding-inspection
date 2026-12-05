@@ -15,7 +15,7 @@
 |---|---|
 | 前端 | GitHub Pages，vanilla HTML/JS，單一頁面，mobile-first |
 | 後端 | Apps Script Web App，綁定「紀錄 Sheet」 |
-| 規格 Sheet | 使用者既有的「品名厚度規格」，分頁「表單回覆 1」：時間戳記、品名、厚度規格(下限)、厚度規格(上限)。由 Form「新增品名與規格」或本系統寫入 |
+| 規格 Sheet | 使用者既有的「品名厚度規格」，分頁「表單回覆 1」：時間戳記、品名、厚度規格(下限)、厚度規格(上限)。由 Form「新增品名與規格」寫入 |
 | 紀錄 Sheet | 使用者新建的「橡膠成型檢查紀錄表」，分頁由後端初始化函式建立（見 §5） |
 
 兩份 Sheet 的 ID 存在 Apps Script 的 Script Properties，**不寫進 repo**。

@@ -1,7 +1,7 @@
 # 橡膠成型檢查紀錄表 — 專案交接
 
 > 交接對象：Claude Code
-> 狀態（2026-12-04）：**第一期完成並合併到 `main`**（後端、共用邏輯、`npm run verify`，115 個測試）；**測試環境後端已部署並實測通過**（見 §0.4）。**第二期工作內容已向使用者說明並獲同意（見 §0.5），尚未開工**。下一步：寫 `docs/briefs/phase-2.md` 並派協調者實作。
+> 狀態（2026-12-05）：第一期已合併；**第二期程式完成並通過 L1／L2（242 個測試），PR 合併中**。合併後：開啟 GitHub Pages、在測試 Sheet 實測 §0.2 未驗項目、請使用者手機實測。簡報：`docs/briefs/phase-2.md`。
 > 位置：`C:\dev` 下的本專案資料夾（2026-12-04 由 OneDrive 桌面搬移）。`reference/` 為內部參考資料，已列入 `.gitignore`，只存在本機。GitHub：`CCYu025/rubber-molding-inspection`（公開，2026-12-04 建立）。之後的變更一律走分支 → PR → 合併；推送前確認 `npm run verify` 的 repo-scan 通過（公開 repo 不得含 Sheet ID、人名、個人路徑；Web App 網址例外，見 §2「Web App 網址」）。尚未設 CI（第二期第一步）。
 
 ## 0. 現況速覽
@@ -11,7 +11,7 @@
 | 期 | 狀態 | 內容 |
 |---|---|---|
 | 1 | ✅ 2026-12-04 合併 | `shared/logic.js`、`gas/Code.gs`、`gas/Logic.gs`（由 `npm run build:gas` 產生，不可手改）、`npm run verify`、`docs/deploy-gas.md`。簡報：`docs/briefs/phase-1.md`。共 4 輪修正：L2 抓出 Sheet 自動轉型、寫入列格式、flush 競態等問題，皆已修 |
-| 2 | 已規劃、未開工 | 前端頁面、離線快取與待送佇列；測試用 Sheet 實測。工作項目見 §0.5 |
+| 2 | 程式完成，L1／L2 通過（2026-12-05） | `web/`（index、style、core、app、sw、config）、CI（verify、pages）、repo-scan 的 Web App 網址例外。L2 兩輪：第一輪抓出送出流程無測試覆蓋，已抽進 `core.js` 補測。待辦：Pages 上線、測試 Sheet 實測、使用者手機實測 |
 | 3 | 未開始 | 定網址、部署 GitHub Pages、產生 QR、試行 |
 
 ### 0.2 第二期必須在真實 Sheet 實測的項目（本機 fake 驗不到）
@@ -72,7 +72,16 @@
 - `repo-scan` 會把 Web App 網址中的部署 ID（30 字以上）判為疑似 ID：需為前端設定檔加明確的例外規則（只放行 `script.google.com/macros/s/…/exec` 格式），並補測試；Sheet ID 仍要擋。
 - §2 中被後續決定取代的舊列（判定類型、數值比對、品名推導、紀錄結構、規格資料「即時判定」）已標註，以 §2 後段與 spec 為準。
 
-### 0.6 接手檢查清單
+### 0.6 第二期已知事項（L2 建議，未處理）
+
+- `app.js` 的送出接線（queue-failed 分支、成功後更新表單、成功才補送）只有瀏覽器實測把關，無單元測試；邏輯本體已在 `core.js` 並有測試。
+- 後端若一直回 `ok:false` 加空 `errors:[]`，該筆會無限期留在佇列重送（設計上判為可重試，避免誤退）。目前後端不會這樣回；若日後出現，再加重試上限。
+- `safeFormUrl` 的 hostname 檢查是多餘防護（前段已擋），沒有專屬測試。
+- 被退回訊息在補送成功後仍留在表單錯誤區，直到下次編輯（外觀問題）。
+- 「機台號碼無效」靠比對後端錯誤文字判斷；後端改文案會失效，建議日後後端回錯誤碼。
+- 改了 `web/` 的檔案後要跑 `npm run build:web`（更新 `web/logic.js` 與 `sw.js` 版本 hash），否則 verify 的 web-sync 會失敗。
+
+### 0.7 接手檢查清單
 
 1. 讀本文件 §0、§2、`docs/spec.md`、最新一期簡報。
 2. 在 worktree 執行 `npm run verify`，確認 `pass: true`。
