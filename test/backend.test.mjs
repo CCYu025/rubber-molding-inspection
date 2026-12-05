@@ -93,7 +93,7 @@ test('A4b：人員新增一列即出現，改 N 即消失，舊紀錄不受影�
   assert.equal(env.records.rows[1][3], '測試甲');
   assert.equal(post(env, goodInput({ recordId: uid('223e4567') })).ok, false);
 });
-test('doGet：缺 SPEC_SHEET_ID 時回錯誤而非例外', () => {
+test('doGet：SPEC_SHEET_ID 為空且綁定試算表沒有規格分頁時回錯誤而非例外', () => {
   const env = makeEnv({ props: { SPEC_SHEET_ID: '' } });
   assert.equal(get(env, { action: 'init', m: 'H2' }).ok, false);
 });
@@ -513,4 +513,113 @@ test('fake：getLastRow 忽略尾端全空白列', () => {
   assert.equal(post(env, goodInput()).ok, true);
   assert.equal(env.records.rows[1][0], GOOD_ID); // 寫在第 2 列，而非尾端空白列之後
   assert.equal(env.records.getLastRow(), 2);
+});
+
+// ---------- 2.1 期：規格來源 ----------
+test('規格來源：SPEC_SHEET_ID 沒設 → 讀綁定試算表的「品名規格」分頁，不呼叫 openById', () => {
+  const env = makeEnv({ specMode: 'active' });
+  const r = get(env, { action: 'init', m: 'H2' });
+  assert.equal(r.ok, true);
+  assert.equal(r.specs.length, 2);
+  assert.deepEqual(env.log.openById, []);
+});
+test('規格來源：SPEC_SHEET_ID 有值 → 照舊 openById（過渡期相容）', () => {
+  const env = makeEnv();
+  const r = get(env, { action: 'init', m: 'H2' });
+  assert.equal(r.ok, true);
+  assert.equal(env.log.openById.length, 1);
+});
+test('規格來源：預設分頁名稱為「品名規格」；SPEC_SHEET_NAME 可覆寫', () => {
+  const env = makeEnv({ specMode: 'active' });
+  assert.equal(get(env, { action: 'init', m: 'H2' }).ok, true);
+  env.specSheet.name = '別的名字';
+  assert.equal(get(env, { action: 'init', m: 'H2' }).ok, false);
+  env.props.SPEC_SHEET_NAME = '別的名字';
+  assert.equal(get(env, { action: 'init', m: 'H2' }).ok, true);
+});
+test('規格來源：綁定試算表沒有「品名規格」分頁 → 伺服器錯誤，log 寫明分頁名稱', () => {
+  const env = makeEnv({ specMode: 'active' });
+  env.active.sheets.splice(env.active.sheets.indexOf(env.specSheet), 1);
+  const r = get(env, { action: 'init', m: 'H2' });
+  assert.equal(r.ok, false);
+  assert.equal(r.error, '伺服器錯誤，請稍後再試');
+  assert.match(env.log.errors[0], /品名規格/);
+});
+test('setupSheets：不建立「品名規格」分頁，也不動既有的', () => {
+  const env = makeEnv();
+  env.active.sheets.length = 0;
+  env.ctx.setupSheets();
+  assert.equal(env.active.getSheetByName('品名規格'), null);
+  const env2 = makeEnv({ specMode: 'active' });
+  const before = JSON.stringify(env2.specSheet.rows);
+  env2.ctx.setupSheets();
+  assert.equal(JSON.stringify(env2.specSheet.rows), before);
+  assert.equal(env2.specSheet.writes, 0);
+});
+test('submit 在綁定試算表規格模式下照常寫入', () => {
+  const env = makeEnv({ specMode: 'active' });
+  env.records.rows[0] = HEADERS;
+  assert.equal(post(env, goodInput()).ok, true);
+  assert.equal(env.records.rows.length, 2);
+});
+
+// ---------- 2.1 期：init.recent ----------
+function recentRow(env, over = {}) {
+  const o = { ageMs: 2 * 60000, machine: 'H2', mold: 'M1', judgment: 'OK', ...over };
+  const row = new Array(18).fill('');
+  row[0] = o.id || uid('a' + Math.floor(Math.random() * 1e6).toString(16).padStart(7, '0').slice(0, 7));
+  row[1] = new Date(Date.now() - o.ageMs);
+  row[2] = o.machine; row[3] = '測試甲'; row[4] = '巡檢'; row[5] = o.mold; row[6] = 'ABC-1'; row[14] = o.judgment;
+  env.records.rows.push(row);
+}
+test('init.recent：沒有紀錄、只有標題列 → []', () => {
+  const env = makeEnv({ recordHeaders: HEADERS });
+  assert.deepEqual(get(env, { action: 'init', m: 'H2' }).recent, []);
+});
+test('init.recent：5 分鐘內同機台的紀錄（新到舊、同模號只取最新、最多 2 筆）', () => {
+  const env = makeEnv({ recordHeaders: HEADERS });
+  recentRow(env, { ageMs: 4 * 60000, mold: 'A' });
+  recentRow(env, { ageMs: 1 * 60000, mold: 'B' });
+  recentRow(env, { ageMs: 3 * 60000, mold: 'C' });
+  recentRow(env, { ageMs: 2 * 60000, mold: 'B' });
+  recentRow(env, { ageMs: 30 * 60000, mold: 'OLD' });
+  recentRow(env, { ageMs: 1 * 60000, mold: 'OTHER', machine: 'G1' });
+  const r = get(env, { action: 'init', m: 'h2' });
+  assert.equal(r.recent.length, 2);
+  assert.deepEqual(r.recent.map((x) => x.mold), ['B', 'C']);
+  assert.deepEqual(Object.keys(r.recent[0]).sort(), ['category', 'inspector', 'judgment', 'minutesAgo', 'mold', 'product']);
+  assert.equal(r.recent[0].minutesAgo, 1);
+});
+test('init.recent：只讀最後 300 列', () => {
+  const env = makeEnv({ recordHeaders: HEADERS });
+  recentRow(env, { ageMs: 60000, mold: 'FIRST' });
+  for (let i = 0; i < 300; i++) recentRow(env, { ageMs: 60 * 60000, mold: 'X' + i });
+  assert.equal(get(env, { action: 'init', m: 'H2' }).recent.length, 0); // 第一筆在 300 列之外
+  recentRow(env, { ageMs: 60000, mold: 'LAST' });
+  assert.deepEqual(get(env, { action: 'init', m: 'H2' }).recent.map((x) => x.mold), ['LAST']);
+});
+test('init.recent：讀「檢查紀錄」失敗（分頁不存在）→ recent: []，init 仍成功', () => {
+  const env = makeEnv({ recordHeaders: HEADERS });
+  env.active.sheets.splice(env.active.sheets.indexOf(env.records), 1);
+  const r = get(env, { action: 'init', m: 'H2' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.recent, []);
+});
+test('init.recent：讀取丟例外 → recent: []，init 仍成功，錯誤寫進 log', () => {
+  const env = makeEnv({ recordHeaders: HEADERS });
+  env.records.getRange = () => { throw new Error('boom'); };
+  recentRow(env);
+  const r = get(env, { action: 'init', m: 'H2' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.recent, []);
+  assert.match(env.log.errors.join('\n'), /boom/);
+});
+test('init.recent：submit 之後馬上 init 看得到那一筆；submit 行為不變（兩次同 ID 為 duplicate）', () => {
+  const env = makeEnv({ recordHeaders: HEADERS });
+  assert.equal(post(env, goodInput({ mold: 'zz-1' })).ok, true);
+  const r = get(env, { action: 'init', m: 'H2' });
+  assert.equal(r.recent.length, 1);
+  assert.equal(r.recent[0].mold, 'ZZ-1');
+  assert.equal(r.recent[0].inspector, '測試甲');
+  assert.equal(post(env, goodInput({ mold: 'zz-1' })).duplicate, true);
 });

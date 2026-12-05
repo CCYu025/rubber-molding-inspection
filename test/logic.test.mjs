@@ -338,3 +338,76 @@ test('latestSpecs：zh-TW 日期與上午／下午之間接受任何空白（含
   assert.equal(tsOf('  2026/12/4 下午 1:54:05  '), want);
   assert.equal(tsOf('  2026/12/04 13:54:05  '), want);
 });
+
+// ---------- findRecent（2.1 期） ----------
+const NOW_MS = Date.parse('2026-12-05T02:00:00Z');
+const recRow = (over = {}) => {
+  const o = { ageMs: 3 * 60000, machine: 'H2', inspector: '測試甲', category: '巡檢', mold: 'M1', product: 'ABC-1', judgment: 'OK', time: undefined, ...over };
+  const row = new Array(18).fill('');
+  row[1] = o.time !== undefined ? o.time : new Date(NOW_MS - o.ageMs);
+  row[2] = o.machine; row[3] = o.inspector; row[4] = o.category; row[5] = o.mold; row[6] = o.product; row[14] = o.judgment;
+  return row;
+};
+const FR = (rows, m = 'H2') => L.findRecent(rows, m, NOW_MS, L.RECENT_MINUTES);
+
+test('RECENT_MINUTES 為 5', () => { assert.equal(L.RECENT_MINUTES, 5); });
+test('findRecent：空陣列與非陣列回 []', () => {
+  assert.deepEqual(FR([]), []);
+  assert.deepEqual(FR(undefined), []);
+  assert.deepEqual(FR(null), []);
+});
+test('findRecent：5 分鐘內回傳完整欄位，minutesAgo 無條件捨去', () => {
+  const r = FR([recRow({ ageMs: 3 * 60000 + 59000 })]);
+  assert.deepEqual(r, [{ minutesAgo: 3, category: '巡檢', inspector: '測試甲', mold: 'M1', product: 'ABC-1', judgment: 'OK' }]);
+});
+test('findRecent：剛好 5 分鐘（含）算，超過 1 毫秒不算', () => {
+  assert.equal(FR([recRow({ ageMs: 5 * 60000 })]).length, 1);
+  assert.equal(FR([recRow({ ageMs: 5 * 60000 })])[0].minutesAgo, 5);
+  assert.equal(FR([recRow({ ageMs: 5 * 60000 + 1 })]).length, 0);
+  assert.equal(FR([recRow({ ageMs: 6 * 60000 })]).length, 0);
+});
+test('findRecent：未來時間 ≤ 1 分鐘算（minutesAgo 0），> 1 分鐘不算', () => {
+  const r = FR([recRow({ ageMs: -30000 })]);
+  assert.equal(r.length, 1);
+  assert.equal(r[0].minutesAgo, 0);
+  assert.equal(FR([recRow({ ageMs: -60000 })]).length, 1);
+  assert.equal(FR([recRow({ ageMs: -60001 })]).length, 0);
+});
+test('findRecent：伺服器時間不是 Date（字串、數字、空白、無效 Date）一律略過', () => {
+  const t = new Date(NOW_MS - 60000);
+  assert.equal(FR([recRow({ time: t.toISOString() }), recRow({ time: t.getTime() }), recRow({ time: '' }), recRow({ time: new Date('x') })]).length, 0);
+});
+test('findRecent：別台機台不算；機台大小寫與全形視為同台；數字機台', () => {
+  assert.equal(FR([recRow({ machine: 'G1' })]).length, 0);
+  assert.equal(FR([recRow({ machine: 'h2' })]).length, 1);
+  assert.equal(FR([recRow({ machine: 'Ｈ２' })]).length, 1);
+  assert.equal(FR([recRow({ machine: 61 })], '61').length, 1);
+});
+test('findRecent：同模號多筆只取最新一筆（大小寫、全形視為同模號）', () => {
+  const r = FR([recRow({ ageMs: 4 * 60000, mold: 'M1', judgment: 'NG' }), recRow({ ageMs: 1 * 60000, mold: 'ｍ1', judgment: 'OK' }), recRow({ ageMs: 2 * 60000, mold: 'M1' })]);
+  assert.equal(r.length, 1);
+  assert.equal(r[0].minutesAgo, 1);
+  assert.equal(r[0].judgment, 'OK');
+});
+test('findRecent：3 個模號只回 2 筆，新到舊', () => {
+  const r = FR([recRow({ ageMs: 4 * 60000, mold: 'A' }), recRow({ ageMs: 1 * 60000, mold: 'B' }), recRow({ ageMs: 2 * 60000, mold: 'C' })]);
+  assert.deepEqual(r.map((x) => x.mold), ['B', 'C']);
+});
+test('findRecent：同一時間以較後的列為準', () => {
+  const r = FR([recRow({ mold: 'A', inspector: '先' }), recRow({ mold: 'A', inspector: '後' })]);
+  assert.equal(r[0].inspector, '後');
+});
+test('findRecent：還原 escapeCell 的前導 \'', () => {
+  const r = FR([recRow({ mold: "'-12", inspector: "'=甲", product: "'+X", category: "'@y", judgment: 'OK' })]);
+  assert.equal(r[0].mold, '-12');
+  assert.equal(r[0].inspector, '=甲');
+  assert.equal(r[0].product, '+X');
+  assert.equal(r[0].category, '@y');
+  assert.equal(FR([recRow({ mold: "'ABC" })])[0].mold, "'ABC"); // 不是 escapeCell 造成的 ' 不動
+});
+test('findRecent：與 buildRecordRow 往返（escapeCell 後再還原）', () => {
+  const v = L.validateSubmission(input({ mold: '-5' }), ctx()).value;
+  const row = L.buildRecordRow(v, { lower: 1, upper: 2, timestamp: '2026-12-03T01:00:00.000Z' }, new Date(NOW_MS - 60000));
+  assert.equal(row[5], "'-5");
+  assert.equal(FR([row])[0].mold, '-5');
+});

@@ -2,16 +2,19 @@
  * 橡膠成型檢查紀錄表：Apps Script Web App 後端。
  * 綁定在「紀錄 Sheet」。邏輯來自 Logic.gs（InspectionLogic）。
  *
+ * 品名規格預設放在同一份試算表的「品名規格」分頁（Google 表單「新增品名與規格」的回覆目的地）。
+ *
  * Script Properties：
- *   SPEC_SHEET_ID    規格 Sheet 的檔案 ID（必填）
- *   SPEC_SHEET_NAME  規格分頁名稱（選填，預設「表單回覆 1」）
- *   FORM_URL         「新增品名與規格」表單連結（選填）
+ *   SPEC_SHEET_ID    選填；有值才改讀另一份試算表（過渡期相容）。沒值就讀綁定的這份試算表
+ *   SPEC_SHEET_NAME  選填；規格分頁名稱，預設「品名規格」
+ *   FORM_URL         選填；「新增品名與規格」表單連結
  */
 
 var SHEET_RECORDS = '檢查紀錄';
 var SHEET_MACHINES = '機台清單';
 var SHEET_PEOPLE = '人員';
-var DEFAULT_SPEC_SHEET_NAME = '表單回覆 1';
+var DEFAULT_SPEC_SHEET_NAME = '品名規格';
+var RECENT_SCAN_ROWS = 300; // 最近紀錄只讀「檢查紀錄」最後這麼多列
 var LOCK_WAIT_MS = 10000;
 // 「檢查紀錄」的文字欄（1 起算）：紀錄ID、機台、檢查人員、檢驗類別、模號、品名、外觀檢查、判定、異常內容、改善處置措施、用戶端時間
 var TEXT_COLUMNS = [1, 3, 4, 5, 6, 7, 14, 15, 16, 17, 18];
@@ -61,10 +64,27 @@ function readInspectors_() {
 
 function readSpecs_() {
   var id = prop_('SPEC_SHEET_ID', '');
-  if (!id) throw new Error('尚未設定 SPEC_SHEET_ID');
-  var sheet = SpreadsheetApp.openById(id).getSheetByName(prop_('SPEC_SHEET_NAME', DEFAULT_SPEC_SHEET_NAME));
-  if (!sheet) throw new Error('找不到規格分頁');
+  var ss = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
+  var name = prop_('SPEC_SHEET_NAME', DEFAULT_SPEC_SHEET_NAME);
+  var sheet = ss.getSheetByName(name);
+  if (!sheet) throw new Error('找不到規格分頁「' + name + '」');
   return InspectionLogic.latestSpecs(dataRows_(sheet));
+}
+
+// 最近 5 分鐘內的紀錄提醒。任何失敗都回空陣列，不影響 init。
+function readRecent_(machine) {
+  try {
+    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_RECORDS);
+    if (!sheet) return [];
+    var last = sheet.getLastRow();
+    if (last < 2) return [];
+    var first = Math.max(2, last - RECENT_SCAN_ROWS + 1);
+    var rows = sheet.getRange(first, 1, last - first + 1, InspectionLogic.RECORD_HEADERS.length).getValues();
+    return InspectionLogic.findRecent(rows, machine, Date.now(), InspectionLogic.RECENT_MINUTES);
+  } catch (err) {
+    console.error(String(err && err.stack ? err.stack : err));
+    return [];
+  }
 }
 
 function setupSheets() {
@@ -111,7 +131,8 @@ function doGet(e) {
       inspectors: inspectors,
       specs: list,
       skipped: specResult.skipped,
-      formUrl: prop_('FORM_URL', '')
+      formUrl: prop_('FORM_URL', ''),
+      recent: readRecent_(machine)
     });
   } catch (err) {
     console.error(String(err && err.stack ? err.stack : err));
