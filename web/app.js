@@ -538,7 +538,6 @@
     bindPicker();
     $('screen-form').addEventListener('submit', function (ev) { ev.preventDefault(); });
     $('btn-submit').addEventListener('click', onSubmit);
-    $('btn-again').addEventListener('click', onAgain);
     $('spec-add').addEventListener('click', function () { enterSpecAdd(); });
     bindSpecScreen();
     $('btn-retry').addEventListener('click', function () { start(); });
@@ -617,21 +616,6 @@
     $('done-headline').textContent = Core.doneHeadline(S.machine, payload.category, queued);
     showScreen('screen-done');
     stamp.focus({ preventScroll: true });
-  }
-
-  function onAgain() {
-    S.staleProduct = '';
-    clearAllErrors();
-    renderTempPlaceholders();
-    syncInputsFromForm();
-    renderMissing();
-    $('recent-box').hidden = true; // 使用者主動再填，不再提醒
-    showScreen('screen-form');
-    var mold = $('f-mold');
-    mold.scrollIntoView({ block: 'center' });
-    mold.focus({ preventScroll: true });
-    mold.select();
-    scheduleDraft();
   }
 
   // ---------- 表單第一次顯示時：還原草稿、決定 5 分鐘提醒（之後不再變動）----------

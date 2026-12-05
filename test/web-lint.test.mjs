@@ -105,20 +105,44 @@ test('2.1 介面文字不得出現「更正」（index.html、app.js、core.js�
 });
 test('2.1 index.html 有完成畫面、提醒、新增品名連結與浮動提示的元件', () => {
   const html = read('index.html');
-  for (const id of ['recent-box', 'spec-add', 'done-stamp', 'done-summary', 'done-headline', 'btn-again', 'toast']) {
+  for (const id of ['recent-box', 'spec-add', 'done-stamp', 'done-summary', 'done-headline', 'toast']) {
     assert.ok(html.includes('id="' + id + '"'), id);
   }
   assert.match(html, /id="done-stamp"[^>]*tabindex="-1"/);
-  assert.match(html, /同機台另一副模具，再填一筆/);
+});
+test('2.4 完成畫面沒有「再填一筆」：btn-again、onAgain 與相關文字不存在；提醒說明為新文字', () => {
+  const html = read('index.html');
+  const app = read('app.js');
+  for (const [name, t] of [['index.html', html], ['app.js', app]]) {
+    assert.ok(!t.includes('btn-again'), name + ' 含 btn-again');
+    assert.ok(!t.includes('再填一筆'), name + ' 含「再填一筆」');
+    assert.ok(!t.includes('另一副模具'), name + ' 含「另一副模具」');
+    assert.ok(!t.includes('onAgain'), name + ' 含 onAgain');
+  }
+  assert.ok(!read('style.css').includes('btn-outline'), 'style.css 仍有 btn-outline');
+  assert.match(html, /<p class="recent-note">首模或補記，可直接填寫。<\/p>/);
+});
+test('2.4 app.js 送出成功路徑呼叫 Core.afterSuccess(', () => {
+  assert.ok(read('app.js').includes('Core.afterSuccess('));
+});
+test('2.4 #screen-done 內沒有 button、a 元素，app.js 沒有對完成畫面元件綁 click', () => {
+  const m = read('index.html').match(/<section id="screen-done"[\s\S]*?<\/section>/);
+  assert.ok(m, '找不到 #screen-done');
+  assert.ok(!/<button/i.test(m[0]), '#screen-done 含 <button');
+  assert.ok(!/<a[\s>]/i.test(m[0]), '#screen-done 含 <a');
+  for (const line of read('app.js').split('\n')) {
+    if (!line.includes("addEventListener('click'")) continue;
+    for (const id of ['done-stamp', 'done-summary', 'done-headline', 'done-small']) {
+      assert.ok(!line.includes(id), id + ' 綁了 click：' + line.trim());
+    }
+  }
 });
 test('2.1 style.css：完成畫面（無底部列）的浮動提示貼近底部且保留 safe-area', () => {
   assert.match(read('style.css'), /\.toast\.no-bar\s*\{[^}]*bottom:\s*calc\(8px \+ env\(safe-area-inset-bottom\)\)/);
   assert.match(read('app.js'), /classList\.toggle\('no-bar'/);
 });
-test('2.1 style.css：次要按鈕高 56、外框 1px；提醒不用藍紅黃；浮動提示 fixed', () => {
+test('2.1 style.css：提醒不用藍紅黃；浮動提示 fixed', () => {
   const css = read('style.css');
-  assert.match(css, /\.btn-outline\s*\{[^}]*height:\s*56px[^}]*1px solid var\(--in-line\)/);
-  assert.match(css, /\.btn-outline\s*\{[^}]*margin-top:\s*20px/);
   const recent = css.match(/\.recent\s*\{[^}]*\}/)[0];
   assert.ok(!/--select|--ng|--offline/.test(recent));
   assert.match(css, /\.toast\s*\{[^}]*position:\s*fixed/);
