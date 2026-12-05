@@ -579,3 +579,62 @@ test('latestSpecs：第 5 欄（登錄人員）不影響；表單的 Twg-12h8 �
   assert.equal(r.specs['TWG-12H8'].lower, 1.1);
   assert.equal(r.skipped.length, 0);
 });
+
+// ---------- 2.3 期：naturalCompare、recentProducts ----------
+const sortNat = (a) => [...a].sort(L.naturalCompare);
+test('naturalCompare：A20 在 A100 前；TEST 在 TEST-A100 前；大小寫不影響；純字母', () => {
+  assert.ok(L.naturalCompare('A20', 'A100') < 0);
+  assert.ok(L.naturalCompare('A100', 'A20') > 0);
+  assert.ok(L.naturalCompare('TEST', 'TEST-A100') < 0);
+  assert.ok(L.naturalCompare('test-a20', 'TEST-A100') < 0);
+  assert.equal(L.naturalCompare('abc', 'ABC') === 0 || Math.abs(L.naturalCompare('abc', 'ABC')) === 1, true);
+  assert.ok(L.naturalCompare('ABC', 'ABD') < 0);
+  assert.ok(L.naturalCompare('B', 'a') > 0);
+  assert.equal(L.naturalCompare('X1', 'X1'), 0);
+  assert.deepEqual(sortNat(['A100', 'A3', 'A20', 'B1', 'A3-2', 'a1']), ['a1', 'A3', 'A3-2', 'A20', 'A100', 'B1']);
+});
+test('naturalCompare：前導 0、全形數字、多段數字、非字串', () => {
+  assert.ok(L.naturalCompare('A02', 'A10') < 0);
+  assert.ok(L.naturalCompare('A１０', 'A9') > 0); // 全形先正規化
+  assert.ok(L.naturalCompare('X1-20', 'X1-100') < 0);
+  assert.ok(L.naturalCompare('X2-1', 'X10-1') < 0);
+  assert.doesNotThrow(() => L.naturalCompare(undefined, null));
+});
+
+function rpRow(over = {}) {
+  const row = new Array(18).fill('');
+  row[1] = over.time === undefined ? new Date('2026-12-05T01:00:00Z') : over.time;
+  row[2] = over.machine === undefined ? 'H2' : over.machine;
+  row[6] = over.product === undefined ? 'ABC-1' : over.product;
+  return row;
+}
+test('recentProducts：只取該機台，新到舊，不重複，限制筆數，不限時間窗', () => {
+  const rows = [
+    rpRow({ time: new Date('2026-01-01T00:00:00Z'), product: 'OLD-1' }),
+    rpRow({ time: new Date('2026-12-05T01:00:00Z'), product: 'P-1' }),
+    rpRow({ time: new Date('2026-12-05T02:00:00Z'), product: 'OTHER', machine: 'G1' }),
+    rpRow({ time: new Date('2026-12-05T03:00:00Z'), product: 'P-2' }),
+    rpRow({ time: new Date('2026-12-05T04:00:00Z'), product: 'p-1' }),
+    rpRow({ time: new Date('2026-12-05T05:00:00Z'), product: 'P-3' }),
+  ];
+  const r = L.recentProducts(rows, 'H2', 3);
+  assert.deepEqual(r.map((x) => x.product), ['P-3', 'p-1', 'P-2']);
+  assert.equal(r[0].timestamp, '2026-12-05T05:00:00.000Z');
+  assert.deepEqual(L.recentProducts(rows, 'H2', 10).map((x) => x.product), ['P-3', 'p-1', 'P-2', 'OLD-1']);
+  assert.deepEqual(L.recentProducts(rows, 'G1', 3).map((x) => x.product), ['OTHER']);
+  assert.equal(L.recentProducts(rows, 'H2', 1).length, 1);
+});
+test('recentProducts：機台大小寫與全形正規化；同一時間以較後的列為新', () => {
+  const t = new Date('2026-12-05T01:00:00Z');
+  const rows = [rpRow({ time: t, machine: 'ｈ２', product: 'A' }), rpRow({ time: t, machine: 'h2', product: 'B' })];
+  assert.deepEqual(L.recentProducts(rows, 'H2', 3).map((x) => x.product), ['B', 'A']);
+  assert.deepEqual(L.recentProducts(rows, 'ｈ２', 3).map((x) => x.product), ['B', 'A']);
+});
+test('recentProducts：空資料、壞列、無效時間、空品名、無效機台、公式跳脫還原', () => {
+  assert.deepEqual(L.recentProducts([], 'H2', 3), []);
+  assert.deepEqual(L.recentProducts(undefined, 'H2', 3), []);
+  assert.deepEqual(L.recentProducts([null, 'x', [], rpRow({ time: 'not-date' }), rpRow({ time: new Date('x') }), rpRow({ product: '  ' })], 'H2', 3), []);
+  assert.deepEqual(L.recentProducts([rpRow()], '???', 3), []);
+  assert.deepEqual(L.recentProducts([rpRow()], 'H2', 0), []);
+  assert.deepEqual(L.recentProducts([rpRow({ product: "'=1+1" })], 'H2', 3).map((x) => x.product), ['=1+1']);
+});

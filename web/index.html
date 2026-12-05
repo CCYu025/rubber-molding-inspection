@@ -28,7 +28,7 @@
   <ul id="rejected-list" class="rejected-list"></ul>
 </section>
 
-<main class="wrap">
+<main class="wrap" id="main-wrap">
   <section id="screen-loading" class="screen" aria-live="polite">
     <p class="big-msg">載入中…</p>
   </section>
@@ -69,16 +69,13 @@
 
       <div class="field" data-field="product">
         <div class="lbl-row">
-          <label class="lbl" for="f-product">品名</label>
+          <span class="lbl" id="lbl-product">品名</span>
           <button type="button" id="spec-add" class="spec-add">＋新增品名規格</button>
         </div>
-        <div class="combo">
-          <input id="f-product" class="ctl" type="text" role="combobox" aria-autocomplete="list"
-                 aria-expanded="false" aria-controls="product-list" autocomplete="off"
-                 autocapitalize="characters" spellcheck="false" placeholder="輸入文字搜尋品名">
-          <ul id="product-list" class="combo-list" role="listbox" aria-label="品名清單" hidden></ul>
-        </div>
-        <p class="hint" id="product-none" hidden><span>找不到品名？</span> <button type="button" id="spec-add-none" class="spec-add">＋新增品名規格</button></p>
+        <button type="button" id="f-product" class="ctl pick" aria-haspopup="dialog" aria-expanded="false" aria-labelledby="lbl-product f-product-text">
+          <span class="pick-text ph" id="f-product-text">點此選擇品名</span>
+          <span class="pick-arrow" aria-hidden="true">▾</span>
+        </button>
         <p class="err" role="alert" hidden></p>
       </div>
 
@@ -236,6 +233,22 @@
     <button type="button" class="btn-outline" id="btn-again">同機台另一副模具，再填一筆</button>
   </section>
 </main>
+
+<section id="screen-product" class="pp" role="dialog" aria-modal="true" aria-labelledby="pp-title" hidden>
+  <div class="pp-head">
+    <h2 class="pp-title" id="pp-title" tabindex="-1">選擇品名</h2>
+    <button type="button" class="pp-close" id="pp-close" aria-label="關閉">✕</button>
+  </div>
+  <div class="pp-search">
+    <input id="pp-q" class="pp-q" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off"
+           autocapitalize="off" spellcheck="false" aria-label="搜尋品名" placeholder="輸入文字縮小範圍">
+  </div>
+  <div class="pp-list" id="pp-list" role="listbox" aria-label="品名清單"></div>
+  <div class="pp-foot">
+    <span class="pp-foot-text">找不到？</span>
+    <button type="button" class="spec-add pp-add" id="pp-add">＋新增品名規格</button>
+  </div>
+</section>
 
 <div id="toast" class="toast" role="status" hidden>
   <span class="toast-text" id="toast-text"></span>

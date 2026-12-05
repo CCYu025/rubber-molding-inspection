@@ -851,3 +851,56 @@ test('2.2 addSpec：每次請求都重讀規格（兩次請求之間外部寫入
   assert.equal(w.ok, true);
   assert.deepEqual(w.warnings, ['厚度規格變動超過 20%']);
 });
+
+// ---------- 2.3 期：init.recentProducts ----------
+function productRow(env, over = {}) {
+  const o = { ageMs: 2 * 60000, machine: 'H2', product: 'ABC-1', ...over };
+  const row = new Array(18).fill('');
+  row[0] = uid('b' + Math.floor(Math.random() * 1e6).toString(16).padStart(7, '0').slice(0, 7));
+  row[1] = new Date(Date.now() - o.ageMs);
+  row[2] = o.machine; row[3] = '測試甲'; row[4] = '巡檢'; row[5] = 'M1'; row[6] = o.product; row[14] = 'OK';
+  env.records.rows.push(row);
+}
+test('init.recentProducts：沒有紀錄 → []', () => {
+  const env = makeEnv({ recordHeaders: HEADERS });
+  assert.deepEqual(get(env, { action: 'init', m: 'H2' }).recentProducts, []);
+});
+test('init.recentProducts：該機台最近的不重複品名，新到舊、最多 3 筆、不限 5 分鐘', () => {
+  const env = makeEnv({ recordHeaders: HEADERS });
+  productRow(env, { ageMs: 5 * 3600000, product: 'P-OLD' });
+  productRow(env, { ageMs: 4 * 3600000, product: 'P-A' });
+  productRow(env, { ageMs: 3 * 3600000, product: 'P-B' });
+  productRow(env, { ageMs: 2 * 3600000, product: 'P-OTHER', machine: 'G1' });
+  productRow(env, { ageMs: 1 * 3600000, product: 'p-a' });
+  productRow(env, { ageMs: 60000, product: 'P-C' });
+  const r = get(env, { action: 'init', m: 'h2' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.recentProducts.map((x) => x.product), ['P-C', 'p-a', 'P-B']);
+  assert.deepEqual(Object.keys(r.recentProducts[0]).sort(), ['product', 'timestamp']);
+  assert.ok(Number.isFinite(Date.parse(r.recentProducts[0].timestamp)));
+});
+test('init.recentProducts：分頁不存在 → []，init 與 recent 仍成功', () => {
+  const env = makeEnv({ recordHeaders: HEADERS });
+  env.active.sheets.splice(env.active.sheets.indexOf(env.records), 1);
+  const r = get(env, { action: 'init', m: 'H2' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.recentProducts, []);
+  assert.deepEqual(r.recent, []);
+});
+test('init.recentProducts：讀取丟例外 → []，init 其他欄位正常，錯誤寫進 log', () => {
+  const env = makeEnv({ recordHeaders: HEADERS });
+  env.records.getRange = () => { throw new Error('boom2'); };
+  productRow(env);
+  const r = get(env, { action: 'init', m: 'H2' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.recentProducts, []);
+  assert.deepEqual(r.recent, []);
+  assert.ok(r.inspectors.length > 0 && r.specs.length > 0);
+  assert.match(env.log.errors.join('\n'), /boom2/);
+});
+test('init.recentProducts：只讀最後 300 列', () => {
+  const env = makeEnv({ recordHeaders: HEADERS });
+  productRow(env, { ageMs: 60000, product: 'FIRST-P' });
+  for (let i = 0; i < 300; i++) productRow(env, { ageMs: 3600000, product: 'X-' + i, machine: 'G1' });
+  assert.deepEqual(get(env, { action: 'init', m: 'H2' }).recentProducts, []);
+});

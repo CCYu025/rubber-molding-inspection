@@ -29,8 +29,8 @@
     queue: null,
     submitting: false,
     lastTemps: { tempUpper: null, tempLower: null },
-    comboIndex: -1,
-    comboItems: [],
+    pick: null, // 品名全螢幕選單的狀態（null ＝ 沒開）
+    staleProduct: '', // 草稿或清單更新後「已不在清單」的品名（S.form.product 為空）
     confirmDelete: null,
     screen: '',
     shown: false,
@@ -237,7 +237,6 @@
 
   function syncInputsFromForm() {
     var f = S.form;
-    $('f-product').value = f.product;
     $('f-mold').value = f.mold;
     $('f-tempUpper').value = f.tempUpper;
     $('f-tempLower').value = f.tempLower;
@@ -247,8 +246,7 @@
     $('f-inspector').value = f.inspector;
     renderToggles();
     renderSpec();
-    closeCombo();
-    $('product-none').hidden = true;
+    renderProductButton();
   }
 
   // ---------- 錯誤顯示 ----------
@@ -339,94 +337,173 @@
     S.toastTimer = setTimeout(hideToast, TOAST_MS);
   }
 
-  // ---------- 品名 combobox ----------
-  function openCombo(query) {
-    var list = $('product-list');
-    var items = Core.searchProducts(S.init.specs, query);
-    S.comboItems = items;
-    S.comboIndex = -1;
-    list.textContent = '';
-    items.forEach(function (s, i) {
-      var li = el('li', '', s.product);
-      li.id = 'opt-' + i;
-      li.setAttribute('role', 'option');
-      li.setAttribute('aria-selected', 'false');
-      li.addEventListener('mousedown', function (ev) { ev.preventDefault(); });
-      li.addEventListener('click', function () { chooseProduct(s.product); });
-      list.appendChild(li);
-    });
-    list.hidden = items.length === 0;
-    $('f-product').setAttribute('aria-expanded', String(items.length > 0));
-    $('f-product').removeAttribute('aria-activedescendant');
-    renderNoProduct(query, items.length);
-  }
-
-  function closeCombo() {
-    $('product-list').hidden = true;
-    $('f-product').setAttribute('aria-expanded', 'false');
-    $('f-product').removeAttribute('aria-activedescendant');
-    S.comboIndex = -1;
-  }
-
-  // 搜尋無結果：顯示「找不到品名？」與新增按鈕（內容在 index.html）
-  function renderNoProduct(query, count) {
-    $('product-none').hidden = query.trim() === '' || count > 0;
+  // ---------- 品名全螢幕選單（2.3 期）----------
+  function renderProductButton() {
+    if (!S.init || !S.form) return;
+    var shown = S.form.product !== '' ? S.form.product : S.staleProduct;
+    var info = Core.productButtonText(shown, S.init.specs);
+    var t = $('f-product-text');
+    t.textContent = info.text;
+    t.classList.toggle('ph', info.placeholder);
+    t.classList.toggle('mono', !info.placeholder);
   }
 
   function chooseProduct(name) {
     S.form.product = name;
-    $('f-product').value = name;
-    closeCombo();
-    $('product-none').hidden = true;
+    S.staleProduct = '';
+    renderProductButton();
     clearError('product');
     renderSpec();
     onFormChanged();
   }
 
-  function moveCombo(delta) {
-    var n = S.comboItems.length;
-    if (n === 0) return;
-    S.comboIndex = (S.comboIndex + delta + n) % n;
-    Array.prototype.forEach.call($('product-list').children, function (li, i) {
-      li.setAttribute('aria-selected', String(i === S.comboIndex));
-    });
-    var cur = $('opt-' + S.comboIndex);
-    $('f-product').setAttribute('aria-activedescendant', 'opt-' + S.comboIndex);
-    if (cur) cur.scrollIntoView({ block: 'nearest' });
+  // 這台機台最近用過：後端 init.recentProducts ＋ 本機已送出或待送的紀錄
+  function pickRecent() {
+    var local = Core.loadLocalRecent(store, S.machine).map(function (e) { return { product: e.product, atMs: e.atMs }; });
+    return Core.mergeRecentProducts(S.init.recentProducts, local, S.init.specs, Core.RECENT_PRODUCTS_LIMIT);
   }
 
-  function bindCombo() {
-    var input = $('f-product');
-    input.addEventListener('input', function () {
-      var q = input.value;
-      var key = Logic.normalizeText(q);
-      var exact = S.init.specs.filter(function (s) { return Logic.normalizeText(s.product) === key; })[0];
-      S.form.product = exact && key !== '' ? exact.product : '';
-      openCombo(q);
-      renderSpec();
-      clearError('product');
-      onFormChanged();
+  function renderPicker() {
+    var p = S.pick;
+    if (!p) return;
+    var q = $('pp-q').value;
+    var data = Core.pickerItems(S.init.specs, q, p.recent);
+    var list = $('pp-list');
+    list.textContent = '';
+    var selKey = Logic.normalizeText(S.form.product);
+    if (data.empty) {
+      list.appendChild(el('p', 'pp-empty', q.trim() !== '' ? '找不到 ' + q.trim() : '目前沒有品名資料'));
+      return;
+    }
+    data.groups.forEach(function (g) {
+      var grp = el('div', 'pp-group');
+      grp.setAttribute('role', 'group');
+      var h = el('div', 'pp-gh', g.title);
+      h.id = 'pp-g-' + g.key;
+      grp.setAttribute('aria-labelledby', h.id);
+      grp.appendChild(h);
+      g.items.forEach(function (it) {
+        var row = el('div', 'pp-row');
+        row.setAttribute('role', 'option');
+        row.tabIndex = 0;
+        row.setAttribute('aria-selected', String(selKey !== '' && Logic.normalizeText(it.product) === selKey));
+        row.appendChild(el('span', 'pp-name mono', it.product));
+        row.appendChild(el('span', it.invalid ? 'pp-spec bad' : 'pp-spec', it.specText));
+        row.addEventListener('click', function () { onPickRow(it.product); });
+        row.addEventListener('keydown', function (ev) {
+          if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); onPickRow(it.product); }
+        });
+        grp.appendChild(row);
+      });
+      list.appendChild(grp);
     });
-    input.addEventListener('focus', function () { openCombo(input.value); });
-    input.addEventListener('blur', function () { closeCombo(); });
-    input.addEventListener('keydown', function (ev) {
-      if (ev.key === 'ArrowDown') {
-        ev.preventDefault();
-        if ($('product-list').hidden) openCombo(input.value);
-        moveCombo(1);
-      } else if (ev.key === 'ArrowUp') {
-        ev.preventDefault();
-        moveCombo(-1);
-      } else if (ev.key === 'Enter') {
-        if (S.comboIndex >= 0 && S.comboItems[S.comboIndex]) {
-          ev.preventDefault();
-          chooseProduct(S.comboItems[S.comboIndex].product);
-        } else {
-          ev.preventDefault();
-        }
-      } else if (ev.key === 'Escape') {
-        closeCombo();
-      }
+  }
+
+  // 容器高度＝可視區高度、頂端＝可視區位移（iOS 鍵盤開關時跟著變）
+  function layoutPicker() {
+    var sc = $('screen-product');
+    var vv = window.visualViewport;
+    sc.style.height = (vv ? vv.height : window.innerHeight) + 'px';
+    sc.style.top = (vv ? vv.offsetTop : 0) + 'px';
+  }
+
+  function setPickerBackdrop(on) {
+    ['hdr', 'rejected-panel', 'main-wrap', 'toast', 'bar', 'spec-bar'].forEach(function (id) {
+      var e = $(id);
+      if (!e) return;
+      if (on) e.setAttribute('inert', ''); else e.removeAttribute('inert');
+    });
+  }
+
+  function openPicker() {
+    if (S.pick || S.screen !== 'screen-form' || !S.init || !S.form) return;
+    var y = window.scrollY || 0;
+    S.pick = { leavingByCode: false, scrollY: y, recent: pickRecent() };
+    try { history.pushState({ screen: Core.PICK_SCREEN }, ''); } catch (e) { /* 不影響使用 */ }
+    // 鎖住 body 捲動（關閉時還原位置）
+    document.body.style.position = 'fixed';
+    document.body.style.top = (-y) + 'px';
+    document.body.style.left = '0';
+    document.body.style.right = '0';
+    setPickerBackdrop(true);
+    $('pp-q').value = '';
+    renderPicker();
+    $('screen-product').hidden = false;
+    layoutPicker();
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', layoutPicker);
+      window.visualViewport.addEventListener('scroll', layoutPicker);
+    }
+    window.addEventListener('resize', layoutPicker);
+    $('f-product').setAttribute('aria-expanded', 'true');
+    $('pp-list').scrollTop = 0;
+    var sel = $('pp-list').querySelector('[aria-selected="true"]');
+    if (sel) sel.scrollIntoView({ block: 'center' });
+    $('pp-title').focus({ preventScroll: true });
+  }
+
+  // 只收 UI（不動歷史）。opts.focus === false：不把焦點放回品名按鈕（接著要進新增畫面）
+  function closePicker(opts) {
+    var p = S.pick;
+    if (!p) return;
+    S.pick = null;
+    $('screen-product').hidden = true;
+    if (window.visualViewport) {
+      window.visualViewport.removeEventListener('resize', layoutPicker);
+      window.visualViewport.removeEventListener('scroll', layoutPicker);
+    }
+    window.removeEventListener('resize', layoutPicker);
+    document.body.style.position = '';
+    document.body.style.top = '';
+    document.body.style.left = '';
+    document.body.style.right = '';
+    setPickerBackdrop(false);
+    window.scrollTo(0, p.scrollY);
+    $('f-product').setAttribute('aria-expanded', 'false');
+    if (!opts || opts.focus !== false) $('f-product').focus({ preventScroll: true });
+  }
+
+  // 程式自己關閉（選了一列、✕、Esc）：先設旗標再 history.back()；popstate 看到選單開著就收起。
+  // 已在關閉中不會再 back（重入防護）。保險：popstate 沒有如期觸發時強制收起
+  function leavePickByCode() {
+    var p = S.pick;
+    if (!p) return;
+    var act = Core.pickNavLeave({ leavingByCode: p.leavingByCode });
+    p.leavingByCode = act.leavingByCode;
+    if (act.back) history.back();
+    setTimeout(function () {
+      if (S.pick === p) closePicker();
+    }, LEAVE_FALLBACK_MS);
+  }
+
+  function onPickRow(name) {
+    if (!S.pick || S.pick.leavingByCode) return;
+    chooseProduct(name);
+    leavePickByCode();
+  }
+
+  // 從選單進新增畫面：這一層歷史換成 specAdd（不再 push），關鍵字取搜尋框文字
+  function onPickAdd() {
+    if (!S.pick || S.pick.leavingByCode) return;
+    var kw = $('pp-q').value;
+    closePicker({ focus: false });
+    enterSpecAdd(false, kw, true);
+  }
+
+  function bindPicker() {
+    $('f-product').addEventListener('click', openPicker);
+    $('pp-close').addEventListener('click', leavePickByCode);
+    $('pp-add').addEventListener('click', onPickAdd);
+    $('pp-q').addEventListener('input', function () {
+      renderPicker();
+      $('pp-list').scrollTop = 0;
+    });
+    // Enter 只收鍵盤，不自動選唯一結果
+    $('pp-q').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); $('pp-q').blur(); }
+    });
+    $('screen-product').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') { ev.preventDefault(); leavePickByCode(); }
     });
   }
 
@@ -456,12 +533,11 @@
         onFormChanged();
       });
     });
-    bindCombo();
+    bindPicker();
     $('screen-form').addEventListener('submit', function (ev) { ev.preventDefault(); });
     $('btn-submit').addEventListener('click', onSubmit);
     $('btn-again').addEventListener('click', onAgain);
     $('spec-add').addEventListener('click', function () { enterSpecAdd(); });
-    $('spec-add-none').addEventListener('click', function () { enterSpecAdd(); });
     bindSpecScreen();
     $('btn-retry').addEventListener('click', function () { start(); });
     $('hdr-rejected').addEventListener('click', function () {
@@ -512,6 +588,7 @@
     }
     cancelDraftTimer();
     S.form = Core.afterSuccess(form, store, S.machine, undefined, now.getTime());
+    S.staleProduct = '';
     S.lastTemps = Core.lastTemps(store, S.machine);
     showDone(payload, r.kind === 'queued', now.getTime());
     if (r.kind === 'ok') flush();
@@ -541,6 +618,7 @@
   }
 
   function onAgain() {
+    S.staleProduct = '';
     clearAllErrors();
     renderTempPlaceholders();
     syncInputsFromForm();
@@ -570,8 +648,11 @@
   }
 
   function restoreDraft() {
+    var raw = Core.loadDraft(store, S.machine, Date.now()); // 不套清單：用來得知「已不在清單」的品名
+    if (!raw) return;
     var d = Core.loadDraft(store, S.machine, Date.now(), S.ctx);
     if (!d) return;
+    S.staleProduct = raw.product !== '' && d.product === '' ? raw.product : '';
     if (d.inspector === '' && S.form) d.inspector = S.form.inspector;
     S.form = d;
     renderInspectors();
@@ -616,13 +697,17 @@
   function pushSpecState() {
     try { history.pushState({ screen: 'specAdd' }, ''); } catch (e) { /* 不影響使用 */ }
   }
+  function replaceSpecState() {
+    try { history.replaceState({ screen: 'specAdd' }, ''); } catch (e) { /* 不影響使用 */ }
+  }
 
-  // 進入。fromForward：使用者用「前進」回到歷史中的新增畫面，此時不能再 pushState
-  function enterSpecAdd(fromForward) {
+  // 進入。fromForward：使用者用「前進」回到歷史中的新增畫面，此時不能再 pushState。
+  // keyword：預填品名（從選單進來時是搜尋框文字）。replace：從選單進來，把選單那一層歷史換成新增畫面（不再 push）
+  function enterSpecAdd(fromForward, keyword, replace) {
     if (S.screen !== 'screen-form' && !fromForward) return;
     if (S.screen === 'screen-spec') return;
     if (!S.init || !S.form) return;
-    var keyword = fromForward === true ? '' : $('f-product').value;
+    keyword = fromForward === true || typeof keyword !== 'string' ? '' : keyword;
     S.formScrollY = window.scrollY || 0;
     S.spec = {
       draft: Core.newSpecDraft(keyword, S.form.inspector),
@@ -636,7 +721,7 @@
       existingFromServer: null,
       confirming: false
     };
-    if (fromForward !== true) pushSpecState();
+    if (fromForward !== true) { if (replace === true) replaceSpecState(); else pushSpecState(); }
     showScreen('screen-spec');
     renderSpecInputs();
     renderSpecScreen();
@@ -647,7 +732,11 @@
     S.spec = null;
     showScreen('screen-form');
     window.scrollTo(0, S.formScrollY);
-    if (S.pendingToast) { showToast(S.pendingToast); S.pendingToast = ''; }
+    if (S.pendingToast) {
+      showToast(S.pendingToast);
+      S.pendingToast = '';
+      $('f-product').focus({ preventScroll: true }); // 新增成功：焦點放品名按鈕
+    }
   }
 
   // 程式自己離開：先設旗標再 history.back()；popstate 看到旗標就只回表單、不確認
@@ -664,6 +753,18 @@
   }
 
   function onPopState(ev) {
+    var st = ev && ev.state ? ev.state : null;
+    if (S.pick) {
+      var pa = Core.pickNavOnPop({ open: true, leavingByCode: S.pick.leavingByCode });
+      if (pa.close) closePicker();
+      return;
+    }
+    if (st && st.screen === Core.PICK_SCREEN) {
+      // 前進鍵回到選單那一層：不重新開啟，清掉
+      var fa = Core.pickNavOnPop({ open: false, target: st.screen });
+      if (fa.clean) { try { history.replaceState(null, ''); } catch (e) { /* 不影響使用 */ } }
+      return;
+    }
     if (S.screen !== 'screen-spec' || !S.spec) {
       if (ev && ev.state && ev.state.screen === 'specAdd' && S.screen === 'screen-form') enterSpecAdd(true);
       return;
@@ -844,13 +945,12 @@
     Core.saveCache(store, S.machine, S.init, Date.now());
     if (onScreen) {
       S.form.product = r.product;
-      $('f-product').value = r.product;
-      closeCombo();
-      $('product-none').hidden = true;
+      S.staleProduct = '';
       clearError('product');
       scheduleDraft();
     }
     renderSpec();
+    renderProductButton();
     renderMissing();
     if (onScreen) { S.pendingToast = r.toast; } else { showToast(r.toast); }
   }
@@ -948,11 +1048,13 @@
       Core.saveCache(store, S.machine, res, Date.now());
       applyInit(res, false, Date.now());
       if (S.form.product && !S.ctx.specs[Logic.normalizeText(S.form.product)]) {
+        S.staleProduct = S.form.product;
         S.form.product = '';
-        $('f-product').value = '';
         renderSpec();
         renderMissing();
       }
+      renderProductButton();
+      if (S.pick) { S.pick.recent = pickRecent(); renderPicker(); }
     } else if (kind === 'machine-error') {
       Core.dropCache(store, S.machine);
     }
@@ -1019,6 +1121,8 @@
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', function () { if (S.draftTimer !== null) saveDraftNow(); });
     registerWorker();
+    // 重新整理後 history.state 可能殘留 productPick／specAdd，清掉（不會重新開啟任何畫面）
+    try { if (Core.isStaleNavState(history.state)) history.replaceState(null, ''); } catch (e) { /* 不影響使用 */ }
     start();
   }
 

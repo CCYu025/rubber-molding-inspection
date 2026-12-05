@@ -1182,3 +1182,131 @@ test('applySpecResult：duplicate 沒有 spec → 用 payload；本機已有該�
   core.saveCache(s, 'H2', n.init, 1);
   assert.ok(core.loadCache(s, 'H2').init.specs.some((x) => x.product === 'BRAND-NEW'));
 });
+
+// ---------- 2.3 期：品名全螢幕選單 ----------
+const PSPECS = [
+  { product: 'A100', lower: 1.2, upper: 1.4, timestamp: '2026-12-01T00:00:00.000Z', invalid: false },
+  { product: 'A20', lower: 1.75, upper: 1.95, timestamp: '2026-12-01T00:00:00.000Z', invalid: false },
+  { product: 'TEST', lower: 2, upper: 3, timestamp: '2026-12-01T00:00:00.000Z', invalid: false },
+  { product: 'TEST-A100', lower: 3, upper: 2.5, timestamp: '2026-12-01T00:00:00.000Z', invalid: true },
+  { product: 'ZED-9', lower: 1, upper: 1.5, timestamp: '2026-12-01T00:00:00.000Z', invalid: false },
+];
+const names = (g) => g.items.map((i) => i.product);
+
+test('pickerItems：無搜尋字、有最近 → 最近組＋全部組（自然排序）；最近的在全部清單中照常出現', () => {
+  const r = core.pickerItems(PSPECS, '', ['ZED-9', 'a20']);
+  assert.equal(r.groups.length, 2);
+  assert.equal(r.groups[0].title, '這台機台最近用過');
+  assert.deepEqual(names(r.groups[0]), ['ZED-9', 'A20']);
+  assert.equal(r.groups[1].title, '全部品名（共 5 筆）');
+  assert.deepEqual(names(r.groups[1]), ['A20', 'A100', 'TEST', 'TEST-A100', 'ZED-9']);
+  assert.equal(r.count, 5);
+  assert.equal(r.empty, false);
+  assert.deepEqual(r.groups[1].items[0], { product: 'A20', specText: '1.75–1.95', invalid: false });
+});
+test('pickerItems：無搜尋字、無最近 → 只有全部組；空白搜尋字視為無搜尋字', () => {
+  for (const q of ['', '   ', undefined]) {
+    const r = core.pickerItems(PSPECS, q, []);
+    assert.equal(r.groups.length, 1);
+    assert.equal(r.groups[0].key, 'all');
+  }
+  assert.equal(core.pickerItems(PSPECS, '', undefined).groups.length, 1);
+});
+test('pickerItems：最近不在清單、重複者略過', () => {
+  const r = core.pickerItems(PSPECS, '', ['NOPE', 'A20', 'a20', { product: 'TEST' }, 5, null]);
+  assert.deepEqual(names(r.groups[0]), ['A20', 'TEST']);
+});
+test('pickerItems：有搜尋字、有結果 → 只有結果組「找到 N 筆」，不顯示最近用過；全形小寫正規化', () => {
+  const r = core.pickerItems(PSPECS, 'ａ1', ['ZED-9']);
+  assert.equal(r.groups.length, 1);
+  assert.equal(r.groups[0].title, '找到 2 筆');
+  assert.deepEqual(names(r.groups[0]), ['A100', 'TEST-A100']);
+  assert.equal(r.count, 2);
+  assert.equal(r.empty, false);
+});
+test('pickerItems：有搜尋字、無結果 → empty', () => {
+  const r = core.pickerItems(PSPECS, 'QQQ', ['ZED-9']);
+  assert.equal(r.empty, true);
+  assert.equal(r.count, 0);
+  assert.deepEqual(r.groups.map((g) => g.items.length), [0]);
+});
+test('pickerItems：規格無效者 invalid 並顯示「規格有誤」；超過 50 筆不截斷；沒有規格時 empty', () => {
+  const r = core.pickerItems(PSPECS, 'TEST-A', []);
+  assert.deepEqual(r.groups[0].items[0], { product: 'TEST-A100', specText: '規格有誤', invalid: true });
+  const many = Array.from({ length: 300 }, (_, i) => ({ product: 'P' + i, lower: 1, upper: 2 }));
+  assert.equal(core.pickerItems(many, 'P', []).groups[0].items.length, 300);
+  assert.equal(core.pickerItems(many, '', []).groups[0].items.length, 300);
+  assert.equal(core.pickerItems(many, '', []).groups[0].items[299].product, 'P299');
+  assert.equal(core.pickerItems([], '', []).empty, true);
+  assert.equal(core.pickerItems(undefined, 'x', []).empty, true);
+  assert.equal(core.pickerItems([{ product: 'Z', lower: 'a', upper: 2 }], '', []).groups[0].items[0].invalid, true);
+});
+
+test('mergeRecentProducts：去重、排除不在清單、本機較新在前、limit', () => {
+  const server = [
+    { product: 'A20', timestamp: '2026-12-05T01:00:00.000Z' },
+    { product: 'GONE', timestamp: '2026-12-05T02:00:00.000Z' },
+    { product: 'TEST', timestamp: '2026-12-05T00:30:00.000Z' },
+    { product: 'ZED-9', timestamp: '2026-12-04T00:00:00.000Z' },
+  ];
+  const local = [
+    { product: 'a100', atMs: Date.parse('2026-12-05T03:00:00.000Z') },
+    { product: 'ZED-9', atMs: Date.parse('2026-12-05T01:30:00.000Z') },
+  ];
+  assert.deepEqual(core.mergeRecentProducts(server, local, PSPECS, 3), ['A100', 'ZED-9', 'A20']);
+  assert.deepEqual(core.mergeRecentProducts(server, local, PSPECS, 2), ['A100', 'ZED-9']);
+  assert.deepEqual(core.mergeRecentProducts(server, local, PSPECS), ['A100', 'ZED-9', 'A20']);
+  assert.deepEqual(core.mergeRecentProducts(server, local, PSPECS, 10), ['A100', 'ZED-9', 'A20', 'TEST']);
+  assert.deepEqual(core.mergeRecentProducts(server, local, PSPECS, 0), []);
+});
+test('mergeRecentProducts：無時間者排後；壞資料略過；來源缺少', () => {
+  const r = core.mergeRecentProducts(
+    [{ product: 'TEST' }, { product: 'A20', timestamp: '2026-12-05T01:00:00.000Z' }, null, 'x', { product: 7 }],
+    [{ product: 'ZED-9' }, { product: 'A100', atMs: 5 }], PSPECS, 5);
+  assert.deepEqual(r, ['A20', 'A100', 'ZED-9', 'TEST']);
+  assert.deepEqual(core.mergeRecentProducts(undefined, undefined, PSPECS, 3), []);
+  assert.deepEqual(core.mergeRecentProducts([{ product: 'A20', timestamp: 't' }], null, [], 3), []);
+});
+test('mergeRecentProducts：同時間本機排在伺服器前', () => {
+  const t = '2026-12-05T01:00:00.000Z';
+  assert.deepEqual(core.mergeRecentProducts([{ product: 'A20', timestamp: t }], [{ product: 'TEST', atMs: Date.parse(t) }], PSPECS, 3), ['TEST', 'A20']);
+});
+
+test('productButtonText：空 → 提示；有且在清單 → 品名；不在清單 → 已不在清單且算缺漏', () => {
+  assert.deepEqual(core.productButtonText('', PSPECS), { text: '點此選擇品名', placeholder: true, missing: false });
+  assert.deepEqual(core.productButtonText(undefined, PSPECS), { text: '點此選擇品名', placeholder: true, missing: false });
+  assert.deepEqual(core.productButtonText('A20', PSPECS), { text: 'A20', placeholder: false, missing: false });
+  assert.deepEqual(core.productButtonText('a20', PSPECS), { text: 'a20', placeholder: false, missing: false });
+  assert.deepEqual(core.productButtonText('OLD-X', PSPECS), { text: 'OLD-X（已不在清單）', placeholder: false, missing: true });
+  assert.equal(core.productButtonText('A20', []).missing, true);
+});
+
+test('pickNavLeave：程式關閉一次 back；連呼三次只 back 一次', () => {
+  let st = { leavingByCode: false };
+  let backs = 0;
+  for (let i = 0; i < 3; i++) {
+    const a = core.pickNavLeave(st);
+    if (a.back) backs++;
+    st = { leavingByCode: a.leavingByCode };
+  }
+  assert.equal(backs, 1);
+  assert.deepEqual(core.pickNavLeave({}), { back: true, leavingByCode: true });
+  assert.deepEqual(core.pickNavLeave({ leavingByCode: true }), { back: false, leavingByCode: true });
+});
+test('pickNavOnPop：選單開著 → 直接關閉（返回鍵、程式關閉都一樣）；前進回到選單那層 → 不重開並清掉', () => {
+  assert.deepEqual(core.pickNavOnPop({ open: true, leavingByCode: false }), { close: true, leavingByCode: false });
+  assert.deepEqual(core.pickNavOnPop({ open: true, leavingByCode: true }), { close: true, leavingByCode: false });
+  const fwd = core.pickNavOnPop({ open: false, target: 'productPick' });
+  assert.equal(fwd.close, false);
+  assert.equal(fwd.reopen, false);
+  assert.equal(fwd.clean, true);
+  assert.deepEqual(core.pickNavOnPop({ open: false }), { close: false, reopen: false, clean: false, leavingByCode: false });
+  assert.equal(core.pickNavOnPop(undefined).close, false);
+  assert.equal(core.PICK_SCREEN, 'productPick');
+});
+test('isStaleNavState：重新整理後殘留的 productPick／specAdd 要清掉', () => {
+  assert.equal(core.isStaleNavState({ screen: 'productPick' }), true);
+  assert.equal(core.isStaleNavState({ screen: 'specAdd' }), true);
+  assert.equal(core.isStaleNavState(null), false);
+  assert.equal(core.isStaleNavState({ screen: 'x' }), false);
+});

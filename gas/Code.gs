@@ -16,6 +16,7 @@ var SHEET_RECORDS = '檢查紀錄';
 var SHEET_MACHINES = '機台清單';
 var SHEET_PEOPLE = '人員';
 var DEFAULT_SPEC_SHEET_NAME = '品名規格';
+var RECENT_PRODUCTS_MAX = 3; // init.recentProducts 最多幾筆
 var RECENT_SCAN_ROWS = 300; // 最近紀錄只讀「檢查紀錄」最後這麼多列
 var LOCK_WAIT_MS = 10000;
 var SHEET_SPEC_REQUESTS = '_specRequests'; // 隱藏分頁：addSpec 的 requestId 去重，第一次使用時自動建立
@@ -80,20 +81,38 @@ function readSpecs_() {
   return InspectionLogic.latestSpecs(dataRows_(specSheet_()));
 }
 
-// 最近 5 分鐘內的紀錄提醒。任何失敗都回空陣列，不影響 init。
-function readRecent_(machine) {
+// 讀「檢查紀錄」最後 RECENT_SCAN_ROWS 列。分頁不存在或沒有資料列回 []；讀取失敗會丟例外（由呼叫端接住）。
+function readRecentRows_() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_RECORDS);
+  if (!sheet) return [];
+  var last = sheet.getLastRow();
+  if (last < 2) return [];
+  var first = Math.max(2, last - RECENT_SCAN_ROWS + 1);
+  return sheet.getRange(first, 1, last - first + 1, InspectionLogic.RECORD_HEADERS.length).getValues();
+}
+
+// 最近 5 分鐘內的紀錄提醒（recent），以及這台機台最近用過的品名（recentProducts，2.3 期）。
+// 同一批資料；任何失敗都回空陣列，不影響 init。
+function readRecentInfo_(machine) {
+  var out = { recent: [], recentProducts: [] };
+  var rows;
   try {
-    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_RECORDS);
-    if (!sheet) return [];
-    var last = sheet.getLastRow();
-    if (last < 2) return [];
-    var first = Math.max(2, last - RECENT_SCAN_ROWS + 1);
-    var rows = sheet.getRange(first, 1, last - first + 1, InspectionLogic.RECORD_HEADERS.length).getValues();
-    return InspectionLogic.findRecent(rows, machine, Date.now(), InspectionLogic.RECENT_MINUTES);
+    rows = readRecentRows_();
   } catch (err) {
     console.error(String(err && err.stack ? err.stack : err));
-    return [];
+    return out;
   }
+  try {
+    out.recent = InspectionLogic.findRecent(rows, machine, Date.now(), InspectionLogic.RECENT_MINUTES);
+  } catch (err) {
+    console.error(String(err && err.stack ? err.stack : err));
+  }
+  try {
+    out.recentProducts = InspectionLogic.recentProducts(rows, machine, RECENT_PRODUCTS_MAX);
+  } catch (err) {
+    console.error(String(err && err.stack ? err.stack : err));
+  }
+  return out;
 }
 
 function setupSheets() {
@@ -131,6 +150,7 @@ function doGet(e) {
       return fail_('機台號碼無效或不在機台清單');
     }
     var inspectors = Array.from(readInspectors_());
+    var recentInfo = readRecentInfo_(machine);
     var specResult = readSpecs_();
     var specs = specResult.specs;
     var list = Object.keys(specs).map(function (k) { return specs[k]; });
@@ -141,7 +161,8 @@ function doGet(e) {
       specs: list,
       skipped: specResult.skipped,
       formUrl: prop_('FORM_URL', ''),
-      recent: readRecent_(machine)
+      recent: recentInfo.recent,
+      recentProducts: recentInfo.recentProducts
     });
   } catch (err) {
     console.error(String(err && err.stack ? err.stack : err));

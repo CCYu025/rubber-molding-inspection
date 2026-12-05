@@ -146,13 +146,12 @@ test('2.2 已移除 2.1 期的回到頁面重抓品名（app.js、core.js、inde
   assert.ok(!read('style.css').includes('toast-retry'));
   assert.ok(!/還沒看到新品名|無法更新清單/.test(read('app.js') + read('core.js')));
 });
-test('2.2 index.html：常駐與無結果提示都是站內 <button>，文字「＋新增品名規格」且無 ↗', () => {
+test('2.2 index.html：常駐新增品名連結是站內 <button>，文字「＋新增品名規格」且無 ↗（2.3 起選單內也有一顆）', () => {
   const html = read('index.html');
   assert.match(html, /<button[^>]*id="spec-add"[^>]*>＋新增品名規格<\/button>/);
-  assert.match(html, /<button[^>]*id="spec-add-none"[^>]*>＋新增品名規格<\/button>/);
-  assert.match(html, /找不到品名？/);
+  assert.match(html, /<button[^>]*id="pp-add"[^>]*>＋新增品名規格<\/button>/);
   assert.ok(!html.includes('↗'));
-  assert.ok(!/<a\b[^>]*id="spec-add/.test(html));
+  assert.ok(!/<a\b[^>]*id="(spec-add|pp-add)/.test(html));
 });
 test('2.2 index.html：新增畫面元件都存在', () => {
   const html = read('index.html');
@@ -215,4 +214,108 @@ test('2.2 app.js：leaveSpecByCode 只在 act.back 為真時 history.back()；�
   assert.match(js, /Core\.applySpecResult\(S\.init, S\.form\.product, res, payload, onScreen\)/);
   assert.match(js, /var here = S\.spec === sp && S\.screen === 'screen-spec' && !sp\.leavingByCode/);
   assert.match(js, /Core\.specAddCheck\(S\.spec\.draft, specSpecs\(\), S\.ctx\.inspectors, S\.spec\.existingFromServer\)/);
+});
+
+// ---------- 2.3 期：品名全螢幕選單 ----------
+function tag(html, id) {
+  const m = html.match(new RegExp('<(button|input|section|div|h2)\\b[^>]*\\bid="' + id + '"[^>]*>'));
+  assert.ok(m, id + ' 不存在');
+  return m[0];
+}
+test('2.3 index.html：#f-product 是 button 且有 aria-haspopup=dialog；舊 combobox 與 #product-list 已移除', () => {
+  const html = read('index.html');
+  const t = tag(html, 'f-product');
+  assert.match(t, /^<button\b/);
+  assert.match(t, /type="button"/);
+  assert.match(t, /aria-haspopup="dialog"/);
+  assert.match(t, /aria-expanded="false"/);
+  assert.ok(!html.includes('product-list'));
+  assert.ok(!html.includes('role="combobox"'));
+  assert.ok(!html.includes('product-none'));
+  assert.ok(!html.includes('spec-add-none'));
+  assert.ok(!/<label[^>]*for="f-product"/.test(html));
+  assert.match(html, /點此選擇品名/);
+});
+test('2.3 index.html：#screen-product 是 dialog、aria-modal、有標題與關閉鈕', () => {
+  const html = read('index.html');
+  const t = tag(html, 'screen-product');
+  assert.match(t, /role="dialog"/);
+  assert.match(t, /aria-modal="true"/);
+  assert.match(t, /aria-labelledby="pp-title"/);
+  assert.match(t, /\bhidden\b/);
+  assert.match(tag(html, 'pp-title'), /tabindex="-1"/);
+  const close = tag(html, 'pp-close');
+  assert.match(close, /aria-label="關閉"/);
+  assert.match(html, /選擇品名/);
+  assert.match(tag(html, 'pp-list'), /role="listbox"/);
+  assert.match(html, /找不到？/);
+  assert.match(html, /id="main-wrap"/);
+});
+test('2.3 index.html：搜尋框 type=search 且關閉自動修正、大寫、拼字檢查，enterkeyhint 有設', () => {
+  const t = tag(read('index.html'), 'pp-q');
+  assert.match(t, /type="search"/);
+  assert.match(t, /enterkeyhint="search"/);
+  assert.match(t, /autocomplete="off"/);
+  assert.match(t, /autocorrect="off"/);
+  assert.match(t, /autocapitalize="off"/);
+  assert.match(t, /spellcheck="false"/);
+  assert.match(t, /placeholder="輸入文字縮小範圍"/);
+});
+test('2.3 app.js：從選單進新增畫面用 replaceState（不 push）；選單開啟才 push productPick', () => {
+  const js = read('app.js');
+  assert.match(js, /history\.replaceState\(\{ screen: 'specAdd' \}/);
+  const add = js.slice(js.indexOf('function onPickAdd'), js.indexOf('function bindPicker'));
+  assert.match(add, /enterSpecAdd\(false, kw, true\)/);
+  assert.ok(!/pushState/.test(add));
+  assert.match(js, /pushState\(\{ screen: Core\.PICK_SCREEN \}/);
+  assert.match(js, /if \(replace === true\) replaceSpecState\(\); else pushSpecState\(\)/);
+});
+test('2.3 app.js：程式關閉選單只在 act.back 為真時 history.back()；popstate 與 Core.pickNav* 串接', () => {
+  const js = read('app.js');
+  const leave = js.slice(js.indexOf('function leavePickByCode'), js.indexOf('function onPickRow'));
+  assert.match(leave, /Core\.pickNavLeave/);
+  assert.match(leave, /if \(act\.back\) history\.back\(\)/);
+  assert.equal((leave.match(/history\.back\(\)/g) || []).length, 1);
+  assert.match(js, /Core\.pickNavOnPop\(\{ open: true/);
+  assert.match(js, /Core\.isStaleNavState\(history\.state\)/);
+});
+test('2.3 app.js：Enter 只 blur 不選；開啟時焦點不放搜尋框；不自動開選單；舊 combobox 函式已移除', () => {
+  const js = read('app.js');
+  const bind = js.slice(js.indexOf('function bindPicker'));
+  assert.match(bind, /ev\.key === 'Enter'[\s\S]*\$\('pp-q'\)\.blur\(\)/);
+  const open = js.slice(js.indexOf('function openPicker'), js.indexOf('function closePicker'));
+  assert.ok(!/pp-q'\)\.focus/.test(open));
+  assert.match(open, /pp-title'\)\.focus/);
+  assert.match(open, /\$\('pp-q'\)\.value = ''/);
+  const focus = js.slice(js.indexOf('function focusField'), js.indexOf('// 顯示一批錯誤'));
+  assert.ok(!/openPicker/.test(focus));
+  for (const w of ['openCombo', 'closeCombo', 'moveCombo', 'bindCombo', 'comboIndex', 'product-list']) {
+    assert.ok(!js.includes(w), 'app.js 仍含 ' + w);
+  }
+});
+test('2.3 app.js：鎖住 body 捲動並還原；visualViewport resize／scroll；inert', () => {
+  const js = read('app.js');
+  assert.match(js, /document\.body\.style\.position = 'fixed'/);
+  assert.match(js, /window\.scrollTo\(0, p\.scrollY\)/);
+  assert.match(js, /visualViewport\.addEventListener\('resize'/);
+  assert.match(js, /visualViewport\.addEventListener\('scroll'/);
+  assert.match(js, /vv\.offsetTop/);
+  assert.match(js, /setAttribute\('inert'/);
+});
+test('2.3 style.css：選單全螢幕、清單捲動、列高 60、關閉鈕 56、搜尋字級 ≥ 16、命中區', () => {
+  const css = read('style.css');
+  assert.match(css, /\.pp\s*\{[^}]*position:\s*fixed[^}]*height:\s*100dvh/);
+  assert.match(css, /\.pp-list\s*\{[^}]*flex:\s*1[^}]*overflow-y:\s*auto[^}]*overscroll-behavior:\s*contain/);
+  assert.match(css, /\.pp-row\s*\{[^}]*min-height:\s*60px/);
+  assert.match(css, /\.pp-close\s*\{[^}]*width:\s*56px;\s*height:\s*56px/);
+  const q = css.match(/\.pp-q\s*\{[^}]*\}/)[0];
+  assert.ok(Number(q.match(/font-size:\s*(\d+)px/)[1]) >= 16);
+  assert.match(css, /\.pp-add\s*\{[^}]*min-height:\s*56px/);
+  assert.match(css, /\.pp-row\[aria-selected="true"\]\s*\{[^}]*var\(--select\)/);
+  assert.match(css, /\.pp-name\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(css, /\.spec-add\s*\{[^}]*min-height:\s*44px/);
+  assert.ok(!css.includes('.combo'));
+});
+test('2.3 介面仍無「更正」', () => {
+  for (const f of ['index.html', 'app.js', 'core.js']) assert.ok(!read(f).includes('更正'), f);
 });
