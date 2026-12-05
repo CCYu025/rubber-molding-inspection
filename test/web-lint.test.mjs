@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
+import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 
 const webDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const read = (f) => readFileSync(join(webDir, f), 'utf8');
@@ -53,12 +55,38 @@ test('A-lint：web/*.js 中除 config.js 外不含網址字面值', () => {
     assert.ok(!/https?:\/\/[a-z]/i.test(read(f).replace(/\/\*[\s\S]*?\*\//g, '')), f);
   }
 });
+const runConfig = (hostname) => {
+  const window = {};
+  vm.runInNewContext(read('config.js'), { window, location: { hostname } });
+  return window.APP_CONFIG;
+};
 test('A-lint：config.js 的 apiUrl 是 https 的 Web App 網址，另有 requestTimeoutMs', () => {
-  const sandbox = { window: {} };
-  new Function('window', read('config.js'))(sandbox.window);
-  const c = sandbox.window.APP_CONFIG;
-  assert.match(c.apiUrl, /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/);
-  assert.equal(typeof c.requestTimeoutMs, 'number');
+  for (const h of ['127.0.0.1', 'localhost', 'ccyu025.github.io']) {
+    const c = runConfig(h);
+    assert.match(c.apiUrl, /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/);
+    assert.equal(c.requestTimeoutMs, 15000);
+  }
+});
+const sha = (s) => createHash('sha256').update(s).digest('hex').slice(0, 16);
+const TEST_HASH = '8c273c1dc4493268';
+const PROD_HASH = '899d961a3d9eec00';
+test('A-lint：config.js 本機 hostname 選測試網址、其餘（含偽裝）選正式網址（以雜湊釘住）', () => {
+  for (const h of ['127.0.0.1', 'localhost']) assert.equal(sha(runConfig(h).apiUrl), TEST_HASH, h);
+  for (const h of ['ccyu025.github.io', '', 'localhost.evil.com', '127.0.0.1.evil.com', 'evil-localhost']) {
+    assert.equal(sha(runConfig(h).apiUrl), PROD_HASH, JSON.stringify(h));
+  }
+});
+test('A-lint：config.js 含兩個不同的 /exec 網址，依 hostname 選擇（本機＝測試、其他＝正式）', () => {
+  const urls = read('config.js').match(/https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec/g);
+  assert.equal(new Set(urls).size, 2);
+  assert.match(read('config.js'), /location\.hostname/);
+  const a = runConfig('127.0.0.1').apiUrl;
+  const b = runConfig('localhost').apiUrl;
+  const c = runConfig('ccyu025.github.io').apiUrl;
+  assert.equal(a, b);
+  assert.notEqual(a, c);
+  assert.ok(urls.includes(a) && urls.includes(c));
+  assert.equal(runConfig('').apiUrl, c);
 });
 test('A-lint：index.html 載入順序 config、logic、core、app；viewport 與 lang 設定', () => {
   const html = read('index.html');
