@@ -122,6 +122,21 @@ test('2.4 完成畫面沒有「再填一筆」：btn-again、onAgain 與相關�
   assert.ok(!read('style.css').includes('btn-outline'), 'style.css 仍有 btn-outline');
   assert.match(html, /<p class="recent-note">首模或補記，可直接填寫。<\/p>/);
 });
+test('2.4 app.js 送出成功路徑呼叫 Core.afterSuccess(', () => {
+  assert.ok(read('app.js').includes('Core.afterSuccess('));
+});
+test('2.4 #screen-done 內沒有 button、a 元素，app.js 沒有對完成畫面元件綁 click', () => {
+  const m = read('index.html').match(/<section id="screen-done"[\s\S]*?<\/section>/);
+  assert.ok(m, '找不到 #screen-done');
+  assert.ok(!/<button/i.test(m[0]), '#screen-done 含 <button');
+  assert.ok(!/<a[\s>]/i.test(m[0]), '#screen-done 含 <a');
+  for (const line of read('app.js').split('\n')) {
+    if (!line.includes("addEventListener('click'")) continue;
+    for (const id of ['done-stamp', 'done-summary', 'done-headline', 'done-small']) {
+      assert.ok(!line.includes(id), id + ' 綁了 click：' + line.trim());
+    }
+  }
+});
 test('2.1 style.css：完成畫面（無底部列）的浮動提示貼近底部且保留 safe-area', () => {
   assert.match(read('style.css'), /\.toast\.no-bar\s*\{[^}]*bottom:\s*calc\(8px \+ env\(safe-area-inset-bottom\)\)/);
   assert.match(read('app.js'), /classList\.toggle\('no-bar'/);
