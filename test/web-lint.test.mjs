@@ -319,3 +319,16 @@ test('2.3 style.css：選單全螢幕、清單捲動、列高 60、關閉鈕 56�
 test('2.3 介面仍無「更正」', () => {
   for (const f of ['index.html', 'app.js', 'core.js']) assert.ok(!read(f).includes('更正'), f);
 });
+
+test('2.3 style.css：已不在清單（.missing）時按鈕文字可換行、按鈕可長高；app.js 套用該 class', () => {
+  const css = read('style.css');
+  assert.match(css, /\.pick\.stale\s*\{[^}]*height:\s*auto[^}]*min-height:\s*56px/);
+  const m = css.match(/\.pick-text\.missing\s*\{[^}]*\}/)[0];
+  assert.match(m, /white-space:\s*normal/);
+  assert.match(m, /overflow-wrap:\s*anywhere/);
+  assert.ok(!/nowrap|ellipsis/.test(m.replace('text-overflow: clip', '')));
+  const js = read('app.js');
+  assert.match(js, /classList\.toggle\('missing', info\.missing\)/);
+  assert.match(js, /classList\.toggle\('stale', info\.missing\)/);
+  assert.match(js, /Core\.reconcileProduct\(S\.form\.product, S\.staleProduct, S\.init\.specs\)/);
+});

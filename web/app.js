@@ -346,6 +346,8 @@
     t.textContent = info.text;
     t.classList.toggle('ph', info.placeholder);
     t.classList.toggle('mono', !info.placeholder);
+    t.classList.toggle('missing', info.missing);
+    $('f-product').classList.toggle('stale', info.missing);
   }
 
   function chooseProduct(name) {
@@ -1047,11 +1049,14 @@
     if (kind === 'ok') {
       Core.saveCache(store, S.machine, res, Date.now());
       applyInit(res, false, Date.now());
-      if (S.form.product && !S.ctx.specs[Logic.normalizeText(S.form.product)]) {
-        S.staleProduct = S.form.product;
-        S.form.product = '';
+      var rc = Core.reconcileProduct(S.form.product, S.staleProduct, S.init.specs);
+      S.form.product = rc.product;
+      S.staleProduct = rc.stale;
+      if (rc.changed) {
+        clearError('product');
         renderSpec();
         renderMissing();
+        scheduleDraft();
       }
       renderProductButton();
       if (S.pick) { S.pick.recent = pickRecent(); renderPicker(); }

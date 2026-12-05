@@ -871,6 +871,21 @@
     return { text: p, placeholder: false, missing: false };
   }
 
+  // 清單更新後對帳目前品名：已選的品名不在清單 → 移到 stale；stale 的品名又出現在清單 → 還原成清單中的寫法。
+  // 回 { product, stale, changed }
+  function reconcileProduct(product, stale, specs) {
+    var map = specsMap(specs);
+    var p = typeof product === 'string' ? product : '';
+    var st = typeof stale === 'string' ? stale : '';
+    if (p !== '') {
+      if (Object.prototype.hasOwnProperty.call(map, Logic.normalizeText(p))) return { product: p, stale: '', changed: false };
+      return { product: '', stale: p, changed: true };
+    }
+    var k = Logic.normalizeText(st);
+    if (k !== '' && Object.prototype.hasOwnProperty.call(map, k)) return { product: map[k].product, stale: '', changed: true };
+    return { product: '', stale: st, changed: false };
+  }
+
   // 選單的歷史與返回鍵（比照新增畫面）。state：{ leavingByCode, open, target }
   // 程式自己要關閉（選了一列、按 ✕、Esc）：設旗標並 history.back()；已在關閉中就不再 back（重入防護）
   function pickNavLeave(state) {
@@ -939,6 +954,7 @@
     pickerItems: pickerItems,
     mergeRecentProducts: mergeRecentProducts,
     productButtonText: productButtonText,
+    reconcileProduct: reconcileProduct,
     pickNavLeave: pickNavLeave,
     pickNavOnPop: pickNavOnPop,
     isStaleNavState: isStaleNavState,

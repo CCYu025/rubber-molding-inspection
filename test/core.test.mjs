@@ -1310,3 +1310,13 @@ test('isStaleNavState：重新整理後殘留的 productPick／specAdd 要清掉
   assert.equal(core.isStaleNavState(null), false);
   assert.equal(core.isStaleNavState({ screen: 'x' }), false);
 });
+
+test('reconcileProduct：已選品名被刪 → 移到 stale；stale 品名又出現 → 還原成清單寫法；其餘不變', () => {
+  assert.deepEqual(core.reconcileProduct('A20', '', PSPECS), { product: 'A20', stale: '', changed: false });
+  assert.deepEqual(core.reconcileProduct('GONE', '', PSPECS), { product: '', stale: 'GONE', changed: true });
+  assert.deepEqual(core.reconcileProduct('', 'a20', PSPECS), { product: 'A20', stale: '', changed: true });
+  assert.deepEqual(core.reconcileProduct('', 'ｚｅｄ-9', PSPECS), { product: 'ZED-9', stale: '', changed: true });
+  assert.deepEqual(core.reconcileProduct('', 'GONE', PSPECS), { product: '', stale: 'GONE', changed: false });
+  assert.deepEqual(core.reconcileProduct('', '', PSPECS), { product: '', stale: '', changed: false });
+  assert.deepEqual(core.reconcileProduct(undefined, undefined, undefined), { product: '', stale: '', changed: false });
+});
