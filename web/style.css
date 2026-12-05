@@ -188,8 +188,10 @@ select.ctl { appearance: auto; }
 .lbl-row .lbl { margin: 0; }
 .spec-add {
   display: inline-flex; align-items: center; min-height: 44px; margin-bottom: 6px; padding: 0 4px;
-  font-weight: 700; text-decoration: underline; white-space: nowrap;
+  font-size: 16px; font-weight: 700; text-decoration: underline; white-space: nowrap;
+  background: none; border: 0; color: var(--text); cursor: pointer;
 }
+#product-none .spec-add { margin-bottom: 0; }
 
 .stamp {
   background: var(--sec); border: 1px solid var(--sec-line); border-left: 6px solid var(--bar);
@@ -230,8 +232,40 @@ select.ctl { appearance: auto; }
 }
 .toast.no-bar { bottom: calc(8px + env(safe-area-inset-bottom)); }
 .toast-text { flex: 1 1 auto; min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
-.toast-retry {
-  flex: 0 0 auto; height: 56px; padding: 0 18px; background: var(--bar-text); color: var(--text);
-  border: 2px solid var(--bar-text); border-radius: 6px; font-size: 17px; font-weight: 700; cursor: pointer;
-}
 .toast :focus { outline-color: var(--bar-text); }
+
+/* ---------- 2.2 期：新增品名規格畫面 ---------- */
+.spec-h1 { font-size: 22px; margin: 0 0 4px; }
+.spec-lead { margin: 0 0 16px; }
+.spec-as { font-size: 15px; color: var(--text); }
+.spec-as b { font-family: var(--mono); font-size: 17px; }
+.spec-existing { margin: 0 0 18px; }
+.spec-existing-line { font-family: var(--mono); font-size: 18px; margin: 0 0 4px; overflow-wrap: anywhere; }
+.spec-confirm { margin: 12px 0 0; }
+.chk {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 0 8px;
+  background: transparent; border: 0; text-align: left; font-size: 17px; font-weight: 700; cursor: pointer;
+}
+.chk-box {
+  flex: 0 0 32px; width: 32px; height: 32px; border: 2px solid var(--in-line); border-radius: 4px; background: var(--in);
+  display: inline-flex; align-items: center; justify-content: center; color: #fff; font-size: 22px; line-height: 1;
+}
+.chk[aria-checked="true"] .chk-box { background: var(--select); border-color: var(--select); }
+.chk[aria-checked="true"] .chk-box::before { content: "\2713"; }
+.spec-change-warn { margin: 4px 0 0; font-weight: 700; }
+.spec-confirm.has-error .chk { border: 3px solid var(--ng); border-radius: 6px; }
+.spec-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0 0 18px; }
+.spec-pair .field { margin: 0; }
+.ctl-spec { height: 64px; font-size: 26px; text-align: center; min-width: 0; }
+.field.has-error .ctl-spec { border: 3px solid var(--ng); }
+
+.spec-bar-in { gap: 12px; }
+.bar-cancel {
+  flex: 0 0 120px; width: 120px; height: 56px; padding: 0; background: transparent; color: var(--bar-text);
+  border: 2px solid var(--bar-text); border-radius: 6px; font-size: 20px; font-weight: 700; cursor: pointer;
+}
+.bar-save { flex: 1 1 auto; min-width: 0; }
+.spec-discard { height: auto; flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; gap: 8px 12px; }
+.spec-discard-msg { flex: 1 0 100%; margin: 0; font-size: 18px; font-weight: 700; }
+.spec-discard .bar-cancel { flex: 1 1 0; width: auto; }
+.spec-discard .bar-save { flex: 1 1 0; min-width: 0; padding: 0 8px; }

@@ -19,6 +19,8 @@ export class FakeSheet {
     this.numberFormats = {}; // 欄號 -> 格式（任何 setNumberFormat 呼叫都會記錄）
     this.cellFormats = {}; // "列,欄" -> 格式（逐格；insertRowsAfter 新增的列沒有格式）
     this.maxRows = 1000;
+    this.maxCols = 26;
+    this.hidden = false;
     this.formatCalls = 0; // setNumberFormat 呼叫次數（Range 或 RangeList 各算 1 次）
     this.guard = null; // 由 createFakeGlobals 設定：{held, enforce, violations, calls}
   }
@@ -34,6 +36,13 @@ export class FakeSheet {
   }
   getName() { return this.name; }
   getMaxRows() { return Math.max(this.maxRows, this.rows.length); }
+  getMaxColumns() { return this.maxCols; }
+  insertColumnsAfter(pos, n) {
+    this.touch_('insertColumnsAfter', true);
+    this.maxCols += n;
+  }
+  hideSheet() { this.touch_('hideSheet', true); this.hidden = true; }
+  isSheetHidden() { return this.hidden; }
   insertRowsAfter(pos, n) {
     if (pos > this.getMaxRows()) throw new Error('insertRowsAfter 超出範圍');
     this.touch_('insertRowsAfter', true);
@@ -110,6 +119,10 @@ export class FakeSpreadsheet {
   getSheetByName(name) { return this.sheets.find((s) => s.name === name) || null; }
   insertSheet(name) {
     if (this.getSheetByName(name)) throw new Error('分頁已存在：' + name);
+    if (this.guard && this.guard.enforce && !this.guard.held) {
+      this.guard.violations.push('insertSheet');
+      throw new Error('未持有鎖就呼叫 insertSheet');
+    }
     const s = new FakeSheet(name);
     s.guard = this.guard;
     this.sheets.push(s);

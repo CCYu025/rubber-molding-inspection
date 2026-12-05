@@ -32,11 +32,16 @@
   var RECENT_MINUTES = 5;
   var RECENT_MAX_ITEMS = 2;
   var FUTURE_TOLERANCE_MS = 60 * 1000;
+  var SPEC_CHANGE_WARN_RATIO = 0.2;
+  var SPEC_MAX_UPPER = 50;
+  var SPEC_MAX_DECIMALS = 3;
+  var MAX_EXISTING_PRODUCT = 60;
 
   var UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   var ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/;
   var NUMBER_RE = /^-?\d+(\.\d+)?$/;
   var MACHINE_RE = /^[A-Z0-9]{1,8}$/;
+  var PRODUCT_RE = /^[A-Z0-9][A-Z0-9\-_.\/()]{0,39}$/;
 
   function hasOwn(obj, key) {
     return Object.prototype.hasOwnProperty.call(obj, key);
@@ -282,12 +287,133 @@
     return ms === null ? ts : new Date(ms);
   }
 
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+  // ISO 8601 → 台灣時間文字 YYYY-MM-DD HH:mm:ss（加 8 小時後以 UTC 欄位格式化，不依賴執行環境時區）。
+  // 無法解析時回原字串。
+  function clientTimeText(iso) {
+    var ms = typeof iso === 'string' ? Date.parse(iso) : NaN;
+    if (!isFinite(ms)) return iso;
+    var d = new Date(ms + 8 * 3600 * 1000);
+    return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate()) + ' ' +
+      pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()) + ':' + pad2(d.getUTCSeconds());
+  }
+
+  // 相對舊值變動是否超過 20%（嚴格大於；容許浮點誤差）
+  function ratioExceeds(oldV, newV) {
+    if (typeof oldV !== 'number' || typeof newV !== 'number' || !isFinite(oldV) || !isFinite(newV)) return false;
+    if (oldV === 0) return newV !== 0;
+    return Math.abs(newV - oldV) / Math.abs(oldV) > SPEC_CHANGE_WARN_RATIO + 1e-9;
+  }
+
+  // 上下限任一相對舊規格變動超過 20%
+  function specChangeExceeds(existing, lower, upper) {
+    if (!existing || typeof existing !== 'object') return false;
+    return ratioExceeds(existing.lower, lower) || ratioExceeds(existing.upper, upper);
+  }
+
+  function decimalsOk(n) {
+    return Math.round(n * Math.pow(10, SPEC_MAX_DECIMALS)) / Math.pow(10, SPEC_MAX_DECIMALS) === n;
+  }
+
+  /**
+   * 新增／更新品名規格的驗證。ctx：{ inspectors: Set, specs: {正規化品名: spec} }。
+   * 回傳 { ok, errors, value, existing, warnings }；existing 為已存在品名的最新規格（沒有則 null）。
+   */
+  function validateSpecAdd(input, ctx) {
+    var errors = [];
+    var value = {};
+    function err(field, message) { errors.push({ field: field, message: message }); }
+    ctx = ctx || {};
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+      return { ok: false, errors: [{ field: '', message: '資料格式錯誤' }], value: null, existing: null, warnings: [] };
+    }
+    var specs = ctx.specs || {};
+
+    if (typeof input.requestId === 'string' && UUID_V4.test(input.requestId)) {
+      value.requestId = input.requestId.toLowerCase();
+    } else {
+      err('requestId', '要求ID 格式錯誤');
+    }
+
+    // 品名
+    var product = normalizeText(input.product);
+    var exists = product !== '' && hasOwn(specs, product);
+    var existing = null;
+    if (exists) {
+      var sp = specs[product];
+      existing = { product: sp.product, lower: sp.lower, upper: sp.upper, timestamp: sp.timestamp };
+    }
+    if (exists) {
+      // 既有品名（可能是中文或含空白的舊品名）：不套 PRODUCT_RE
+      if (hasBadChars(product, false)) err('product', '品名含不允許的控制或不可見字元');
+      else if (product.length > MAX_EXISTING_PRODUCT) err('product', '品名長度不得超過 ' + MAX_EXISTING_PRODUCT + ' 字');
+      else value.product = product;
+    } else if (PRODUCT_RE.test(product)) {
+      value.product = product;
+    } else {
+      err('product', '品名只能用英數字與 - _ . / ( )，最多 40 字');
+    }
+
+    // 上下限
+    var lower = parseNumber(input.lower);
+    var upper = parseNumber(input.upper);
+    var lowerOk = false;
+    var upperOk = false;
+    if (lower === null) err('lower', '厚度下限必須為數字');
+    else if (!(lower > 0)) err('lower', '厚度下限必須大於 0');
+    else if (!decimalsOk(lower)) err('lower', '厚度下限最多 ' + SPEC_MAX_DECIMALS + ' 位小數');
+    else lowerOk = true;
+    if (upper === null) err('upper', '厚度上限必須為數字');
+    else if (!(upper > 0)) err('upper', '厚度上限必須大於 0');
+    else if (upper > SPEC_MAX_UPPER) err('upper', '厚度上限不得超過 ' + SPEC_MAX_UPPER);
+    else if (!decimalsOk(upper)) err('upper', '厚度上限最多 ' + SPEC_MAX_DECIMALS + ' 位小數');
+    else upperOk = true;
+    if (lowerOk && upperOk && !(lower < upper)) {
+      err('lower', '下限必須小於上限');
+      err('upper', '下限必須小於上限');
+    } else if (lowerOk && upperOk) {
+      value.lower = lower;
+      value.upper = upper;
+    }
+
+    // 登錄人員
+    if (typeof input.registrant === 'string' && ctx.inspectors && ctx.inspectors.has(input.registrant)) {
+      value.registrant = input.registrant;
+    } else {
+      err('registrant', '登錄人員不在啟用名單');
+    }
+
+    // 已存在品名需確認
+    if (exists && input.confirmUpdate !== true) {
+      err('confirmUpdate', '品名已存在，請確認更新規格');
+    }
+
+    var warnings = [];
+    if (exists && lowerOk && upperOk && specChangeExceeds(existing, lower, upper)) {
+      warnings.push('厚度規格變動超過 20%');
+    }
+    if (errors.length === 0) value.updated = exists;
+    return {
+      ok: errors.length === 0,
+      errors: errors,
+      value: errors.length === 0 ? value : null,
+      existing: existing,
+      warnings: warnings
+    };
+  }
+
+  // 「品名規格」分頁的一列：[伺服器時間, 品名, 下限, 上限, 登錄人員]
+  function buildSpecRow(value, serverTime) {
+    return [serverTime, value.product, value.lower, value.upper, value.registrant].map(escapeCell);
+  }
+
   function buildRecordRow(value, spec, serverTime) {
     var row = [
       value.recordId, serverTime, value.machine, value.inspector, value.category,
       value.mold, value.product, value.tempUpper, value.tempLower, value.thickness,
       spec.lower, spec.upper, specTime(spec.timestamp),
-      value.defects.join('、'), value.judgment, value.abnormal, value.measure, value.clientTime
+      value.defects.join('、'), value.judgment, value.abnormal, value.measure, clientTimeText(value.clientTime)
     ];
     return row.map(escapeCell);
   }
@@ -356,6 +482,12 @@
     parseNumber: parseNumber,
     latestSpecs: latestSpecs,
     validateSubmission: validateSubmission,
-    buildRecordRow: buildRecordRow
+    buildRecordRow: buildRecordRow,
+    clientTimeText: clientTimeText,
+    validateSpecAdd: validateSpecAdd,
+    buildSpecRow: buildSpecRow,
+    specChangeExceeds: specChangeExceeds,
+    PRODUCT_RE: PRODUCT_RE,
+    SPEC_CHANGE_WARN_RATIO: SPEC_CHANGE_WARN_RATIO
   };
 });

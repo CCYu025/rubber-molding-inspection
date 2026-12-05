@@ -70,7 +70,7 @@
       <div class="field" data-field="product">
         <div class="lbl-row">
           <label class="lbl" for="f-product">品名</label>
-          <a id="spec-add" class="spec-add" target="_blank" rel="noopener noreferrer" hidden>＋新增品名規格 ↗</a>
+          <button type="button" id="spec-add" class="spec-add">＋新增品名規格</button>
         </div>
         <div class="combo">
           <input id="f-product" class="ctl" type="text" role="combobox" aria-autocomplete="list"
@@ -78,7 +78,7 @@
                  autocapitalize="characters" spellcheck="false" placeholder="輸入文字搜尋品名">
           <ul id="product-list" class="combo-list" role="listbox" aria-label="品名清單" hidden></ul>
         </div>
-        <p class="hint" id="product-none" hidden></p>
+        <p class="hint" id="product-none" hidden><span>找不到品名？</span> <button type="button" id="spec-add-none" class="spec-add">＋新增品名規格</button></p>
         <p class="err" role="alert" hidden></p>
       </div>
 
@@ -160,6 +160,66 @@
     <p class="form-err" id="form-err" role="alert" hidden></p>
   </form>
 
+  <section id="screen-spec" class="screen" hidden aria-labelledby="spec-title">
+    <div id="spec-offline" hidden>
+      <section class="sec">
+        <h1 class="big-title">新增品名規格</h1>
+        <p class="big-msg">需要連線才能新增品名規格</p>
+        <button type="button" class="btn" id="btn-spec-offline-back">返回填寫</button>
+      </section>
+    </div>
+
+    <div id="spec-main">
+      <p class="form-err" id="spec-retry-msg" role="alert" hidden>不確定是否已儲存，請按重試（不會重複新增）</p>
+      <section class="sec">
+        <h1 class="spec-h1" id="spec-title">新增品名規格</h1>
+        <p class="hint spec-lead">儲存後立即可選。品名儲存前自動轉大寫、全形轉半形。</p>
+
+        <div class="field" data-sfield="product">
+          <label class="lbl" for="s-product">品名</label>
+          <input id="s-product" class="ctl mono" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          <p class="hint spec-as" id="s-product-as" hidden></p>
+          <p class="err" role="alert" hidden></p>
+        </div>
+
+        <section class="recent spec-existing" id="s-existing" hidden>
+          <h2 class="recent-title" id="s-existing-title"></h2>
+          <p class="spec-existing-line" id="s-existing-line"></p>
+          <p class="recent-note" id="s-existing-note">儲存後以新規格為準，舊紀錄的規格快照不受影響。</p>
+          <div class="field spec-confirm" data-sfield="confirmUpdate">
+            <button type="button" class="chk" id="s-confirm" role="checkbox" aria-checked="false">
+              <span class="chk-box" aria-hidden="true"></span>
+              <span class="chk-text">確認更新這個品名的規格</span>
+            </button>
+            <p class="spec-change-warn" id="s-warn" role="alert" hidden>變動超過 20%，請再確認數值</p>
+            <p class="err" role="alert" hidden></p>
+          </div>
+        </section>
+
+        <div class="spec-pair">
+          <div class="field" data-sfield="lower">
+            <label class="lbl" for="s-lower">厚度下限 mm</label>
+            <input id="s-lower" class="ctl ctl-spec mono" type="text" inputmode="decimal" autocomplete="off">
+            <p class="err" role="alert" hidden></p>
+          </div>
+          <div class="field" data-sfield="upper">
+            <label class="lbl" for="s-upper">厚度上限 mm</label>
+            <input id="s-upper" class="ctl ctl-spec mono" type="text" inputmode="decimal" autocomplete="off">
+            <p class="err" role="alert" hidden></p>
+          </div>
+        </div>
+
+        <div class="field" data-sfield="registrant">
+          <label class="lbl" for="s-registrant">登錄人員</label>
+          <select id="s-registrant" class="ctl"></select>
+          <p class="err" role="alert" hidden></p>
+        </div>
+
+        <p class="form-err" id="spec-err" role="alert" hidden></p>
+      </section>
+    </div>
+  </section>
+
   <section id="screen-done" class="screen" hidden>
     <div id="done-stamp" class="stamp" tabindex="-1">
       <div class="stamp-row">
@@ -179,13 +239,24 @@
 
 <div id="toast" class="toast" role="status" hidden>
   <span class="toast-text" id="toast-text"></span>
-  <button type="button" class="toast-retry" id="toast-retry" hidden>重新整理</button>
 </div>
 
 <div id="bar" class="bar" hidden>
   <div class="bar-in">
     <div class="bar-missing" id="bar-missing" aria-live="polite"></div>
     <button type="button" class="bar-send" id="btn-submit">送出</button>
+  </div>
+</div>
+
+<div id="spec-bar" class="bar" hidden>
+  <div class="bar-in spec-bar-in" id="spec-bar-main">
+    <button type="button" class="bar-cancel" id="btn-spec-cancel">取消</button>
+    <button type="button" class="bar-send bar-save" id="btn-spec-save">儲存品名規格</button>
+  </div>
+  <div class="bar-in spec-discard" id="spec-discard" role="alertdialog" aria-labelledby="spec-discard-msg" hidden>
+    <p class="spec-discard-msg" id="spec-discard-msg">已有內容，確定放棄？</p>
+    <button type="button" class="bar-cancel" id="btn-spec-discard">放棄</button>
+    <button type="button" class="bar-send bar-save" id="btn-spec-keep">繼續編輯</button>
   </div>
 </div>
 
