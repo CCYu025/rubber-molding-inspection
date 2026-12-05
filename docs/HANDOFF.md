@@ -14,6 +14,7 @@
 | 2 | ✅ 2026-12-05 合併（PR #5），Pages 已上線，待使用者手機實測 | `web/`（index、style、core、app、sw、config）、CI（verify、pages）、repo-scan 的 Web App 網址例外。L2 兩輪：第一輪抓出送出流程無測試覆蓋，已抽進 `core.js` 補測。網址 `https://ccyu025.github.io/rubber-molding-inspection/?m=H2` |
 | 2.1 | ✅ 2026-12-05 合併（PR #7）；測試後端版本 2 | 使用者實測回饋：完成畫面、5 分鐘重複提醒、常駐新增品名連結、規格分頁併入紀錄表。簡報：`docs/briefs/phase-2.1.md`；見 §0.8 |
 | 2.2 | ✅ 合併（PR #8，2026-12-05）；測試後端版本 3 | 系統內新增品名規格、用戶端時間改台灣時間。簡報：`docs/briefs/phase-2.2.md`；見 §0.9 |
+| 2.3 | 🔧 進行中（2026-12-05） | 品名改為全螢幕選單（iPhone 鍵盤擋住清單）。簡報：`docs/briefs/phase-2.3.md` |
 | 3 | 未開始 | 定網址、部署 GitHub Pages、產生 QR、試行 |
 
 ### 0.2 第二期必須在真實 Sheet 實測的項目（本機 fake 驗不到）
