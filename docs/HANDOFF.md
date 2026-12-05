@@ -142,7 +142,7 @@
 ### 0.12 2.5 期與試辦準備（2026-12-05）
 
 - 使用者回饋：移除提醒框的「首模、另一副模具或補記，可直接填寫。」整句。已移除；L1 通過（416）、L2 可合併（3 個突變全抓到）。
-- **GitHub Pages 部署曾失敗**：2.3、2.4 合併後的 pages 工作流程在 deploy-pages 步驟找不到 `github-pages` 產物（Found 0 artifact(s)），網站停在 2.2 版，使用者手機因此看到舊畫面。重跑 2.4 的部署即成功。Actions 註記 Node 20 動作被強制改用 Node 24，可能相關。**每次合併後要確認 pages 工作流程成功**（`gh run list --workflow pages.yml`），失敗就重跑。
+- **（2026-12-05 已修正：pages.yml 拆成 build／deploy 兩個 job，PR #13）** - **GitHub Pages 部署曾失敗**：2.3、2.4 合併後的 pages 工作流程在 deploy-pages 步驟找不到 `github-pages` 產物（Found 0 artifact(s)），網站停在 2.2 版，使用者手機因此看到舊畫面。重跑 2.4 的部署即成功。Actions 註記 Node 20 動作被強制改用 Node 24，可能相關。**每次合併後要確認 pages 工作流程成功**（`gh run list --workflow pages.yml`），失敗就重跑。
 - 前端快取：service worker 為網路優先，有網路時重新整理即取得新版。
 - 使用者規劃：以 2 區 8 台設備試辦。依配置圖（2026-11-13）2 區為 G8、G7、81、82、64、63、62、61，待使用者確認。試辦屬第三期：正式後端、正式機台與人員清單、品名規格來源、8 張 QR code。
 
