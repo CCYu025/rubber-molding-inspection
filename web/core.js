@@ -869,9 +869,9 @@
   }
 
   // 浮動提示：「已新增 XXX（1.10 – 1.30 mm）」；原本選了別的品名時加「，已改選」
-  function specToast(spec, updated, switched) {
+  function specToast(spec, updated, switched, reenabled) {
     var s = isObject(spec) ? spec : {};
-    return (updated ? '已更新 ' : '已新增 ') + str(s.product) + '（' + fmtMm(s.lower) + ' – ' + fmtMm(s.upper) + ' mm）' +
+    return (reenabled === true ? '已重新啟用 ' : (updated ? '已更新 ' : '已新增 ')) + str(s.product) + '（' + fmtMm(s.lower) + ' – ' + fmtMm(s.upper) + ' mm）' +
       (switched ? '，已改選' : '');
   }
 
@@ -909,7 +909,7 @@
     return {
       init: merged,
       product: select === true ? name : cur,
-      toast: specToast(entry, updated, switched)
+      toast: specToast(entry, updated, switched, res.reenabled === true)
     };
   }
 
@@ -1058,7 +1058,301 @@
 
   // 重新整理後 history.state 可能殘留 productPick／specAdd，啟動時要清掉
   function isStaleNavState(state) {
-    return isObject(state) && (state.screen === PICK_SCREEN || state.screen === 'specAdd' || state.screen === FORM_SCREEN);
+    return isObject(state) && (state.screen === PICK_SCREEN || state.screen === 'specAdd' || state.screen === FORM_SCREEN || isMgrNavScreen(state.screen));
+  }
+
+  // ---------- 3.4 期：品名規格管理 ----------
+  var MGR_SCREEN = 'specMgr';
+  var MGR_DETAIL_SCREEN = 'specMgrDetail';
+  var MGR_PANEL_SCREEN = 'specMgrPanel';
+
+  function isMgrNavScreen(name) {
+    return name === MGR_SCREEN || name === MGR_DETAIL_SCREEN || name === MGR_PANEL_SCREEN;
+  }
+
+  function fetchSpecList(fetchFn, apiUrl, timeoutMs) {
+    return requestJson(fetchFn, apiUrl + '?action=specList', { method: 'GET' }, timeoutMs);
+  }
+
+  // 'ok' | 'failed'
+  function classifySpecList(res) {
+    return isObject(res) && res.ok === true && Array.isArray(res.specs) ? 'ok' : 'failed';
+  }
+
+  function finiteOrNull(v) {
+    return typeof v === 'number' && isFinite(v) ? v : null;
+  }
+
+  // 整理後端回傳的完整清單：丟掉格式不對的項目，補齊欄位，品名自然排序
+  function normalizeCatalog(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).forEach(function (s) {
+      if (!isObject(s) || typeof s.product !== 'string' || s.product === '') return;
+      var lower = finiteOrNull(s.lower);
+      var upper = finiteOrNull(s.upper);
+      if (lower === null || upper === null) return;
+      var history = [];
+      (Array.isArray(s.history) ? s.history : []).forEach(function (h) {
+        if (!isObject(h)) return;
+        history.push({
+          timestamp: str(h.timestamp), lower: finiteOrNull(h.lower), upper: finiteOrNull(h.upper),
+          registrant: str(h.registrant), status: str(h.status)
+        });
+      });
+      out.push({
+        product: s.product, lower: lower, upper: upper, timestamp: str(s.timestamp), registrant: str(s.registrant),
+        disabled: s.disabled === true, invalid: s.invalid === true || lower >= upper, history: history
+      });
+    });
+    out.sort(function (a, b) { return Logic.naturalCompare(a.product, b.product); });
+    return out;
+  }
+
+  // 台灣時間（UTC+8）的月、日、時、分；無法解析回 null
+  function taipeiParts(ts) {
+    var ms = typeof ts === 'string' ? Date.parse(ts) : NaN;
+    if (!isFinite(ms)) return null;
+    var d = new Date(ms + 8 * 3600 * 1000);
+    return { m: d.getUTCMonth() + 1, d: d.getUTCDate(), hh: d.getUTCHours(), mm: d.getUTCMinutes() };
+  }
+  function p2(n) { return (n < 10 ? '0' : '') + n; }
+  function mdText(ts) {
+    var t = taipeiParts(ts);
+    return t ? t.m + '/' + t.d : '';
+  }
+  function mdHmText(ts) {
+    var t = taipeiParts(ts);
+    return t ? t.m + '/' + t.d + ' ' + p2(t.hh) + ':' + p2(t.mm) : '';
+  }
+
+  function rangeText(item) {
+    return specText(item);
+  }
+
+  // 管理清單分組。query：搜尋字（沿用品名選單的正規化與包含比對）。
+  // 回 { active:[{product, rangeText, dateText, invalid, disabled}], disabled:[…], activeTotal, disabledTotal, expandDisabled, empty }
+  // 搜尋時命中停用品名 → expandDisabled（停用區要展開）
+  function mgrGroups(catalog, query) {
+    var list = normalizeCatalog(catalog);
+    var q = Logic.normalizeText(typeof query === 'string' ? query : '');
+    var hit = list.filter(function (s) { return q === '' || Logic.normalizeText(s.product).indexOf(q) >= 0; });
+    function view(s) {
+      var t = rangeText(s);
+      return { product: s.product, rangeText: t, dateText: mdText(s.timestamp), invalid: t === '規格有誤', disabled: s.disabled };
+    }
+    var active = hit.filter(function (s) { return !s.disabled; }).map(view);
+    var disabled = hit.filter(function (s) { return s.disabled; }).map(view);
+    return {
+      active: active,
+      disabled: disabled,
+      activeTotal: list.filter(function (s) { return !s.disabled; }).length,
+      disabledTotal: list.filter(function (s) { return s.disabled; }).length,
+      expandDisabled: q !== '' && disabled.length > 0,
+      empty: hit.length === 0
+    };
+  }
+
+  function findCatalogItem(catalog, product) {
+    var k = Logic.normalizeText(typeof product === 'string' ? product : '');
+    if (k === '') return null;
+    var list = normalizeCatalog(catalog);
+    for (var i = 0; i < list.length; i++) if (Logic.normalizeText(list[i].product) === k) return list[i];
+    return null;
+  }
+
+  // 詳細頁的修改草稿：兩格預填目前值；requestId 每次開頁、或內容一變就換新
+  function newActionDraft(item, uuidFn) {
+    return { requestId: (uuidFn || newUuid)(), lower: fmtMm(item.lower), upper: fmtMm(item.upper) };
+  }
+
+  // 哪些格子和目前規格不同（輸入無法解析也算改過）。回 { lower, upper, any }
+  function specFieldChanges(item, draft) {
+    var d = isObject(draft) ? draft : {};
+    var lo = Logic.parseNumber(d.lower);
+    var up = Logic.parseNumber(d.upper);
+    var cl = lo === null || lo !== item.lower;
+    var cu = up === null || up !== item.upper;
+    return { lower: cl, upper: cu, any: cl || cu };
+  }
+
+  // 確認面板的差異列表：改過的在前。[{ field, label, changed, text }]
+  function specDiffLines(item, draft) {
+    var ch = specFieldChanges(item, draft);
+    var d = isObject(draft) ? draft : {};
+    function line(field, label, oldV, raw, changed) {
+      var nv = Logic.parseNumber(raw);
+      var shown = nv === null ? String(raw == null ? '' : raw).trim() : fmtMm(nv);
+      return {
+        field: field, label: label, changed: changed,
+        text: changed ? label + ' ' + fmtMm(oldV) + ' → ' + shown : label + ' ' + fmtMm(oldV) + '（不變）'
+      };
+    }
+    var lines = [
+      line('lower', '下限', item.lower, d.lower, ch.lower),
+      line('upper', '上限', item.upper, d.upper, ch.upper)
+    ];
+    return lines.filter(function (l) { return l.changed; }).concat(lines.filter(function (l) { return !l.changed; }));
+  }
+
+  // 「M/D HH:mm 由 ○○ 更新」；沒有登錄人員 → 「M/D HH:mm　人員未記錄」
+  function updatedByText(item) {
+    var when = mdHmText(item.timestamp);
+    return item.registrant !== '' ? when + ' 由 ' + item.registrant + ' 更新' : when + '　人員未記錄';
+  }
+
+  // 已停用橫幅：「已停用・M/D 由 ○○ 停用」
+  function disabledBannerText(item) {
+    var who = item.registrant !== '' ? ' 由 ' + item.registrant + ' 停用' : '（人員未記錄）';
+    return '已停用・' + mdText(item.timestamp) + who;
+  }
+
+  // 變更紀錄的一行：{ when, range, who, tag }；tag：停用列為「停用」，其他非空白的狀態原樣顯示，使用中為空字串
+  function historyLine(h) {
+    var lo = finiteOrNull(h.lower);
+    var up = finiteOrNull(h.upper);
+    return {
+      when: mdHmText(h.timestamp),
+      range: lo !== null && up !== null ? fmtMm(lo) + '–' + fmtMm(up) : '',
+      who: str(h.registrant) !== '' ? str(h.registrant) : '人員未記錄',
+      tag: str(h.status)
+    };
+  }
+
+  // 前端驗證（與後端同一套規則）。op：update｜enable（disable 不看上下限）。
+  // 回 [{ field, message }]（每欄一則，lower、upper 的順序）。item 為目前規格（含 disabled）
+  function specActionCheck(op, draft, item, inspectors, registrant) {
+    var d = isObject(draft) ? draft : {};
+    var sp = {};
+    sp[Logic.normalizeText(item.product)] = {
+      product: item.product, lower: item.lower, upper: item.upper, timestamp: item.timestamp,
+      disabled: item.disabled === true, registrant: item.registrant, invalid: item.invalid === true
+    };
+    var r = Logic.validateSpecAction({
+      requestId: DUMMY_ID, op: op, product: item.product, registrant: registrant, baseTimestamp: item.timestamp,
+      lower: d.lower, upper: d.upper
+    }, { inspectors: inspectors instanceof Set ? inspectors : new Set([registrant]), specs: sp });
+    var seen = {};
+    var out = [];
+    r.errors.forEach(function (e) {
+      if (e.field === 'requestId' || seen[e.field] === true) return;
+      seen[e.field] = true;
+      out.push(e);
+    });
+    return out;
+  }
+
+  function buildSpecActionPayload(op, item, draft, registrant) {
+    var p = {
+      action: 'specAction',
+      requestId: draft.requestId,
+      op: op,
+      product: item.product,
+      registrant: registrant,
+      baseTimestamp: item.timestamp
+    };
+    if (op !== 'disable') {
+      p.lower = numOrRaw(draft.lower);
+      p.upper = numOrRaw(draft.upper);
+    }
+    return p;
+  }
+
+  // specAction 回應分類：'ok' | 'stale'（規格已被別人更新）| 'rejected'（驗證錯誤等，有 errors）| 'retry'（網路錯誤、逾時、伺服器錯誤）
+  function classifySpecActionResponse(res) {
+    if (!isObject(res)) return 'retry';
+    if (res.ok === true) return 'ok';
+    if (res.ok === false && Array.isArray(res.errors) && res.errors.length > 0) {
+      return res.errors.some(function (e) { return isObject(e) && e.field === 'stale'; }) ? 'stale' : 'rejected';
+    }
+    return 'retry';
+  }
+
+  // 把驗證錯誤分成可標在欄位上的（lower、upper）和一般訊息
+  function partitionActionErrors(errors) {
+    var fields = {};
+    var general = [];
+    (Array.isArray(errors) ? errors : []).forEach(function (e) {
+      if (!isObject(e) || typeof e.message !== 'string' || e.message === '') return;
+      if (e.field === 'lower' || e.field === 'upper') { if (!fields[e.field]) fields[e.field] = e.message; }
+      else if (general.indexOf(e.message) < 0) general.push(e.message);
+    });
+    return { fields: fields, general: general };
+  }
+
+  var ACTION_TOAST = { update: '已更新 ', disable: '已停用 ', enable: '已重新啟用 ' };
+
+  // 修改、停用、重新啟用成功後：更新填表用的規格（init）與目前選的品名。
+  // 回 { init, product, clearedProduct, toast }；product 是填表目前該選的品名（被停用的就清成空字串）
+  function applySpecActionResult(init, formProduct, op, res, payload) {
+    var key = Logic.normalizeText(payload.product);
+    var cur = typeof formProduct === 'string' ? formProduct : '';
+    var name = str(payload.product);
+    var nextInit = init;
+    var cleared = false;
+    var toast;
+    if (op === 'disable') {
+      var specs = (isObject(init) && Array.isArray(init.specs) ? init.specs : []).filter(function (s) {
+        return !(isObject(s) && typeof s.product === 'string' && Logic.normalizeText(s.product) === key);
+      });
+      nextInit = isObject(init) ? Object.assign({}, init, { specs: specs }) : init;
+      cleared = cur !== '' && Logic.normalizeText(cur) === key;
+      toast = cleared ? name + ' 已停用，請重新選擇品名' : '已停用 ' + name;
+    } else {
+      var spec = isObject(res) && isObject(res.spec) ? res.spec : {
+        product: key, lower: payload.lower, upper: payload.upper, timestamp: new Date().toISOString()
+      };
+      var merged = mergeSpec(init, spec);
+      if (merged !== init) nextInit = merged;
+      var entry = buildCtx(nextInit).specs[key] || spec;
+      toast = ACTION_TOAST[op] + name + '（' + fmtMm(entry.lower) + ' – ' + fmtMm(entry.upper) + ' mm）';
+    }
+    return { init: nextInit, product: cleared ? '' : cur, clearedProduct: cleared, toast: toast };
+  }
+
+  // 管理畫面的歷史與返回鍵（純函式，app.js 只負責執行）。
+  // state：{ view: 'list'|'detail', panel: bool（確認面板開著）, dirty: bool（詳細頁有未儲存修改）}
+  // 使用者按返回鍵（歷史已退一層）：
+  //   面板開著 → 關面板（等同取消）；詳細頁有未儲存修改 → 補回歷史並問「放棄修改？」；詳細頁 → 回清單；清單 → 離開管理畫面回填寫頁
+  function mgrNavOnPop(state) {
+    var st = isObject(state) ? state : {};
+    if (st.panel === true) return { action: 'closePanel' };
+    if (st.view === 'detail') {
+      if (st.dirty === true) return { action: 'confirmDiscard', push: true };
+      return { action: 'toList' };
+    }
+    return { action: 'exit' };
+  }
+
+  // 歷史層級：填寫頁 0、清單 1、詳細頁 2、面板 3；其他（含沒有狀態）-1
+  function mgrLayerDepth(screenName) {
+    return screenName === FORM_SCREEN ? 0 : screenName === MGR_SCREEN ? 1 : screenName === MGR_DETAIL_SCREEN ? 2 : screenName === MGR_PANEL_SCREEN ? 3 : -1;
+  }
+
+  // popstate 是「退一層」還是「前進鍵」：落點層級大於等於目前畫面的層級 → 前進（呼叫端要立刻退回去，不顯示任何東西）
+  // state：{ view, panel }；landed：popstate 落點的 history.state.screen
+  function mgrPopKind(state, landed) {
+    var st = isObject(state) ? state : {};
+    var cur = st.panel === true ? 3 : (st.view === 'detail' ? 2 : 1);
+    var d = mgrLayerDepth(landed);
+    return d >= cur ? 'forward' : 'back';
+  }
+
+  // 程式自己要退一層歷史（儲存成功、〔取消〕等）：已有退一層在進行就不再 back（重入防護）
+  function mgrNavLeave(state) {
+    if (isObject(state) && state.pending === true) return { back: false, pending: true };
+    return { back: true, pending: true };
+  }
+
+  // 進入管理畫面的入口狀態：離線 → 顯示「需要連線」
+  function mgrEntryState(online) {
+    return online === false ? 'offline' : 'loading';
+  }
+
+  // 從別處修改（停用）後，新增畫面也要知道品名是否已停用：合併 init.specs 與完整清單（清單優先）
+  function specsWithCatalog(initSpecs, catalog) {
+    var map = specsMap(initSpecs);
+    normalizeCatalog(catalog).forEach(function (s) { map[Logic.normalizeText(s.product)] = s; });
+    return map;
   }
 
   // ---------- 品名搜尋 ----------
@@ -1151,6 +1445,34 @@
     saveDraft: saveDraft,
     loadDraft: loadDraft,
     dropDraft: dropDraft,
-    draftHasContent: draftHasContent
+    draftHasContent: draftHasContent,
+    MGR_SCREEN: MGR_SCREEN,
+    MGR_DETAIL_SCREEN: MGR_DETAIL_SCREEN,
+    MGR_PANEL_SCREEN: MGR_PANEL_SCREEN,
+    isMgrNavScreen: isMgrNavScreen,
+    fetchSpecList: fetchSpecList,
+    classifySpecList: classifySpecList,
+    normalizeCatalog: normalizeCatalog,
+    findCatalogItem: findCatalogItem,
+    mdText: mdText,
+    mdHmText: mdHmText,
+    mgrGroups: mgrGroups,
+    newActionDraft: newActionDraft,
+    specFieldChanges: specFieldChanges,
+    specDiffLines: specDiffLines,
+    updatedByText: updatedByText,
+    disabledBannerText: disabledBannerText,
+    historyLine: historyLine,
+    specActionCheck: specActionCheck,
+    buildSpecActionPayload: buildSpecActionPayload,
+    classifySpecActionResponse: classifySpecActionResponse,
+    partitionActionErrors: partitionActionErrors,
+    applySpecActionResult: applySpecActionResult,
+    mgrNavOnPop: mgrNavOnPop,
+    mgrNavLeave: mgrNavLeave,
+    mgrLayerDepth: mgrLayerDepth,
+    mgrPopKind: mgrPopKind,
+    mgrEntryState: mgrEntryState,
+    specsWithCatalog: specsWithCatalog
   };
 });

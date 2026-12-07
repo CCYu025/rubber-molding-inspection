@@ -246,7 +246,7 @@
           <div class="field spec-confirm" data-sfield="confirmUpdate">
             <button type="button" class="chk" id="s-confirm" role="checkbox" aria-checked="false">
               <span class="chk-box" aria-hidden="true"></span>
-              <span class="chk-text">確認更新這個品名的規格</span>
+              <span class="chk-text" id="s-confirm-text">確認更新這個品名的規格</span>
             </button>
             <p class="spec-change-warn" id="s-warn" role="alert" hidden>變動超過 20%，請再確認數值</p>
             <p class="err" role="alert" hidden></p>
@@ -273,6 +273,71 @@
 
         <p class="form-err" id="spec-err" role="alert" hidden></p>
       </section>
+    </div>
+  </section>
+
+  <section id="screen-mgr" class="screen" hidden aria-labelledby="mgr-title">
+    <div id="mgr-offline" hidden>
+      <section class="sec">
+        <h1 class="big-title">品名規格管理</h1>
+        <p class="big-msg">需要連線才能管理品名規格</p>
+        <button type="button" class="btn" id="btn-mgr-offline-back">返回填寫</button>
+      </section>
+    </div>
+
+    <div id="mgr-list-view" hidden>
+      <section class="sec">
+        <h1 class="spec-h1" id="mgr-title">品名規格管理</h1>
+        <p class="hint spec-lead">點品名可修改規格或停用。</p>
+        <input id="mgr-q" class="ctl mgr-q" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off"
+               autocapitalize="off" spellcheck="false" aria-label="搜尋品名" placeholder="輸入文字縮小範圍">
+        <p class="mgr-status" id="mgr-loading" role="status" hidden>讀取中…</p>
+        <div id="mgr-fail" hidden>
+          <p class="form-err" id="mgr-fail-msg" role="alert">讀取失敗，請確認網路後重試</p>
+          <button type="button" class="btn btn-sm" id="btn-mgr-retry">重試</button>
+        </div>
+        <div id="mgr-lists" hidden>
+          <h2 class="mgr-gh" id="mgr-active-title"></h2>
+          <ul class="mgr-list" id="mgr-active"></ul>
+          <p class="pp-empty" id="mgr-empty" hidden></p>
+          <button type="button" class="mgr-toggle" id="mgr-dis-toggle" aria-expanded="false" aria-controls="mgr-disabled" hidden></button>
+          <ul class="mgr-list" id="mgr-disabled" hidden></ul>
+        </div>
+      </section>
+      <button type="button" class="btn mgr-add" id="mgr-add">＋新增品名規格</button>
+    </div>
+
+    <div id="mgr-detail-view" hidden>
+      <p class="mgr-banner" id="md-banner" role="status" hidden></p>
+      <p class="form-err" id="md-retry-msg" role="alert" hidden>不確定是否已儲存，請按重試（不會重複）</p>
+      <section class="sec">
+        <h1 class="spec-h1 mono" id="md-title"></h1>
+        <h2 class="sec-title" id="md-current-title">目前規格</h2>
+        <div class="md-current mono" id="md-current"></div>
+        <p class="hint" id="md-meta"></p>
+      </section>
+      <section class="sec">
+        <h2 class="sec-title" id="md-edit-title">修改規格</h2>
+        <div class="spec-pair">
+          <div class="field" data-mfield="lower">
+            <label class="lbl" for="md-lower">厚度下限 mm<span class="chg-mark" hidden>已修改</span></label>
+            <input id="md-lower" class="ctl ctl-spec mono" type="text" inputmode="decimal" autocomplete="off">
+            <p class="err" role="alert" hidden></p>
+          </div>
+          <div class="field" data-mfield="upper">
+            <label class="lbl" for="md-upper">厚度上限 mm<span class="chg-mark" hidden>已修改</span></label>
+            <input id="md-upper" class="ctl ctl-spec mono" type="text" inputmode="decimal" autocomplete="off">
+            <p class="err" role="alert" hidden></p>
+          </div>
+        </div>
+        <p class="registrant-line" id="md-registrant"></p>
+        <p class="form-err" id="md-err" role="alert" hidden></p>
+      </section>
+      <section class="sec">
+        <h2 class="sec-title">變更紀錄</h2>
+        <ul class="md-hist" id="md-hist"></ul>
+      </section>
+      <button type="button" class="md-danger" id="md-disable">停用這個品名…</button>
     </div>
   </section>
 
@@ -305,6 +370,7 @@
   <div class="pp-foot">
     <span class="pp-foot-text">找不到？</span>
     <button type="button" class="spec-add pp-add" id="pp-add">＋新增品名規格</button>
+    <button type="button" class="spec-add pp-manage" id="pp-manage">管理品名規格</button>
   </div>
 </section>
 
@@ -340,6 +406,24 @@
     <p class="spec-discard-msg" id="spec-discard-msg">已有內容，確定放棄？</p>
     <button type="button" class="bar-cancel" id="btn-spec-discard">放棄</button>
     <button type="button" class="bar-send bar-save" id="btn-spec-keep">繼續編輯</button>
+  </div>
+</div>
+
+<div id="mgr-bar" class="bar" hidden>
+  <div class="bar-in spec-bar-in">
+    <button type="button" class="bar-cancel" id="btn-mgr-cancel">取消</button>
+    <button type="button" class="bar-send bar-save" id="btn-mgr-save">儲存修改</button>
+  </div>
+</div>
+
+<div id="mgr-panel" class="bar switch-bar" role="alertdialog" aria-labelledby="mgr-panel-msg" hidden>
+  <div class="switch-in">
+    <p class="switch-msg" id="mgr-panel-msg" tabindex="-1"></p>
+    <ul class="mgr-diff" id="mgr-panel-lines"></ul>
+    <p class="mgr-panel-sub" id="mgr-panel-sub"></p>
+    <p class="mgr-panel-retry" id="mgr-panel-retry" role="alert" hidden>不確定是否已儲存，請按重試（不會重複）</p>
+    <button type="button" class="switch-btn" id="btn-mgr-panel-ok"></button>
+    <button type="button" class="switch-btn switch-cancel" id="btn-mgr-panel-back"></button>
   </div>
 </div>
 

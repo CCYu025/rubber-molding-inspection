@@ -134,44 +134,94 @@
     return isFinite(ms) ? ms : null;
   }
 
+  var STATUS_DISABLED = '停用';
+  var SPEC_HISTORY_MAX = 20;
+  var STALE_TOLERANCE_MS = 1000; // 樂觀鎖比對時間戳記的容許誤差（Sheet 儲存日期時間可能有毫秒捨入）
+
+  function cellStr(v) {
+    return typeof v === 'string' ? v : (v == null ? '' : String(v));
+  }
+
+  // 解析規格分頁的一列；不合格回 { skip: 原因 }。status 為第 6 欄去頭尾空白後的原文
+  function parseSpecRow(r, idx) {
+    r = r || [];
+    var key = normalizeText(cellStr(r[1]));
+    if (key === '') return { skip: '品名空白' };
+    var lower = parseNumber(r[2]);
+    var upper = parseNumber(r[3]);
+    if (lower === null || upper === null) return { skip: '上下限不是數字' };
+    var ms = parseTimestamp(r[0]);
+    if (ms === null) return { skip: '時間戳記無法解析' };
+    var status = cellStr(r[5]).trim();
+    return {
+      key: key, lower: lower, upper: upper, ms: ms, idx: idx,
+      registrant: cellStr(r[4]).trim(),
+      status: status,
+      disabled: status === STATUS_DISABLED
+    };
+  }
+
+  function specFromParsed(p) {
+    return {
+      product: p.key,
+      lower: p.lower,
+      upper: p.upper,
+      timestamp: new Date(p.ms).toISOString(),
+      invalid: p.lower >= p.upper,
+      disabled: p.disabled,
+      registrant: p.registrant
+    };
+  }
+
   /**
-   * rows: 規格 Sheet 資料列（不含標題列）[時間戳記, 品名, 下限, 上限, ...]
+   * rows: 規格 Sheet 資料列（不含標題列）[時間戳記, 品名, 下限, 上限, 登錄人員, 狀態]
    * skipped 的 row 為 Sheet 列號（資料第 1 列 = 第 2 列）。
+   * 狀態（第 6 欄）為「停用」→ disabled: true；空白或其他值 → 使用中。
    */
   function latestSpecs(rows) {
     var specs = {};
     var best = {}; // key -> {ms, idx}
     var skipped = [];
     (rows || []).forEach(function (r, idx) {
-      var row = idx + 2;
-      r = r || [];
-      var key = normalizeText(typeof r[1] === 'string' ? r[1] : (r[1] == null ? '' : String(r[1])));
-      if (key === '') {
-        skipped.push({ row: row, reason: '品名空白' });
+      var p = parseSpecRow(r, idx);
+      if (p.skip) {
+        skipped.push({ row: idx + 2, reason: p.skip });
         return;
       }
-      var lower = parseNumber(r[2]);
-      var upper = parseNumber(r[3]);
-      if (lower === null || upper === null) {
-        skipped.push({ row: row, reason: '上下限不是數字' });
-        return;
-      }
-      var ms = parseTimestamp(r[0]);
-      if (ms === null) {
-        skipped.push({ row: row, reason: '時間戳記無法解析' });
-        return;
-      }
-      if (hasOwn(best, key) && ms < best[key].ms) return; // 相同時間取較後列
-      best[key] = { ms: ms, idx: idx };
-      specs[key] = {
-        product: key,
-        lower: lower,
-        upper: upper,
-        timestamp: new Date(ms).toISOString(),
-        invalid: lower >= upper
-      };
+      if (hasOwn(best, p.key) && p.ms < best[p.key].ms) return; // 相同時間取較後列
+      best[p.key] = { ms: p.ms, idx: idx };
+      specs[p.key] = specFromParsed(p);
     });
     return { specs: specs, skipped: skipped };
+  }
+
+  /**
+   * 管理畫面用的完整清單（含停用）與變更紀錄。回傳陣列，依品名自然排序：
+   * [{ product, lower, upper, timestamp, registrant, disabled, invalid, history: [{ timestamp, lower, upper, registrant, status }] }]
+   * history 由新到舊（同時間較後列在前），每品名最多 SPEC_HISTORY_MAX 筆；最新一列與 latestSpecs 的結果一致。
+   */
+  function specCatalog(rows) {
+    var groups = {};
+    (rows || []).forEach(function (r, idx) {
+      var p = parseSpecRow(r, idx);
+      if (p.skip) return;
+      if (!hasOwn(groups, p.key)) groups[p.key] = [];
+      groups[p.key].push(p);
+    });
+    return Object.keys(groups).sort(naturalCompare).map(function (key) {
+      var list = groups[key].sort(function (a, b) { return a.ms !== b.ms ? b.ms - a.ms : b.idx - a.idx; });
+      var out = specFromParsed(list[0]);
+      out.history = list.slice(0, SPEC_HISTORY_MAX).map(function (p) {
+        return {
+          timestamp: new Date(p.ms).toISOString(),
+          lower: p.lower,
+          upper: p.upper,
+          registrant: p.registrant,
+          status: p.status
+        };
+      });
+      return out;
+    });
   }
 
   // 控制字元（C0/C1）、零寬字元、雙向控制字元。allowNewline 時允許 \n 與 \r。
@@ -244,7 +294,12 @@
     // 品名
     var product = normalizeText(input.product);
     if (product !== '' && ctx.specs && hasOwn(ctx.specs, product)) {
-      value.product = product;
+      // 3.4 期：已停用的品名，即時送出拒絕；佇列補送（fromQueue 必須是布林 true）照收，規格快照用停用列帶的上下限
+      if (ctx.specs[product].disabled === true && input.fromQueue !== true) {
+        err('product', '品名已停用，請重新選擇');
+      } else {
+        value.product = product;
+      }
     } else {
       err('product', '品名不在規格清單');
     }
@@ -378,6 +433,30 @@
     return ratioExceeds(existing.lower, lower) || ratioExceeds(existing.upper, upper);
   }
 
+  // 上下限驗證（新增與管理共用）。回 { lower, upper, lowerOk, upperOk, ok }；錯誤經 err(field, message) 回報
+  function checkSpecLimits(input, err) {
+    var lower = parseNumber(input.lower);
+    var upper = parseNumber(input.upper);
+    var lowerOk = false;
+    var upperOk = false;
+    if (lower === null) err('lower', '厚度下限必須為數字');
+    else if (!(lower > 0)) err('lower', '厚度下限必須大於 0');
+    else if (!decimalsOk(lower)) err('lower', '厚度下限最多 ' + SPEC_MAX_DECIMALS + ' 位小數');
+    else lowerOk = true;
+    if (upper === null) err('upper', '厚度上限必須為數字');
+    else if (!(upper > 0)) err('upper', '厚度上限必須大於 0');
+    else if (upper > SPEC_MAX_UPPER) err('upper', '厚度上限不得超過 ' + SPEC_MAX_UPPER);
+    else if (!decimalsOk(upper)) err('upper', '厚度上限最多 ' + SPEC_MAX_DECIMALS + ' 位小數');
+    else upperOk = true;
+    var ok = lowerOk && upperOk;
+    if (ok && !(lower < upper)) {
+      err('lower', '下限必須小於上限');
+      err('upper', '下限必須小於上限');
+      ok = false;
+    }
+    return { lower: lower, upper: upper, lowerOk: lowerOk, upperOk: upperOk, ok: ok };
+  }
+
   /**
    * 新增／更新品名規格的驗證。ctx：{ inspectors: Set, specs: {正規化品名: spec} }。
    * 回傳 { ok, errors, value, existing, warnings }；existing 為已存在品名的最新規格（沒有則 null）。
@@ -404,7 +483,7 @@
     var existing = null;
     if (exists) {
       var sp = specs[product];
-      existing = { product: sp.product, lower: sp.lower, upper: sp.upper, timestamp: sp.timestamp };
+      existing = { product: sp.product, lower: sp.lower, upper: sp.upper, timestamp: sp.timestamp, disabled: sp.disabled === true };
     }
     if (exists) {
       // 既有品名（可能是中文或含空白的舊品名）：不套 PRODUCT_RE
@@ -418,26 +497,15 @@
     }
 
     // 上下限
-    var lower = parseNumber(input.lower);
-    var upper = parseNumber(input.upper);
-    var lowerOk = false;
-    var upperOk = false;
-    if (lower === null) err('lower', '厚度下限必須為數字');
-    else if (!(lower > 0)) err('lower', '厚度下限必須大於 0');
-    else if (!decimalsOk(lower)) err('lower', '厚度下限最多 ' + SPEC_MAX_DECIMALS + ' 位小數');
-    else lowerOk = true;
-    if (upper === null) err('upper', '厚度上限必須為數字');
-    else if (!(upper > 0)) err('upper', '厚度上限必須大於 0');
-    else if (upper > SPEC_MAX_UPPER) err('upper', '厚度上限不得超過 ' + SPEC_MAX_UPPER);
-    else if (!decimalsOk(upper)) err('upper', '厚度上限最多 ' + SPEC_MAX_DECIMALS + ' 位小數');
-    else upperOk = true;
-    if (lowerOk && upperOk && !(lower < upper)) {
-      err('lower', '下限必須小於上限');
-      err('upper', '下限必須小於上限');
-    } else if (lowerOk && upperOk) {
-      value.lower = lower;
-      value.upper = upper;
+    var lim = checkSpecLimits(input, err);
+    if (lim.ok) {
+      value.lower = lim.lower;
+      value.upper = lim.upper;
     }
+    var lowerOk = lim.lowerOk;
+    var upperOk = lim.upperOk;
+    var lower = lim.lower;
+    var upper = lim.upper;
 
     // 登錄人員
     if (typeof input.registrant === 'string' && ctx.inspectors && ctx.inspectors.has(input.registrant)) {
@@ -448,14 +516,17 @@
 
     // 已存在品名需確認
     if (exists && input.confirmUpdate !== true) {
-      err('confirmUpdate', '品名已存在，請確認更新規格');
+      err('confirmUpdate', existing.disabled ? '品名曾停用，請確認重新啟用' : '品名已存在，請確認更新規格');
     }
 
     var warnings = [];
     if (exists && lowerOk && upperOk && specChangeExceeds(existing, lower, upper)) {
       warnings.push('厚度規格變動超過 20%');
     }
-    if (errors.length === 0) value.updated = exists;
+    if (errors.length === 0) {
+      value.updated = exists;
+      value.reenabled = exists && existing.disabled === true;
+    }
     return {
       ok: errors.length === 0,
       errors: errors,
@@ -465,9 +536,97 @@
     };
   }
 
-  // 「品名規格」分頁的一列：[伺服器時間, 品名, 下限, 上限, 登錄人員]
-  function buildSpecRow(value, serverTime) {
-    return [serverTime, value.product, value.lower, value.upper, value.registrant].map(escapeCell);
+  // 「品名規格」分頁的一列：[伺服器時間, 品名, 下限, 上限, 登錄人員, 狀態]。使用中的列狀態留空；停用列狀態為「停用」
+  function buildSpecRow(value, serverTime, status) {
+    return [serverTime, value.product, value.lower, value.upper, value.registrant, status === STATUS_DISABLED ? STATUS_DISABLED : '']
+      .map(escapeCell);
+  }
+
+  var SPEC_OPS = ['update', 'disable', 'enable'];
+
+  /**
+   * 品名規格管理（修改、停用、重新啟用）的驗證。ctx：{ inspectors: Set, specs: {正規化品名: spec（含 disabled）} }。
+   * 回傳 { ok, errors, value, current, warnings }；current 為目前最新規格（品名不存在為 null）。
+   * 閘門各自獨立：requestId／op／品名存在／登錄人員／樂觀鎖（stale）／目前狀態／上下限／無變更。
+   * 樂觀鎖不過時只回 stale（不再檢查狀態與上下限，前端會重新讀取後再來）。
+   */
+  function validateSpecAction(input, ctx) {
+    var errors = [];
+    var value = {};
+    function err(field, message) { errors.push({ field: field, message: message }); }
+    ctx = ctx || {};
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+      return { ok: false, errors: [{ field: '', message: '資料格式錯誤' }], value: null, current: null, warnings: [] };
+    }
+    var specs = ctx.specs || {};
+
+    if (typeof input.requestId === 'string' && UUID_V4.test(input.requestId)) {
+      value.requestId = input.requestId.toLowerCase();
+    } else {
+      err('requestId', '要求ID 格式錯誤');
+    }
+
+    var op = typeof input.op === 'string' && SPEC_OPS.indexOf(input.op) >= 0 ? input.op : null;
+    if (op === null) err('op', '操作類型無效');
+    else value.op = op;
+
+    if (typeof input.registrant === 'string' && ctx.inspectors && ctx.inspectors.has(input.registrant)) {
+      value.registrant = input.registrant;
+    } else {
+      err('registrant', '登錄人員不在啟用名單');
+    }
+
+    var product = normalizeText(input.product);
+    var current = null;
+    if (product !== '' && hasOwn(specs, product)) {
+      var sp = specs[product];
+      current = {
+        product: sp.product, lower: sp.lower, upper: sp.upper, timestamp: sp.timestamp,
+        disabled: sp.disabled === true, registrant: sp.registrant || '', invalid: sp.invalid === true
+      };
+      value.product = product;
+    } else {
+      err('product', '品名不存在');
+    }
+
+    var warnings = [];
+    if (current !== null) {
+      var baseMs = typeof input.baseTimestamp === 'string' && ISO_8601.test(input.baseTimestamp) ? Date.parse(input.baseTimestamp) : NaN;
+      var curMs = Date.parse(current.timestamp);
+      if (!isFinite(baseMs)) {
+        err('baseTimestamp', '缺少規格時間戳記，請重新讀取');
+      } else if (!(Math.abs(baseMs - curMs) < STALE_TOLERANCE_MS)) {
+        err('stale', '規格已被更新，請重新確認');
+      } else if (op !== null) {
+        value.baseTimestamp = current.timestamp;
+        var wantDisabled = op === 'enable';
+        if (current.disabled !== wantDisabled) {
+          err('state', op === 'enable' ? '這個品名目前是使用中，不需要重新啟用' : (op === 'disable' ? '這個品名已經停用' : '這個品名已停用，請先重新啟用'));
+        } else if (op === 'disable') {
+          value.lower = current.lower;
+          value.upper = current.upper;
+        } else {
+          var lim = checkSpecLimits(input, err);
+          if (lim.ok) {
+            value.lower = lim.lower;
+            value.upper = lim.upper;
+            if (op === 'update' && lim.lower === current.lower && lim.upper === current.upper) {
+              err('unchanged', '規格沒有變更');
+            }
+            if (op === 'update' && specChangeExceeds(current, lim.lower, lim.upper)) {
+              warnings.push('厚度規格變動超過 20%');
+            }
+          }
+        }
+      }
+    }
+    return {
+      ok: errors.length === 0,
+      errors: errors,
+      value: errors.length === 0 ? value : null,
+      current: current,
+      warnings: warnings
+    };
   }
 
   function blank(v) { return v === undefined || v === null ? '' : v; }
@@ -620,6 +779,12 @@
     normalizeMachine: normalizeMachine,
     parseNumber: parseNumber,
     latestSpecs: latestSpecs,
+    specCatalog: specCatalog,
+    validateSpecAction: validateSpecAction,
+    STATUS_DISABLED: STATUS_DISABLED,
+    SPEC_HISTORY_MAX: SPEC_HISTORY_MAX,
+    SPEC_OPS: SPEC_OPS,
+    STALE_TOLERANCE_MS: STALE_TOLERANCE_MS,
     validateSubmission: validateSubmission,
     buildRecordRow: buildRecordRow,
     clientTimeText: clientTimeText,

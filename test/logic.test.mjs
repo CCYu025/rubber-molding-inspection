@@ -466,7 +466,7 @@ const specIn = (extra = {}) => ({
 test('validateSpecAdd：新品名通過，value 正規化、updated=false', () => {
   const r = L.validateSpecAdd(specIn({ product: ' ｎｅｗ-1 ' }), specCtx());
   assert.equal(r.ok, true);
-  assert.deepEqual(r.value, { requestId: RID, product: 'NEW-1', lower: 1.1, upper: 1.3, registrant: '測試甲', updated: false });
+  assert.deepEqual(r.value, { requestId: RID, product: 'NEW-1', lower: 1.1, upper: 1.3, registrant: '測試甲', updated: false, reenabled: false });
   assert.equal(r.existing, null);
   assert.deepEqual(r.warnings, []);
 });
@@ -567,12 +567,12 @@ test('validateSpecAdd：非物件輸入、同時多項錯誤', () => {
   const r = L.validateSpecAdd({}, specCtx());
   assert.deepEqual(fieldsOf(r).sort(), ['lower', 'product', 'registrant', 'requestId', 'upper']);
 });
-test('buildSpecRow：5 欄、Date、escapeCell', () => {
+test('buildSpecRow：6 欄（狀態留空）、Date、escapeCell', () => {
   const t = new Date('2026-12-05T01:00:00Z');
   const row = L.buildSpecRow({ product: 'NEW-1', lower: 1.1, upper: 1.3, registrant: '測試甲' }, t);
-  assert.equal(row.length, 5);
+  assert.equal(row.length, 6);
   assert.equal(row[0], t);
-  assert.deepEqual(row.slice(1), ['NEW-1', 1.1, 1.3, '測試甲']);
+  assert.deepEqual(row.slice(1), ['NEW-1', 1.1, 1.3, '測試甲', '']);
   const inj = L.buildSpecRow({ product: '=1+1', lower: 1, upper: 2, registrant: '+x' }, t);
   assert.equal(inj[1], "'=1+1");
   assert.equal(inj[4], "'+x");
