@@ -77,6 +77,7 @@
     var machines = new Set();
     var inspectors = new Set();
     var specs = {};
+    var aliases = aliasesOf(init);
     if (isObject(init)) {
       var mm = Logic.normalizeMachine(typeof init.machine === 'string' ? init.machine : '');
       if (mm !== null) machines.add(mm);
@@ -90,7 +91,7 @@
         }
       });
     }
-    return { machines: machines, inspectors: inspectors, specs: specs };
+    return { machines: machines, inspectors: inspectors, specs: specs, aliases: aliases };
   }
 
   function numOrRaw(v) {
@@ -373,7 +374,8 @@
   // 送出被退回時怎麼處理：錯誤含 inspector 欄位 → 'relogin'（回登入頁、保留內容）；其他 → 'inline'（照常在表單標錯）
   function classifySubmitRejection(errors) {
     var list = Array.isArray(errors) ? errors : [];
-    return list.some(function (e) { return isObject(e) && e.field === 'inspector'; }) ? 'relogin' : 'inline';
+    if (list.some(function (e) { return isObject(e) && e.field === 'inspector'; })) return 'relogin';
+    return correctedToOf(list) !== '' ? 'corrected' : 'inline';
   }
 
   // 登入：把表單的檢查人員設為登入人員（回傳新物件，不改原表單）
@@ -489,7 +491,9 @@
     if (isObject(res) && Array.isArray(res.errors)) {
       res.errors.forEach(function (e) {
         if (isObject(e) && typeof e.message === 'string' && e.message !== '') {
-          out.push({ field: typeof e.field === 'string' ? e.field : '', message: e.message });
+          var item = { field: typeof e.field === 'string' ? e.field : '', message: e.message };
+          if (typeof e.correctedTo === 'string' && e.correctedTo !== '') item.correctedTo = e.correctedTo;
+          out.push(item);
         }
       });
     }
@@ -703,6 +707,7 @@
     f.inspector = textField(src.inspector);
     f.category = Logic.CATEGORIES.indexOf(src.category) >= 0 ? src.category : '';
     f.product = textField(src.product);
+    if (ctx && ctx.aliases) f.product = resolveProductAlias(f.product, ctx.aliases).product;
     f.mold = textField(src.mold);
     f.tempUpper = textField(src.tempUpper);
     // 舊草稿（3.2 期以前）：tempLower → tempLower1、thickness → thicknessMin；其他新欄位空白
@@ -978,12 +983,13 @@
   // 合併後端 init.recentProducts（[{ product, timestamp }]）與本機紀錄（[{ product, atMs }]）。
   // 依時間新到舊；無時間者排後；去重（normalizeText）；排除不在目前規格清單的品名；最多 limit 筆。
   // 回傳規格清單中的品名字串陣列。
-  function mergeRecentProducts(server, local, specs, limit) {
+  function mergeRecentProducts(server, local, specs, limit, aliases) {
     var max = typeof limit === 'number' && limit >= 0 ? Math.floor(limit) : RECENT_PRODUCTS_LIMIT;
     var map = specsMap(specs);
     var cands = [];
     function add(name, t, order) {
       if (typeof name !== 'string') return;
+      if (aliases) name = resolveProductAlias(name, aliases).product;
       var k = Logic.normalizeText(name);
       if (k === '' || !Object.prototype.hasOwnProperty.call(map, k)) return;
       cands.push({ key: k, t: t, order: order });
@@ -1066,8 +1072,12 @@
   var MGR_DETAIL_SCREEN = 'specMgrDetail';
   var MGR_PANEL_SCREEN = 'specMgrPanel';
 
+  var MGR_CORRECT_SCREEN = 'specMgrCorrect'; // 3.6 期：歷史層級 3（詳細頁之上）
+  var MGR_CONFIRM_SCREEN = 'specMgrConfirm'; // 3.6 期：歷史層級 4
+
   function isMgrNavScreen(name) {
-    return name === MGR_SCREEN || name === MGR_DETAIL_SCREEN || name === MGR_PANEL_SCREEN;
+    return name === MGR_SCREEN || name === MGR_DETAIL_SCREEN || name === MGR_PANEL_SCREEN ||
+      name === MGR_CORRECT_SCREEN || name === MGR_CONFIRM_SCREEN;
   }
 
   function fetchSpecList(fetchFn, apiUrl, timeoutMs) {
@@ -1094,15 +1104,22 @@
       var history = [];
       (Array.isArray(s.history) ? s.history : []).forEach(function (h) {
         if (!isObject(h)) return;
-        history.push({
+        var hl = {
           timestamp: str(h.timestamp), lower: finiteOrNull(h.lower), upper: finiteOrNull(h.upper),
           registrant: str(h.registrant), status: str(h.status)
-        });
+        };
+        if (typeof h.origin === 'string' && h.origin !== '') hl.origin = h.origin; // 3.6 期：併入的舊品名歷史
+        if (typeof h.mode === 'string') hl.mode = h.mode;
+        if (typeof h.count === 'number' && isFinite(h.count)) hl.count = h.count;
+        history.push(hl);
       });
-      out.push({
+      var entry = {
         product: s.product, lower: lower, upper: upper, timestamp: str(s.timestamp), registrant: str(s.registrant),
         disabled: s.disabled === true, invalid: s.invalid === true || lower >= upper, history: history
-      });
+      };
+      var alerts = (Array.isArray(s.alerts) ? s.alerts : []).filter(function (a) { return typeof a === 'string' && a !== ''; });
+      if (alerts.length > 0) entry.alerts = alerts; // 3.6 期：舊品名後來又出現新列的警示
+      out.push(entry);
     });
     out.sort(function (a, b) { return Logic.naturalCompare(a.product, b.product); });
     return out;
@@ -1246,12 +1263,15 @@
   function historyLine(h) {
     var lo = finiteOrNull(h.lower);
     var up = finiteOrNull(h.upper);
-    return {
+    var line = {
       when: mdHmText(h.timestamp),
       range: lo !== null && up !== null ? fmtMm(lo) + '–' + fmtMm(up) : '',
       who: str(h.registrant) !== '' ? str(h.registrant) : '人員未記錄',
       tag: str(h.status)
     };
+    var note = historyNote(h);
+    if (note !== '') line.note = note;
+    return line;
   }
 
   // 前端驗證（與後端同一套規則）。op：update｜enable（disable 不看上下限）。
@@ -1351,6 +1371,9 @@
   //   面板開著 → 關面板（等同取消）；詳細頁有未儲存修改 → 補回歷史並問「放棄修改？」；詳細頁 → 回清單；清單 → 離開管理畫面回填寫頁
   function mgrNavOnPop(state) {
     var st = isObject(state) ? state : {};
+    if (st.view === 'confirm' && st.sending === true) return { action: 'stay', push: true }; // 送出中：補回剛退掉的那一層，不離開
+    if (st.view === 'confirm') return { action: 'toCorrect' };
+    if (st.view === 'correct') return { action: 'toDetail' };
     if (st.panel === true) return { action: 'closePanel' };
     if (st.view === 'detail') {
       if (st.dirty === true) return { action: 'confirmDiscard', push: true };
@@ -1361,6 +1384,8 @@
 
   // 歷史層級：填寫頁 0、清單 1、詳細頁 2、面板 3；其他（含沒有狀態）-1
   function mgrLayerDepth(screenName) {
+    if (screenName === MGR_CORRECT_SCREEN) return 3;
+    if (screenName === MGR_CONFIRM_SCREEN) return 4;
     return screenName === FORM_SCREEN ? 0 : screenName === MGR_SCREEN ? 1 : screenName === MGR_DETAIL_SCREEN ? 2 : screenName === MGR_PANEL_SCREEN ? 3 : -1;
   }
 
@@ -1368,7 +1393,7 @@
   // state：{ view, panel }；landed：popstate 落點的 history.state.screen
   function mgrPopKind(state, landed) {
     var st = isObject(state) ? state : {};
-    var cur = st.panel === true ? 3 : (st.view === 'detail' ? 2 : 1);
+    var cur = st.panel === true ? 3 : (st.view === 'confirm' ? 4 : (st.view === 'correct' ? 3 : (st.view === 'detail' ? 2 : 1)));
     var d = mgrLayerDepth(landed);
     return d >= cur ? 'forward' : 'back';
   }
@@ -1391,6 +1416,10 @@
     'mgr-list': { backText: '\u2039 回填寫', title: '品名規格管理', backTo: 'form', confirm: false, pop: 'exit', discardText: '' },
     'mgr-offline': { backText: '\u2039 回填寫', title: '品名規格管理', backTo: 'form', confirm: false, pop: 'exit', discardText: '' },
     'mgr-detail': { backText: '\u2039 清單', title: '', backTo: 'mgr-list', confirm: 'dirty', pop: 'toList', discardText: '放棄，回清單' },
+    /* 3.6-correct:begin */
+    'mgr-correct': { backText: '‹ 返回', title: '更正品名', backTo: 'mgr-detail', confirm: false, pop: 'toDetail', discardText: '' },
+    'mgr-confirm': { backText: '‹ 返回', title: '確認更正', backTo: 'mgr-correct', confirm: false, pop: 'toCorrect', discardText: '' },
+    /* 3.6-correct:end */
     'spec-form': { backText: '\u2039 回填寫', title: '', backTo: 'form', confirm: 'content', pop: 'leave', discardText: '放棄，回填寫' },
     'spec-mgr': { backText: '\u2039 清單', title: '', backTo: 'mgr-list', confirm: 'content', pop: 'leave', discardText: '放棄，回清單' }
   };
@@ -1401,6 +1430,8 @@
     if (st.screen === 'spec') return st.origin === 'mgr' ? 'spec-mgr' : 'spec-form';
     if (st.screen === 'mgr') {
       if (st.mode === 'offline') return 'mgr-offline';
+      if (st.view === 'correct') return 'mgr-correct'; // 3.6 期
+      if (st.view === 'confirm') return 'mgr-confirm';
       return st.view === 'detail' ? 'mgr-detail' : 'mgr-list';
     }
     return null;
@@ -1619,6 +1650,371 @@
     return out.slice(0, max);
   }
 
+  /* 3.6-correct:begin */
+  // ---------- 3.6 期：更正品名（別名、被擋下後自動換名）----------
+  // aliases：init.productAliases，{ 正規化的舊品名: 正確品名 }（後端已壓縮路徑；這裡仍最多追 ALIAS_HOPS 層、遇到循環就不換）
+  var ALIAS_HOPS = 10;
+
+  function aliasesOf(init) {
+    return isObject(init) && isObject(init.productAliases) ? init.productAliases : {};
+  }
+
+  // 回 { product, changed }：product 是換成正確品名後的文字；沒有別名或別名異常（循環、超過層數）→ 原樣、changed:false
+  function resolveProductAlias(name, aliases) {
+    var cur = typeof name === 'string' ? name : '';
+    var map = isObject(aliases) ? aliases : {};
+    var hops = 0;
+    var seen = {};
+    for (;;) {
+      var k = Logic.normalizeText(cur);
+      if (k === '' || !Object.prototype.hasOwnProperty.call(map, k) || typeof map[k] !== 'string' || map[k] === '') break;
+      if (seen[k] === true || hops >= ALIAS_HOPS) return { product: typeof name === 'string' ? name : '', changed: false };
+      seen[k] = true;
+      cur = map[k];
+      hops++;
+    }
+    return { product: cur, changed: hops > 0 };
+  }
+
+  function correctedNotice(target) {
+    return '品名已更正為 ' + target;
+  }
+
+  // init 套用別名：清單裡殘留的舊品名拿掉，最近用過的舊名換成正確品名（去重）。沒有變動時回原物件
+  function applyAliasesToInit(init) {
+    if (!isObject(init)) return init;
+    var aliases = aliasesOf(init);
+    if (Object.keys(aliases).length === 0) return init;
+    var specs = Array.isArray(init.specs) ? init.specs : [];
+    var kept = specs.filter(function (s) {
+      return !(isObject(s) && typeof s.product === 'string' && resolveProductAlias(s.product, aliases).changed);
+    });
+    var recent = Array.isArray(init.recentProducts) ? init.recentProducts : [];
+    var seen = {};
+    var mapped = [];
+    recent.forEach(function (r) {
+      if (!isObject(r) || typeof r.product !== 'string') { mapped.push(r); return; }
+      var name = resolveProductAlias(r.product, aliases).product;
+      var k = Logic.normalizeText(name);
+      if (seen[k] === true) return;
+      seen[k] = true;
+      mapped.push(name === r.product ? r : Object.assign({}, r, { product: name }));
+    });
+    var same = kept.length === specs.length && mapped.length === recent.length && mapped.every(function (r, i) { return r === recent[i]; });
+    if (same) return init;
+    return Object.assign({}, init, { specs: kept, recentProducts: mapped });
+  }
+
+  // 填寫中的品名（與「已不在清單」的舊品名）套用別名。回 { product, stale, changed, notice }；changed 才需要動表單
+  function aliasDraftState(product, stale, aliases) {
+    var p = resolveProductAlias(product, aliases);
+    var st = resolveProductAlias(stale, aliases);
+    var changed = p.changed || st.changed;
+    var target = p.changed ? p.product : st.product;
+    return {
+      product: p.product, stale: st.product, changed: changed,
+      notice: changed ? correctedNotice(target) : ''
+    };
+  }
+
+  // 草稿（localStorage）裡的品名是舊名嗎：是 → 提示文字，否則空字串（loadDraft 已把品名換成正確品名）
+  function draftAliasNotice(storage, machine, aliases) {
+    var d = readJson(storage, draftKey(machine));
+    if (!isObject(d) || !isObject(d.form)) return '';
+    var r = resolveProductAlias(textField(d.form.product), aliases);
+    return r.changed ? correctedNotice(r.product) : '';
+  }
+
+  function correctedToOf(errors) {
+    var list = Array.isArray(errors) ? errors : [];
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      if (isObject(e) && e.field === 'product' && typeof e.correctedTo === 'string' && e.correctedTo !== '') return e.correctedTo;
+    }
+    return '';
+  }
+
+  // 即時送出被擋（後端回 correctedTo）：品名換成正確品名，請人員重新確認後再送。回 { product, notice }
+  function correctedSubmitState(errors) {
+    var to = correctedToOf(errors);
+    return { product: to, notice: correctedNotice(to) + '，請重新確認後再送出' };
+  }
+  /* 3.6-correct:end */
+
+  /* 3.6-correct:begin */
+  // ---------- 3.6 期：更正品名畫面（輸入 → 確認 → 送出）----------
+  var CORRECT_BIG_COUNT = 100; // 超過這個筆數，確認畫面用醒目樣式提示
+  var CORRECT_SUGGEST_LIMIT = 5;
+  var CORRECT_FORMAT_ERROR = '品名格式不正確（英文、數字與 - _ . / ( )，最多 40 字）';
+
+  // 變更紀錄的補充文字：更正那一筆「更正：A 併入（N 筆紀錄）」；併入的舊品名歷史「（原 A）」；其他空字串
+  function historyNote(h) {
+    if (!isObject(h) || typeof h.origin !== 'string' || h.origin === '') return '';
+    if (h.status === '更正') {
+      var n = typeof h.count === 'number' && isFinite(h.count) ? '（' + h.count + ' 筆紀錄）' : '';
+      return '更正：' + h.origin + (h.mode === '合併' ? ' 併入' : ' 改名') + n;
+    }
+    return '（原 ' + h.origin + '）';
+  }
+
+  function correctNavTitle(view, mode) {
+    if (view === 'correct') return NAV_TABLE['mgr-correct'].title;
+    if (view === 'confirm') return mode === 'merge' ? '確認合併' : NAV_TABLE['mgr-confirm'].title;
+    return '';
+  }
+
+  function newCorrectDraft(uuidFn) {
+    return {
+      requestId: (uuidFn || newUuid)(), target: '', checked: false, preview: null, loading: false,
+      error: '', uncertain: false, mode: '', notice: ''
+    };
+  }
+
+  // 從詳細頁進入更正畫面：套到管理狀態（Object.assign）
+  function openCorrectState(uuidFn) {
+    return { view: 'correct', corr: newCorrectDraft(uuidFn), sending: false };
+  }
+
+  // 正確品名輸入框改變：內容一變就換新 requestId、取消勾選與預覽
+  function correctEditState(corr, text, uuidFn) {
+    var c = isObject(corr) ? corr : newCorrectDraft(uuidFn);
+    var v = typeof text === 'string' ? text : '';
+    if (v === c.target) return { corr: c };
+    return { corr: Object.assign({}, c, newCorrectDraft(uuidFn), { target: v }) };
+  }
+
+  // 輸入畫面的判斷（前端先擋明顯錯誤；最終以後端為準）。catalog：完整清單（含停用）
+  function correctInputState(corr, item, catalog) {
+    var target = Logic.normalizeText(isObject(corr) && typeof corr.target === 'string' ? corr.target : '');
+    var out = { target: target, mode: '', error: '', canNext: false, saveAs: '', targetItem: null };
+    if (target === '' || !isObject(item)) return out;
+    out.saveAs = '將存為：' + target + '（自動轉大寫、半形）';
+    if (target === Logic.normalizeText(item.product)) {
+      out.error = '不能更正成自己';
+      return out;
+    }
+    var hit = findCatalogItem(catalog, target);
+    if (hit) {
+      out.mode = 'merge';
+      out.targetItem = hit;
+      if (hit.disabled) out.error = hit.product + ' 已停用，請先重新啟用再併入';
+    } else {
+      out.mode = 'rename';
+      if (!Logic.PRODUCT_RE.test(target)) out.error = CORRECT_FORMAT_ERROR;
+    }
+    out.canNext = out.error === '';
+    return out;
+  }
+
+  // 相近的既有品名（最多 5 筆）：以輸入的正確品名為準，還沒輸入就以錯誤品名為準；不同的字元標黃
+  function correctSuggestions(item, catalog, typed) {
+    if (!isObject(item)) return [];
+    var list = normalizeCatalog(catalog);
+    var self = Logic.normalizeText(item.product);
+    var q = Logic.normalizeText(typeof typed === 'string' ? typed : '');
+    var names = list.filter(function (s) { return Logic.normalizeText(s.product) !== self; }).map(function (s) { return s.product; });
+    return Logic.similarProducts(q !== '' ? q : item.product, names, CORRECT_SUGGEST_LIMIT).map(function (n) {
+      var s = findCatalogItem(list, n);
+      return {
+        product: n,
+        rangeText: s ? rangeText(s) : '',
+        disabled: !!s && s.disabled === true,
+        segments: Logic.diffSegments(item.product, n)
+      };
+    });
+  }
+
+  // 錯誤品名與正確品名相比，錯誤品名哪些字不同（輸入畫面與確認畫面的黃底）
+  function correctWrongSegments(wrong, target) {
+    var w = typeof wrong === 'string' ? wrong : '';
+    var t = Logic.normalizeText(typeof target === 'string' ? target : '');
+    if (t === '') return [{ text: w, diff: false }];
+    return Logic.diffSegments(t, w);
+  }
+
+  function fetchCorrectPreview(fetchFn, apiUrl, product, target, timeoutMs) {
+    var url = apiUrl + '?action=correctPreview&product=' + encodeURIComponent(product) + '&target=' + encodeURIComponent(target);
+    return requestJson(fetchFn, url, { method: 'GET' }, timeoutMs);
+  }
+
+  // 預覽回應：'ok' | 'rejected'（有 errors）| 'failed'（網路錯誤、格式不對）
+  function classifyCorrectPreview(res) {
+    if (!isObject(res)) return 'failed';
+    if (res.ok === true && (res.mode === 'rename' || res.mode === 'merge') && typeof res.count === 'number' && isObject(res.wrong) && typeof res.target === 'string') return 'ok';
+    if (res.ok === false && Array.isArray(res.errors) && res.errors.length > 0) return 'rejected';
+    return 'failed';
+  }
+
+  function previewErrorText(res) {
+    var part = partitionActionErrors(rejectionErrors(res));
+    return (part.general.length > 0 ? part.general : Object.keys(part.fields).map(function (k) { return part.fields[k]; })).join('；');
+  }
+
+  // 預覽讀到了：進入確認畫面（Object.assign 到管理狀態）
+  function correctPreviewLoadedState(corr, res) {
+    return {
+      view: 'confirm',
+      corr: Object.assign({}, corr, {
+        preview: res, loading: false, error: '', checked: false, uncertain: false, mode: res.mode
+      })
+    };
+  }
+
+  // 預覽失敗或被拒：留在輸入畫面並顯示原因
+  function correctPreviewFailedState(corr, kind, res) {
+    var msg = kind === 'rejected' ? previewErrorText(res) : '連不上伺服器，請稍後再試';
+    return { corr: Object.assign({}, corr, { loading: false, error: msg !== '' ? msg : '無法檢查影響範圍' }) };
+  }
+
+  function rangeDays(from, to) {
+    var a = mdText(from);
+    var b = mdText(to);
+    if (a === '' && b === '') return '';
+    return a === b || b === '' ? a : a + '～' + b;
+  }
+
+  // 確認畫面要顯示的所有文字與按鈕狀態（純資料）。corr：{ preview, checked, uncertain }；sending：送出中
+  function correctConfirmState(corr, sending, wrongName) {
+    var c = isObject(corr) ? corr : {};
+    var pv = isObject(c.preview) ? c.preview : null;
+    if (pv === null) return { ready: false, enabled: false, buttonText: '', lines: [], warnLines: [], groups: [] };
+    var merge = pv.mode === 'merge';
+    var count = typeof pv.count === 'number' ? pv.count : 0;
+    var groups = (Array.isArray(pv.byMachine) ? pv.byMachine : []).map(function (g) {
+      var d = rangeDays(g.from, g.to);
+      return '・' + g.machine + '：' + g.count + ' 筆' + (d !== '' ? '（' + d + '）' : '');
+    });
+    var lines = [];
+    var warn = [];
+    var w = isObject(pv.wrong) ? pv.wrong : {};
+    var t = isObject(pv.targetSpec) ? pv.targetSpec : null;
+    if (count === 0) lines.push('目前沒有檢查紀錄用到這個品名，只會更新品名規格。');
+    if (merge) {
+      if (pv.specDiffers === true && t) {
+        warn.push('兩邊規格不同：');
+        warn.push('錯誤品名 ' + fmtMm(w.lower) + '–' + fmtMm(w.upper) + '　正確品名 ' + fmtMm(t.lower) + '–' + fmtMm(t.upper));
+        warn.push('合併後一律用 ' + fmtMm(t.lower) + '–' + fmtMm(t.upper) + '。過去紀錄的判定與當時上下限不會改。');
+      }
+      lines.push(w.product + ' 之後不再出現在品名清單，也不能再新增或重新啟用。');
+    } else {
+      lines.push('規格不變：' + fmtMm(w.lower) + '–' + fmtMm(w.upper) + ' mm，變更紀錄一起帶到新品名下。');
+      lines.push('檢查紀錄裡當時的上下限照舊保留。');
+    }
+    var verb = merge ? '合併' : '更正';
+    var label = count > 0 ? verb + '並套用到 ' + count + ' 筆紀錄' : verb;
+    var buttonText = sending === true ? verb + '中…' : (c.uncertain === true ? '重試' : label);
+    return {
+      ready: true, merge: merge, count: count, big: count > CORRECT_BIG_COUNT, groups: groups, lines: lines, warnLines: warn,
+      headline: '將會改正檢查紀錄 ' + count + ' 筆' + (groups.length > 0 ? '：' : ''),
+      arrowText: merge ? '併入既有品名' : '改名為',
+      wrongSegments: correctWrongSegments(typeof wrongName === 'string' && wrongName !== '' ? wrongName : w.product, pv.target),
+      targetSegments: Logic.diffSegments(typeof wrongName === 'string' && wrongName !== '' ? wrongName : w.product, pv.target),
+      buttonText: buttonText,
+      enabled: c.checked === true && sending !== true
+    };
+  }
+
+  // 勾選確認：換勾選狀態（Object.assign 到管理狀態）
+  function correctCheckedState(corr, on) {
+    return { corr: Object.assign({}, corr, { checked: on === true, error: '' }) };
+  }
+
+  // 更正送出前的請求內容。resume：前端重新整理後接著做完（依錯誤＋正確品名找進行中那筆）
+  function buildCorrectPayload(corr, item, registrant) {
+    var pv = corr.preview;
+    var p = {
+      action: 'specAction', op: 'correct', requestId: corr.requestId, product: item.product, target: pv.target,
+      registrant: registrant, baseTimestamp: item.timestamp, confirmChecked: true
+    };
+    if (pv.mode === 'merge' && isObject(pv.targetSpec)) p.targetBaseTimestamp = pv.targetSpec.timestamp;
+    return p;
+  }
+
+  function buildResumePayload(entry, registrant, uuidFn) {
+    return {
+      action: 'specAction', op: 'correct', resume: true, requestId: (uuidFn || newUuid)(),
+      product: entry.product, target: entry.target, registrant: registrant
+    };
+  }
+
+  // 送出前的檢查：能不能送。回 '' 或原因
+  function correctSendBlock(corr, item) {
+    if (!isObject(corr) || !isObject(corr.preview)) return '尚未檢查影響範圍';
+    if (corr.checked !== true) return '請先勾選「我已對照工單確認正確品名」';
+    if (!canSaveNow(item)) return REFRESH_NOTICE;
+    return '';
+  }
+
+  // 送出結果：'ok' | 'stale' | 'rejected' | 'retry'（沿用 specAction 的分類）
+  function classifyCorrectResponse(res) {
+    return classifySpecActionResponse(res);
+  }
+
+  // 送出失敗（rejected／retry）後確認畫面的狀態
+  function correctFailState(corr, kind, res) {
+    if (kind === 'rejected') {
+      var part = partitionActionErrors(rejectionErrors(res));
+      var msg = part.general.concat(Object.keys(part.fields).map(function (k) { return part.fields[k]; })).join('；');
+      return { sending: false, corr: Object.assign({}, corr, { error: msg, uncertain: false }) };
+    }
+    return { sending: false, corr: Object.assign({}, corr, { error: '', uncertain: true }) };
+  }
+
+  function correctDoneToast(res, payload) {
+    var n = isObject(res) && typeof res.count === 'number' ? res.count : 0;
+    var to = isObject(res) && isObject(res.spec) && typeof res.spec.product === 'string' && res.spec.product !== '' ? res.spec.product : str(payload.target);
+    return '已更正：' + n + ' 筆檢查紀錄改為 ' + to;
+  }
+
+  // 更正成功後，填表用的資料（init）跟著換：別名、清單、最近用過；表單選的是舊名就換成正確品名
+  // 回 { init, product, productChanged, toast }
+  function applyCorrectionResult(init, formProduct, payload, res) {
+    var wrongKey = Logic.normalizeText(str(payload.product));
+    var target = isObject(res) && isObject(res.spec) && typeof res.spec.product === 'string' && res.spec.product !== '' ? res.spec.product : str(payload.target);
+    var targetKey = Logic.normalizeText(target);
+    var base = isObject(init) ? init : {};
+    var aliases = {};
+    var old = aliasesOf(base);
+    Object.keys(old).forEach(function (k) {
+      aliases[k] = Logic.normalizeText(old[k]) === wrongKey ? target : old[k];
+    });
+    aliases[wrongKey] = target;
+    var next = Object.assign({}, base, { productAliases: aliases });
+    if (isObject(res) && isObject(res.spec)) next = mergeSpec(next, res.spec);
+    next = applyAliasesToInit(next);
+    var cur = typeof formProduct === 'string' ? formProduct : '';
+    var changed = cur !== '' && Logic.normalizeText(cur) === wrongKey && wrongKey !== targetKey;
+    return {
+      init: next, product: changed ? target : cur, productChanged: changed,
+      toast: correctDoneToast(res, payload)
+    };
+  }
+
+  // 清單上「有更正未完成」：整理後端的 incomplete（格式不對的丟掉）
+  function normalizeIncomplete(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).forEach(function (e) {
+      if (!isObject(e) || typeof e.product !== 'string' || typeof e.target !== 'string' || e.product === '' || e.target === '') return;
+      out.push({ id: str(e.id), product: e.product, target: e.target, mode: e.mode === '合併' ? '合併' : '改名' });
+    });
+    return out;
+  }
+
+  function incompleteText(e) {
+    return '有更正未完成：' + e.product + ' → ' + e.target;
+  }
+
+  // 繼續完成後（成功或失敗）清單的狀態
+  function resumeDoneState(kind, res, entry) {
+    if (kind === 'ok') return { sending: false, resumeError: '', incomplete: [] };
+    if (kind === 'rejected') {
+      var part = partitionActionErrors(rejectionErrors(res));
+      return { sending: false, resumeError: part.general.concat(Object.keys(part.fields).map(function (k) { return part.fields[k]; })).join('；') };
+    }
+    return { sending: false, resumeError: '連不上伺服器，請稍後再按「繼續完成」（' + entry.product + '）' };
+  }
+  /* 3.6-correct:end */
+
   return {
     FIELD_ORDER: FIELD_ORDER,
     MAX_SUGGESTIONS: MAX_SUGGESTIONS,
@@ -1700,6 +2096,8 @@
     MGR_SCREEN: MGR_SCREEN,
     MGR_DETAIL_SCREEN: MGR_DETAIL_SCREEN,
     MGR_PANEL_SCREEN: MGR_PANEL_SCREEN,
+    MGR_CORRECT_SCREEN: MGR_CORRECT_SCREEN,
+    MGR_CONFIRM_SCREEN: MGR_CONFIRM_SCREEN,
     isMgrNavScreen: isMgrNavScreen,
     fetchSpecList: fetchSpecList,
     classifySpecList: classifySpecList,
@@ -1727,6 +2125,39 @@
     mgrPopKind: mgrPopKind,
     mgrEntryState: mgrEntryState,
     specsWithCatalog: specsWithCatalog,
+    /* 3.6-correct:begin */
+    aliasesOf: aliasesOf,
+    resolveProductAlias: resolveProductAlias,
+    applyAliasesToInit: applyAliasesToInit,
+    aliasDraftState: aliasDraftState,
+    draftAliasNotice: draftAliasNotice,
+    correctedToOf: correctedToOf,
+    correctedSubmitState: correctedSubmitState,
+    correctNavTitle: correctNavTitle,
+    newCorrectDraft: newCorrectDraft,
+    openCorrectState: openCorrectState,
+    correctEditState: correctEditState,
+    correctInputState: correctInputState,
+    correctSuggestions: correctSuggestions,
+    correctWrongSegments: correctWrongSegments,
+    fetchCorrectPreview: fetchCorrectPreview,
+    classifyCorrectPreview: classifyCorrectPreview,
+    correctPreviewLoadedState: correctPreviewLoadedState,
+    correctPreviewFailedState: correctPreviewFailedState,
+    correctConfirmState: correctConfirmState,
+    correctCheckedState: correctCheckedState,
+    buildCorrectPayload: buildCorrectPayload,
+    buildResumePayload: buildResumePayload,
+    correctSendBlock: correctSendBlock,
+    classifyCorrectResponse: classifyCorrectResponse,
+    correctFailState: correctFailState,
+    correctDoneToast: correctDoneToast,
+    applyCorrectionResult: applyCorrectionResult,
+    normalizeIncomplete: normalizeIncomplete,
+    incompleteText: incompleteText,
+    resumeDoneState: resumeDoneState,
+    CORRECT_BIG_COUNT: CORRECT_BIG_COUNT,
+    /* 3.6-correct:end */
     NAV_TABLE: NAV_TABLE,
     navKey: navKey,
     navInfo: navInfo,
