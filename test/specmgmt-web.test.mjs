@@ -84,8 +84,10 @@ test('3.4 面板內容：確認修改列出差異、停用說明與停用人員�
   assert.match(app, /'放棄修改？'/);
   for (const f of ['index.html', 'app.js', 'core.js']) assert.ok(!read(f).includes('更正'), f);
 });
-test('3.4 改過的格子：藍框與「已修改」；停用鈕是虛線紅框；沒有改任何值時儲存修改停用', () => {
-  assert.match(css, /\.field\.chg \.ctl/);
+test('3.4 改過的格子：3px 灰框（不用藍）與「已修改」；停用鈕是虛線紅框；沒有改任何值時儲存修改停用', () => {
+  assert.match(css, /\.field\.chg \.ctl \{ border: 3px solid #3A3E43/);
+  assert.ok(!/\.chg[^
+]*(1F4F8A|--select)/i.test(css));
   assert.match(css, /\.md-danger \{[^}]*dashed var\(--ng\)/);
   assert.match(html, /class="chg-mark" hidden>已修改</);
   assert.match(mgrSrc, /save\.disabled = m\.sending \|\| !ch\.any/);

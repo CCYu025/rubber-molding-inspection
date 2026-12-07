@@ -384,15 +384,15 @@ select.ctl { appearance: auto; }
   font-size: 18px; font-weight: 700; overflow-wrap: anywhere;
 }
 .md-current { font-size: 32px; font-weight: 700; margin: 4px 0; overflow-wrap: anywhere; }
-.chg-mark { margin-left: 6px; font-size: 13px; font-weight: 700; color: #1F4F8A; }
-.field.chg .ctl { border: 3px solid #1F4F8A; background: #E4ECF7; }
+.chg-mark { margin-left: 6px; font-size: 13px; font-weight: 700; color: var(--text2); }
+.field.chg .ctl { border: 3px solid #3A3E43; }
 .field.chg.has-error .ctl { border-color: var(--ng); }
 .md-hist { list-style: none; margin: 0; padding: 0; }
 .md-hist li { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 8px 0; border-top: 1px dashed var(--sec-line); font-size: 15px; }
 .md-hist li:first-child { border-top: 0; }
 .md-h-when { color: var(--text2); min-width: 92px; }
 .md-h-range { font-family: var(--mono); }
-.md-h-tag { font-weight: 700; color: var(--ng); }
+.md-h-tag { font-weight: 700; }
 .md-danger {
   display: block; width: 100%; min-height: 56px; margin: 8px 0 0; background: transparent; color: var(--ng);
   border: 2px dashed var(--ng); border-radius: 6px; font-size: 17px; font-weight: 700; cursor: pointer;

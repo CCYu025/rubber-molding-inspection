@@ -105,11 +105,11 @@ test('A11 style.css：寬度上限 560px、底部列 76px、安全區、焦點�
   assert.match(css, /outline:\s*3px solid var\(--text\)/);
   assert.match(css, /overflow-x:\s*hidden/);
 });
-test('ADR-0002：藍色 #1F4F8A 只用在選取與 3.4 期「改過的格子」（變數定義 + 選取狀態 + .chg）', () => {
+test('ADR-0002：藍色 #1F4F8A 只用在選取（變數定義 + 選取狀態）', () => {
   const css = read('style.css');
   const uses = css.split('\n').filter((l) => /var\(--select\)|#1F4F8A/i.test(l) && !/^\s*--select:/.test(l));
   assert.ok(uses.length > 0);
-  for (const l of uses) assert.match(l, /aria-(checked|pressed|selected)|\.tog\[|\.chg/, l); // 3.4：改過的格子（.chg）用同一個藍色
+  for (const l of uses) assert.match(l, /aria-(checked|pressed|selected)|\.tog\[/, l);
 });
 test('A-sw：sw.js 不快取 API（跨來源直接放行）、快取名稱帶版本並清舊版', () => {
   const sw = read('sw.js');
