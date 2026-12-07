@@ -95,3 +95,11 @@ test('3.4 來自後端的文字一律用 textContent（管理畫面沒有 innerH
   assert.ok(!/innerHTML|insertAdjacentHTML/.test(mgrSrc));
   assert.match(mgrSrc, /textContent/);
 });
+test('3.4 成功後先更新清單那一列並標為暫時資料；暫時資料不能開詳細頁（base 只取自重讀）；重繪都套用停用區展開規則', () => {
+  assert.match(mgrSrc, /kind === 'ok'[\s\S]*Core\.patchCatalog\(m\.data[\s\S]*m\.provisional = true/);
+  assert.match(mgrSrc, /m\.provisional = false/);
+  assert.match(mgrSrc, /!m\.data \|\| m\.provisional/);
+  assert.match(mgrSrc, /'更新中…'/);
+  assert.match(mgrSrc, /function renderMgrList[\s\S]*Core\.disabledAreaState\(/);
+  assert.match(mgrSrc, /disManual = true/);
+});

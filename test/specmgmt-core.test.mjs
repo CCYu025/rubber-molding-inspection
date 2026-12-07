@@ -259,3 +259,28 @@ test('B8 mgrPopKind：落點層級小於目前 → 退一層；大於等於 → 
   assert.equal(C.mgrPopKind({ view: 'detail', panel: true }, C.MGR_PANEL_SCREEN), 'forward');
   assert.equal(C.mgrLayerDepth('specAdd'), -1);
 });
+test('B8 patchCatalog：修改、停用、重新啟用後立刻反映在清單那一列（含分組），不改原陣列', () => {
+  const cat = catalog();
+  const upd = C.patchCatalog(cat, 'update', { product: 'A20', lower: 1.1, upper: 1.35, timestamp: '2026-12-08T01:00:00.000Z', registrant: '測試乙' });
+  const a = upd.find((x) => x.product === 'A20');
+  assert.deepEqual([a.lower, a.upper, a.disabled, a.registrant], [1.1, 1.35, false, '測試乙']);
+  assert.equal(C.mgrGroups(upd, '').active.find((x) => x.product === 'A20').rangeText, '1.10–1.35');
+  assert.equal(C.mgrGroups(cat, '').active.find((x) => x.product === 'A20').rangeText, '1.00–2.00');
+  const dis = C.patchCatalog(cat, 'disable', { product: 'a20', lower: 1, upper: 2, timestamp: '2026-12-08T01:00:00.000Z' });
+  const g = C.mgrGroups(dis, '');
+  assert.ok(g.disabled.some((x) => x.product === 'A20'));
+  assert.ok(!g.active.some((x) => x.product === 'A20'));
+  const en = C.patchCatalog(cat, 'enable', { product: 'OLD-1', lower: 1, upper: 2, timestamp: '2026-12-08T01:00:00.000Z' });
+  assert.ok(C.mgrGroups(en, '').active.some((x) => x.product === 'OLD-1'));
+  assert.equal(C.patchCatalog(cat, 'update', null).length, cat.length);
+  assert.equal(C.patchCatalog(cat, 'update', { product: 'A20', lower: 'x', upper: 2 }).find((x) => x.product === 'A20').lower, 1);
+});
+test('B8 disabledAreaState：搜尋命中停用區就展開；手動收合後關鍵字不變就維持收合；關鍵字一變重新套用', () => {
+  const f = (s) => C.disabledAreaState({ query: 'p34', lastQuery: 'p34', expand: true, manual: false, open: false, ...s });
+  assert.deepEqual(f({}), { open: true, manual: false }); // 重讀後重繪：關鍵字沒變也要展開
+  assert.deepEqual(f({ manual: true, open: false }), { open: false, manual: true });
+  assert.deepEqual(f({ manual: true, open: false, lastQuery: 'p3' }), { open: true, manual: false });
+  assert.deepEqual(f({ expand: false, open: true }), { open: true, manual: false }); // 沒命中不主動收合
+  assert.deepEqual(f({ expand: false, open: false }), { open: false, manual: false });
+  assert.deepEqual(C.disabledAreaState(undefined), { open: false, manual: false });
+});

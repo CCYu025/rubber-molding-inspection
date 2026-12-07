@@ -1275,7 +1275,7 @@
       mode: 'ready', // 'offline'：顯示「需要連線」
       view: 'list', // 'list' | 'detail'
       data: null, // 完整清單（Core.normalizeCatalog 的結果）
-      loading: false, failed: false, loadToken: 0, disOpen: false, listScrollY: 0,
+      loading: false, failed: false, loadToken: 0, disOpen: false, disManual: false, lastQuery: '', provisional: false, listScrollY: 0,
       item: null, draft: null, serverErrors: {}, notice: '', showAll: false,
       uncertain: false, sending: false, actionToken: 0,
       panel: null, // null | 'confirm' | 'disable' | 'discard'
@@ -1376,7 +1376,7 @@
     if (S.mgr !== m || m.loadToken !== token) return false;
     m.loading = false;
     var ok = Core.classifySpecList(res) === 'ok';
-    if (ok) m.data = Core.normalizeCatalog(res.specs);
+    if (ok) { m.data = Core.normalizeCatalog(res.specs); m.provisional = false; }
     m.failed = !ok;
     if (m.view === 'list') renderMgrList();
     return ok;
@@ -1400,12 +1400,17 @@
     var m = S.mgr;
     if (!m) return;
     var hasData = m.data !== null;
-    $('mgr-loading').hidden = !(m.loading && !hasData);
+    $('mgr-loading').hidden = !m.loading;
+    $('mgr-loading').textContent = hasData ? '更新中…' : '讀取中…';
     $('mgr-fail').hidden = !m.failed;
     $('mgr-lists').hidden = !hasData;
     if (!hasData) return;
     var q = $('mgr-q').value;
     var g = Core.mgrGroups(m.data, q);
+    var ds = Core.disabledAreaState({ query: q.trim(), lastQuery: m.lastQuery, expand: g.expandDisabled, manual: m.disManual, open: m.disOpen });
+    m.lastQuery = q.trim();
+    m.disManual = ds.manual;
+    m.disOpen = ds.open;
     $('mgr-active-title').textContent = '使用中（' + g.active.length + '）';
     var ul = $('mgr-active');
     ul.textContent = '';
@@ -1427,7 +1432,6 @@
   function onMgrQuery() {
     var m = S.mgr;
     if (!m || m.data === null) return;
-    if (Core.mgrGroups(m.data, $('mgr-q').value).expandDisabled) m.disOpen = true;
     renderMgrList();
     $('mgr-lists').scrollTop = 0;
   }
@@ -1451,7 +1455,7 @@
   // push：從清單點進來（推一層歷史）。stale 後重新讀取時不推
   function openMgrDetail(product, push) {
     var m = S.mgr;
-    if (!m || !m.data || m.view === 'detail' && push) return;
+    if (!m || !m.data || m.provisional || m.view === 'detail' && push) return; // 暫時資料（成功後先顯示的）不能當 baseTimestamp
     var it = Core.findCatalogItem(m.data, product);
     if (!it) return;
     if (push) {
@@ -1702,6 +1706,10 @@
     var here = S.mgr === m && m.actionToken === token;
     if (here) m.sending = false;
     if (kind === 'ok') {
+      if (S.mgr === m && m.data !== null) {
+        m.data = Core.patchCatalog(m.data, op, res && res.spec ? res.spec : { product: payload.product, lower: payload.lower, upper: payload.upper, timestamp: '' });
+        m.provisional = true; // 重新讀取完成前，清單只是暫時的
+      }
       applyActionResult(op, payload, res); // 就算已離開畫面，後端已寫入，填表用的規格也要更新
       if (here) closePanelByCode(leaveDetailByCode);
       return;
@@ -1756,6 +1764,7 @@
     $('mgr-dis-toggle').addEventListener('click', function () {
       if (!S.mgr) return;
       S.mgr.disOpen = !S.mgr.disOpen;
+      S.mgr.disManual = true;
       renderMgrList();
     });
     $('btn-mgr-retry').addEventListener('click', function () { loadMgrData(); });

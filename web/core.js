@@ -1152,6 +1152,42 @@
     };
   }
 
+  // 成功後先用回應的 spec 立刻更新清單中那一列（含停用、重新啟用移到對應分組）。這份資料只是暫時的：
+  // 變更紀錄不補，時間戳記取自回應，所以重新讀取完成前不得拿來當 baseTimestamp（呼叫端要擋）。回新陣列，不改原物件
+  function patchCatalog(catalog, op, spec) {
+    var list = normalizeCatalog(catalog);
+    if (!isObject(spec) || typeof spec.product !== 'string') return list;
+    var lower = finiteOrNull(Logic.parseNumber(spec.lower));
+    var upper = finiteOrNull(Logic.parseNumber(spec.upper));
+    if (lower === null || upper === null) return list;
+    var key = Logic.normalizeText(spec.product);
+    var found = false;
+    var out = list.map(function (s) {
+      if (Logic.normalizeText(s.product) !== key) return s;
+      found = true;
+      return Object.assign({}, s, {
+        lower: lower, upper: upper, timestamp: str(spec.timestamp), registrant: str(spec.registrant),
+        disabled: op === 'disable', invalid: lower >= upper
+      });
+    });
+    if (!found) {
+      out.push({ product: key, lower: lower, upper: upper, timestamp: str(spec.timestamp), registrant: str(spec.registrant),
+        disabled: op === 'disable', invalid: lower >= upper, history: [] });
+    }
+    out.sort(function (a, b) { return Logic.naturalCompare(a.product, b.product); });
+    return out;
+  }
+
+  // 清單「已停用」區的展開狀態（每次重繪都套用）：有關鍵字且停用區有命中 → 展開；
+  // 使用者手動收合後，在關鍵字改變前維持收合。s：{ query, lastQuery, expand, manual, open }
+  function disabledAreaState(s) {
+    var st = isObject(s) ? s : {};
+    var manual = st.query !== st.lastQuery ? false : st.manual === true;
+    var open = st.open === true;
+    if (st.expand === true && !manual) open = true;
+    return { open: open, manual: manual };
+  }
+
   function findCatalogItem(catalog, product) {
     var k = Logic.normalizeText(typeof product === 'string' ? product : '');
     if (k === '') return null;
@@ -1454,6 +1490,8 @@
     classifySpecList: classifySpecList,
     normalizeCatalog: normalizeCatalog,
     findCatalogItem: findCatalogItem,
+    patchCatalog: patchCatalog,
+    disabledAreaState: disabledAreaState,
     mdText: mdText,
     mdHmText: mdHmText,
     mgrGroups: mgrGroups,
