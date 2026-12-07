@@ -30,14 +30,16 @@ function textColumns_() {
   return InspectionLogic.textColumns();
 }
 
-// 讀「檢查紀錄」第 1 列（實際有標題的部分，去掉尾端空白格）
-function readRecordHeaders_(sheet) {
-  var cols = Math.max(sheet.getMaxColumns(), InspectionLogic.RECORD_HEADERS.length);
-  var row = sheet.getRange(1, 1, 1, cols).getValues()[0].map(function (v) {
-    return v === null || v === undefined ? '' : String(v);
-  });
-  while (row.length > 0 && row[row.length - 1] === '') row.pop();
-  return row;
+// 讀「檢查紀錄」第 1 列的前 width 欄（不足補空字串）。第 width 欄以後的內容一律忽略（管理者可能在右側自加備註欄）。
+function readRecordHeaders_(sheet, width) {
+  var cols = Math.min(width, sheet.getMaxColumns());
+  var row = cols > 0 ? sheet.getRange(1, 1, 1, cols).getValues()[0] : [];
+  var out = [];
+  for (var i = 0; i < width; i++) {
+    var v = row[i];
+    out.push(v === null || v === undefined ? '' : String(v));
+  }
+  return out;
 }
 
 function jsonOut_(obj) {
@@ -148,7 +150,7 @@ function setupSheets() {
   }
   // 文字欄整欄設為純文字，避免 001、1E5、1-2、TRUE 被自動轉型。只設格式，不動資料。
   // 標題不是新版時（例如尚未執行 migrateRecords32 的舊版試算表）不動格式，以免設錯欄。
-  if (InspectionLogic.sameHeaders(readRecordHeaders_(records), InspectionLogic.RECORD_HEADERS)) {
+  if (InspectionLogic.sameHeaders(readRecordHeaders_(records, InspectionLogic.RECORD_HEADERS.length), InspectionLogic.RECORD_HEADERS)) {
     textColumns_().forEach(function (c) {
       records.getRange(1, c, records.getMaxRows(), 1).setNumberFormat('@');
     });
@@ -170,12 +172,13 @@ function migrateRecords32() {
   try {
     var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_RECORDS);
     if (!sheet) throw new Error('找不到「檢查紀錄」分頁');
-    var headers = readRecordHeaders_(sheet);
+    var headers = readRecordHeaders_(sheet, InspectionLogic.RECORD_HEADERS.length);
     if (InspectionLogic.sameHeaders(headers, InspectionLogic.RECORD_HEADERS)) {
       console.log('已是新版，不需搬移');
       return { ok: true, migrated: false, message: '已是新版' };
     }
-    if (!InspectionLogic.sameHeaders(headers, InspectionLogic.LEGACY_RECORD_HEADERS_32)) {
+    // 舊版只比對前 18 欄；第 19 欄以後（含使用者自加的備註）隨插入位移，不判斷
+    if (!InspectionLogic.sameHeaders(headers.slice(0, InspectionLogic.LEGACY_RECORD_HEADERS_32.length), InspectionLogic.LEGACY_RECORD_HEADERS_32)) {
       throw new Error('「檢查紀錄」第 1 列標題不是預期的舊版或新版，未做任何修改');
     }
     var lowerCol = InspectionLogic.LEGACY_RECORD_HEADERS_32.indexOf('下模溫度') + 1;
@@ -324,7 +327,7 @@ function doPost(e) {
     var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_RECORDS);
     if (!sheet) return fail_('找不到「檢查紀錄」分頁，請先執行 setupSheets');
     // 寫入前確認欄位版本（避免新後端寫進尚未搬移的試算表）
-    if (!InspectionLogic.sameHeaders(readRecordHeaders_(sheet), InspectionLogic.RECORD_HEADERS)) {
+    if (!InspectionLogic.sameHeaders(readRecordHeaders_(sheet, InspectionLogic.RECORD_HEADERS.length), InspectionLogic.RECORD_HEADERS)) {
       return fail_(HEADER_MISMATCH_ERROR);
     }
     var lastRow = sheet.getLastRow();

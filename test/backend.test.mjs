@@ -934,7 +934,7 @@ test('3.2 submit：標題不是新版 → 回錯誤、不寫入（舊版 18 欄�
   assert.equal(env.records.writes, 0);
 });
 test('3.2 submit：標題缺欄、順序不同、只有一欄都拒寫；新版照常寫入', () => {
-  for (const h of [['紀錄ID'], NEW_HEADERS.slice(0, 20), [...NEW_HEADERS.slice(0, 19), NEW_HEADERS[20], NEW_HEADERS[19]], [...NEW_HEADERS, '多餘']]) {
+  for (const h of [['紀錄ID'], NEW_HEADERS.slice(0, 20), [...NEW_HEADERS.slice(0, 19), NEW_HEADERS[20], NEW_HEADERS[19]], [...NEW_HEADERS.slice(0, 8), '插入', ...NEW_HEADERS.slice(8, 20)]]) {
     const env = makeEnv({ recordHeaders: h });
     const r = post(env, goodInput());
     assert.equal(r.ok, false);
@@ -1002,7 +1002,7 @@ test('3.2 migrateRecords32：已是新版的試算表（全新建立）不動', 
   assert.equal(env.records.insertedColumns, undefined);
 });
 test('3.2 migrateRecords32：未知標題 → 丟錯、不插欄、不改任何東西', () => {
-  for (const h of [['紀錄ID', '怪'], NEW_HEADERS.slice(0, 20), [...OLD_HEADERS.slice(0, 17), '別的'], [...OLD_HEADERS, '多餘'], ['x']]) {
+  for (const h of [['紀錄ID', '怪'], NEW_HEADERS.slice(0, 20), [...OLD_HEADERS.slice(0, 17), '別的'], [...OLD_HEADERS.slice(0, 8), '插入', ...OLD_HEADERS.slice(8)], ['x']]) {
     const env = makeEnv({ recordHeaders: h });
     const snap = JSON.stringify(env.records.rows);
     assert.throws(() => runMigrate(env));
@@ -1051,4 +1051,24 @@ test('3.2 init：舊版與新版試算表的 recent／recentProducts 都能運�
   const r = get(env, { action: 'init', m: 'H2' });
   assert.equal(r.recent[0].judgment, 'NG');
   assert.equal(r.recentProducts[0].product, 'ABC-1');
+});
+
+test('3.2 第 22 欄以後有內容（管理者自加備註欄）：submit 照常寫入、migrate 照常判斷', () => {
+  const env = makeEnv({ recordHeaders: [...NEW_HEADERS, '備註', '另一欄'] });
+  assert.equal(post(env, goodInput()).ok, true);
+  assert.equal(env.records.rows.length, 2);
+  const snap = JSON.stringify(env.records.rows);
+  const res = runMigrate(env);
+  assert.equal(res.migrated, false); // 判為已是新版，不動
+  assert.equal(JSON.stringify(env.records.rows), snap);
+  assert.equal(env.records.insertedColumns, undefined);
+  // 舊版 + 第 19 欄以後的備註：仍判為舊版並搬移，備註隨插入位移
+  const old = makeEnv({ recordHeaders: [...OLD_HEADERS, '我的備註'] });
+  assert.equal(runMigrate(old).migrated, true);
+  assert.deepEqual(old.records.rows[0].slice(0, 21), NEW_HEADERS);
+  assert.equal(old.records.rows[0][21], '我的備註');
+  // 備註欄放在新版標題的第 22 欄與舊版判斷互不混淆：缺欄、順序不同仍拒寫
+  const bad = makeEnv({ recordHeaders: [...NEW_HEADERS.slice(0, 20), '', '備註'] });
+  assert.equal(post(bad, goodInput()).error, '試算表欄位版本不符，請通知管理者');
+  assert.throws(() => runMigrate(bad));
 });

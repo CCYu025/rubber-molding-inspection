@@ -1406,3 +1406,20 @@ test('3.2 離線佇列：新版 payload 用新欄位原樣放入；舊佇列內�
   assert.equal(b.payload.thicknessMax, 1.95);
   assert.equal('thickness' in b.payload, false);
 });
+
+test('3.2 submit 因標題不符回 ok:false（無 errors 陣列）→ 前端視為可重試，進本機佇列保留，不丟掉', async () => {
+  const s = fakeStorage();
+  const q = core.createQueue(s);
+  const payload = payloadN(7);
+  const res = { ok: false, error: '試算表欄位版本不符，請通知管理者' };
+  assert.equal(core.classifyResponse(res), 'retry');
+  const r = await core.submitOrQueue(payload, async () => res, q);
+  assert.equal(r.kind, 'queued');
+  assert.equal(q.pendingCount(), 1);
+  // 補送時同樣不丟棄：留在待送，不被標成退回
+  const f = await core.flushQueue(q, async () => res);
+  assert.equal(f.sent, 0);
+  assert.equal(f.rejected, 0);
+  assert.equal(q.pendingCount(), 1);
+  assert.equal(q.rejectedCount(), 0);
+});
