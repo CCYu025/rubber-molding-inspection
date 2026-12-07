@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve, join } from 'node:path';
 import { buildLogicGs, TARGET } from './build-gas.mjs';
-import { buildLogicJs, buildSwJs, TARGET as WEB_TARGET, SW_TARGET } from './build-web.mjs';
+import { buildLogicJs, buildSwJs, buildIndexHtml, INDEX_TARGET, TARGET as WEB_TARGET, SW_TARGET } from './build-web.mjs';
 import { scanContent, isExcluded } from './repo-scan.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -23,7 +23,8 @@ if (checks['gas-sync'] === 'fail') console.error('gas-sync 失敗：gas/Logic.gs
 try {
   const actual = existsSync(WEB_TARGET) ? readFileSync(WEB_TARGET, 'utf8').replace(/\r\n/g, '\n') : null;
   const sw = existsSync(SW_TARGET) ? readFileSync(SW_TARGET, 'utf8').replace(/\r\n/g, '\n') : null;
-  checks['web-sync'] = actual === buildLogicJs() && sw === buildSwJs() ? 'pass' : 'fail';
+  const html = existsSync(INDEX_TARGET) ? readFileSync(INDEX_TARGET, 'utf8').replace(/\r\n/g, '\n') : null;
+  checks['web-sync'] = actual === buildLogicJs() && sw === buildSwJs() && html === buildIndexHtml() ? 'pass' : 'fail';
 } catch {
   checks['web-sync'] = 'fail';
 }
