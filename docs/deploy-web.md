@@ -26,3 +26,14 @@ push 到 main 且 `web/**` 有變更時，`.github/workflows/pages.yml` 會把 `
 
 - 離線時畫面頂端顯示「離線・使用離線資料」；紀錄先存在手機本機，連線後自動補送，重複送出不會產生重複紀錄。
 - 若頁首出現「N 筆被退回」，代表後端拒絕該紀錄（例如人員已停用），點開可看原因並刪除本機紀錄。
+
+## 部署後自動檢查（3.5 期）
+
+`.github/workflows/pages.yml` 在 deploy 之後有 `verify` job，執行 `node scripts/check-deploy.mjs "$PAGE_URL"`（網址取自 Pages 的 `page_url` 輸出，不寫死；只用 curl 與 node）：
+
+- 抓正式網址的 `index.html`（加不重複的查詢字串避開快取），取出所有 `?v=` 引用，逐一下載並比對內容 hash，也要和 repo 的 build 結果（`npm run build:web`）一致。
+- `sw.js` 的 `VERSION` 要與 repo 的 build 結果一致。
+- Pages 生效有延遲：每 15 秒重試、最多 12 次（約 3 分鐘）；仍不符就讓工作流程失敗。
+- 手動檢查：`node scripts/check-deploy.mjs <正式網址>`（需在 repo 內、且 `web/` 已 build）。
+- 這是「告警」，不是「擋下」：`verify` job 在 deploy 之後執行，失敗時網站已經部署出去了，要人工處理（重新執行 workflow，或修正後再合併）。
+- 使用 ubuntu runner 內建的 node 與 curl，不安裝任何套件。

@@ -209,18 +209,18 @@ test('2.2 index.html：常駐新增品名連結是站內 <button>，文字「＋
 });
 test('2.2 index.html：新增畫面元件都存在', () => {
   const html = read('index.html');
-  for (const id of ['screen-spec', 'spec-offline', 'btn-spec-offline-back', 'spec-title', 's-product', 's-product-as', 's-existing',
-    's-confirm', 's-warn', 's-lower', 's-upper', 's-registrant', 'spec-retry-msg', 'spec-err', 'spec-bar', 'btn-spec-cancel',
+  for (const id of ['screen-spec', 'spec-offline', 'nav-title', 's-product', 's-product-as', 's-existing',
+    's-confirm', 's-warn', 's-lower', 's-upper', 's-registrant', 'spec-retry-msg', 'spec-err', 'spec-bar',
     'btn-spec-save', 'spec-discard', 'btn-spec-discard', 'btn-spec-keep']) {
     assert.ok(html.includes('id="' + id + '"'), id);
   }
   assert.match(html, /需要連線才能新增品名規格/);
-  assert.match(html, /返回填寫/);
+  assert.match(html, /回填寫/);
   assert.match(html, /儲存後立即可選。品名儲存前自動轉大寫、全形轉半形。/);
   assert.match(html, /確認更新這個品名的規格/);
   assert.match(html, /變動超過 20%，請再確認數值/);
   assert.match(html, /不確定是否已儲存，請按重試（不會重複新增）/);
-  assert.match(html, /已有內容，確定放棄？/);
+  assert.match(html, /放棄修改？/);
   assert.match(html, /id="s-lower"[^>]*inputmode="decimal"/);
   assert.match(html, /id="s-upper"[^>]*inputmode="decimal"/);
   assert.match(html, /id="s-confirm"[^>]*role="checkbox"/);
