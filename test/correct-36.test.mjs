@@ -687,3 +687,145 @@ test('revertCorrection 只還原仍是目標品名的紀錄（之後又被別的
   assert.equal(out.skipped, 1);
   assert.equal(rows[1][COL.product], 'MANUAL-EDIT');
 });
+
+// ---------- L2 第一輪補強 ----------
+test('L2 M02 planRewrite 整格比對：W+"2"、"X"+W、W 去尾字元的紀錄不被改', () => {
+  const env = env36();
+  const ids = addRecords(env, [[W + '2'], ['X' + W], [W.slice(0, -1)], [W], [W + ' '], [' ' + W]]);
+  const r = post(env, cbody(300));
+  assert.equal(r.ok, true);
+  const ps = products(env);
+  assert.deepEqual(ps.slice(0, 3), [W + '2', 'X' + W, W.slice(0, -1)]);
+  assert.equal(ps[3], R);
+  assert.ok(detailRows(env).every((d) => d[1] === ids[3] || d[1] === ids[4] || d[1] === ids[5]));
+  assert.equal(L.planRewrite([[], ...[0].map(() => [])], W, null).length, 0);
+  const rows = [W + '2', 'X' + W, W.slice(0, -1), W].map((p) => { const x = []; x[COL.product] = p; x[COL.recordId] = 'id-' + p.length; return x; });
+  assert.deepEqual(L.planRewrite(rows, W, null).map((p) => p.row), [5]);
+});
+test('L2 M14 明細依更正ID 過濾：兩次合併到同一目標，revert 第一次不動第二次的紀錄；續跑同理', () => {
+  const env = env36({ specRows: [HEAD, [T1, W, 4.4, 4.9, '測試甲'], [T2, R, 4.4, 4.8, '測試丙'], [T1, 'WRONG-B', 4.4, 4.8, '測試甲']] });
+  addRecords(env, [[W, 'H2'], [W, 'G1'], ['WRONG-B', 'H2'], ['WRONG-B', 'H2'], ['WRONG-B', 'G1']]);
+  assert.equal(post(env, cbody(310)).ok, true);
+  const sb = get(env, { action: 'specList' }).specs.find((s) => s.product === 'WRONG-B');
+  assert.equal(post(env, cbody(311, { product: 'WRONG-B', baseTimestamp: sb.timestamp, targetBaseTimestamp: get(env, { action: 'specList' }).specs.find((s) => s.product === R).timestamp })).ok, true);
+  assert.equal(detailRows(env).length, 5);
+  const out = env.ctx.revertCorrection(RID(310));
+  assert.equal(out.restored, 2);
+  const ps = products(env);
+  assert.equal(ps.filter((p) => p === W).length, 2);
+  assert.equal(ps.filter((p) => p === 'WRONG-B').length, 0); // 第二次的紀錄仍是 R
+  assert.equal(ps.filter((p) => p === R).length, 3);
+  // 續跑：detailIds_ 只認自己的更正ID，另一次的明細不計入筆數
+  const env2 = env36({ specRows: [HEAD, [T1, W, 4.4, 4.9, '測試甲'], [T2, R, 4.4, 4.8, '測試丙'], [T1, 'WRONG-B', 4.4, 4.8, '測試甲']] });
+  env2.ctx.REWRITE_BATCH = 1;
+  addRecords(env2, [['WRONG-B', 'H2'], ['WRONG-B', 'G1'], [W, 'H2'], [W, 'G1'], [W, 'H2']]);
+  const restore = throwOnce(env2.records, 'getRangeList');
+  post(env2, cbody(312, { product: 'WRONG-B', baseTimestamp: T1.toISOString() }));
+  restore();
+  assert.equal(post(env2, cbody(312, { product: 'WRONG-B', baseTimestamp: T1.toISOString() })).count, 2);
+  assert.equal(post(env2, cbody(313)).count, 3);
+  assert.equal(detailRows(env2).filter((d) => d[0] === RID(312)).length, 2);
+});
+test('L2 M20 樂觀鎖兩端都要擋「比現行舊」的基準', () => {
+  const env = env36();
+  rejects(env, cbody(320, { baseTimestamp: new Date('2026-12-01T00:59:59Z').toISOString() }), 'stale');
+  rejects(env, cbody(321, { targetBaseTimestamp: new Date('2026-12-02T00:59:59Z').toISOString() }), 'stale');
+  rejects(env, cbody(322, { targetBaseTimestamp: new Date('2026-12-01T01:00:00Z').toISOString() }), 'stale');
+});
+test('L2 M10 revert 後重新更正（時間已前進）：追加第二列「已併入」，init 認得別名', () => {
+  const env = env36();
+  seedMix(env);
+  let now = new Date('2026-12-09T01:00:00Z').getTime();
+  const RealDate = Date;
+  env.ctx.Date = class extends RealDate { constructor(...a) { if (a.length === 0) super(now); else super(...a); } static now() { return now; } };
+  merged(env, 330);
+  const mergedRows = () => specRows(env).filter((r) => r[5] === '已併入' && r[1] === W);
+  assert.equal(mergedRows().length, 1);
+  now += 60000;
+  env.ctx.revertCorrection(RID(330));
+  now += 60000;
+  const w = get(env, { action: 'specList' }).specs.find((s) => s.product === W);
+  assert.equal(post(env, cbody(331, { baseTimestamp: w.timestamp })).ok, true);
+  assert.equal(mergedRows().length, 2, '第二次更正要再追加一列「已併入」');
+  assert.deepEqual(initOf(env).productAliases, { [W]: R });
+  assert.ok(!initOf(env).specs.some((s) => s.product === W));
+});
+test('L2 M29 進行中時同 requestId、同品名但不同目標的重送被擋，不寫入', () => {
+  const env = interrupted(340, (e) => throwOnce(e.records, 'getRangeList'));
+  const before = snap(env);
+  const r = post(env, cbody(340, { target: 'TWG-OTHER-9', targetBaseTimestamp: undefined }));
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => e.field === 'requestId'));
+  assert.equal(snap(env), before);
+});
+test('L2 M03 REWRITE_BATCH 鎖定規格值 500', () => {
+  assert.equal(env36().ctx.REWRITE_BATCH, 500);
+});
+test('L2 M09 verifyRewrite：紀錄ID 不符、品名不符、列不存在都回報；全對才 ok', () => {
+  const row = (id, p) => { const x = []; x[COL.recordId] = id; x[COL.product] = p; return x; };
+  const plan = [{ row: 2, id: 'a' }, { row: 3, id: 'b' }];
+  assert.deepEqual(L.verifyRewrite([row('a', R), row('b', 'ＴＷＧ-125G5BY11')], plan, R), { ok: true, bad: [] });
+  assert.deepEqual(L.verifyRewrite([row('a', R), row('b', W)], plan, R), { ok: false, bad: [3] }); // 品名沒改到
+  assert.deepEqual(L.verifyRewrite([row('a', R), row('c', R)], plan, R), { ok: false, bad: [3] }); // 位移
+  assert.deepEqual(L.verifyRewrite([row('a', R)], plan, R), { ok: false, bad: [3] });
+  assert.deepEqual(L.verifyRowIds([row('a', W), row('x', W)], plan), { ok: false, bad: [3] });
+  assert.deepEqual(L.verifyRowIds([row('a', W), row('b', 'zzz')], plan), { ok: true, bad: [] }); // 寫前只看紀錄ID
+});
+
+// ---------- L2 第一輪：主 session 設計決定 1–3 ----------
+test('L2 決定1 revert 順序：A→B 後 B→C，直接復原 A→B 被拒並指出更正ID；先復原 B→C 後可復原；skipped 列出紀錄ID', () => {
+  const env = env36({ specRows: [HEAD, [T1, W, 4.4, 4.9, '測試甲'], [T2, R, 4.4, 4.8, '測試丙']] });
+  const ids = addRecords(env, [[W, 'H2'], [W, 'G1']]);
+  assert.equal(post(env, cbody(350)).ok, true);
+  const rr = get(env, { action: 'specList' }).specs.find((s) => s.product === R);
+  assert.equal(post(env, { ...rbody(351), product: R, target: 'TWG-NEW-C', baseTimestamp: rr.timestamp }).ok, true);
+  const before = snap(env);
+  assert.throws(() => env.ctx.revertCorrection(RID(350)), (e) => e.message.includes('請先復原') && e.message.includes(RID(351)));
+  assert.equal(snap(env), before);
+  env.ctx.revertCorrection(RID(351));
+  // 手動改掉一筆，復原 A→B 時應略過並列出紀錄ID
+  env.records.rows[1][COL.product] = 'MANUAL';
+  const out = env.ctx.revertCorrection(RID(350));
+  assert.equal(out.restored, 1);
+  assert.equal(out.skipped, 1);
+  assert.deepEqual([...out.skippedIds], [ids[0].toLowerCase()]);
+  assert.equal(corrRows(env).find((r) => r[L.CORR.id] === RID(350))[L.CORR.status], '已復原');
+});
+test('L2 決定2 已停用品名改名：新品名的規格列也是停用（上下限沿用），不出現在 init；合併時目標狀態不變', () => {
+  const rows = [HEAD, [T1, 'OFF-OLD', 2, 3, '測試甲'], [T2, 'OFF-OLD', 2, 3, '測試甲', '停用'], [T1, R, 4.4, 4.8, '測試丙']];
+  const env = env36({ specRows: rows });
+  addRecords(env, [['OFF-OLD', 'H2']]);
+  const it = get(env, { action: 'specList' }).specs.find((s) => s.product === 'OFF-OLD');
+  assert.equal(it.disabled, true);
+  const r = post(env, cbody(360, { product: 'OFF-OLD', target: 'OFF-NEW', baseTimestamp: it.timestamp, targetBaseTimestamp: undefined }));
+  assert.equal(r.ok, true);
+  const added = specRows(env).slice(rows.length);
+  assert.deepEqual(added.map((x) => [x[1], x[2], x[3], x[5]]), [['OFF-NEW', 2, 3, '停用'], ['OFF-OLD', 2, 3, '已併入']]);
+  const init = initOf(env);
+  assert.ok(!init.specs.some((s) => s.product === 'OFF-NEW' || s.product === 'OFF-OLD'));
+  const cat = get(env, { action: 'specList' }).specs.find((s) => s.product === 'OFF-NEW');
+  assert.equal(cat.disabled, true);
+  assert.equal(products(env)[0], 'OFF-NEW');
+  // 使用中的品名改名仍是使用中
+  const env2 = env36();
+  assert.equal(post(env2, rbody(361)).ok, true);
+  assert.ok(initOf(env2).specs.some((s) => s.product === 'TWG-NEW-1'));
+  // 合併到既有（使用中）目標：目標狀態不變
+  const env3 = env36({ specRows: rows });
+  const it3 = get(env3, { action: 'specList' }).specs.find((s) => s.product === 'OFF-OLD');
+  const tg = get(env3, { action: 'specList' }).specs.find((s) => s.product === R);
+  assert.equal(post(env3, cbody(362, { product: 'OFF-OLD', baseTimestamp: it3.timestamp, targetBaseTimestamp: tg.timestamp })).ok, true);
+  assert.ok(initOf(env3).specs.some((s) => s.product === R));
+});
+test('L2 決定3 進行中窗口：fromQueue 舊名、目標還沒有規格列 → ok:false 且沒有 errors（可重試），不寫入；規格列補上後收下', () => {
+  const env = interrupted(370, (e) => throwOnce(e.specSheet, 'getRange', (r) => r > 4), (n) => rbody(n));
+  assert.equal(corrRows(env)[0][L.CORR.status], '進行中');
+  const n = env.records.rows.length;
+  const r = post(env, goodInput({ product: W, fromQueue: true }));
+  assert.equal(r.ok, false);
+  assert.equal(r.errors, undefined);
+  assert.ok(typeof r.error === 'string' && r.error.length > 0);
+  assert.equal(env.records.rows.length, n);
+  assert.equal(post(env, rbody(370)).ok, true); // 續跑完成
+  assert.equal(post(env, goodInput({ product: W, fromQueue: true })).ok, true);
+});

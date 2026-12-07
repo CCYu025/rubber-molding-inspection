@@ -345,6 +345,7 @@
     }
 
     // 品名
+    var retryLater = false;
     var product = normalizeText(input.product);
     var al = aliasOf(ctx.aliases, product);
     if (al.state === 'broken') {
@@ -358,8 +359,10 @@
       } else if (ctx.specs && hasOwn(ctx.specs, tk) && ctx.specs[tk].merged !== true) {
         value.product = tk;
         if (al.entry.wrongSpec) value.specOverride = al.entry.wrongSpec;
-      } else {
+      } else if (ctx.specs && hasOwn(ctx.specs, tk)) {
         err('product', '品名不在規格清單');
+      } else {
+        retryLater = true; // 更正進行中、正確品名的規格列還沒追加：可重試，不是拒絕
       }
     } else if (product !== '' && ctx.specs && hasOwn(ctx.specs, product)) {
       // 3.4 期：已停用的品名，即時送出拒絕；佇列補送（fromQueue 必須是布林 true）照收，規格快照用停用列帶的上下限
@@ -462,7 +465,8 @@
       err('clientTime', '用戶端時間格式錯誤');
     }
 
-    return { ok: errors.length === 0, errors: errors, value: errors.length === 0 ? value : null };
+    var good = errors.length === 0 && !retryLater;
+    return { ok: good, errors: errors, value: good ? value : null, retry: retryLater && errors.length === 0 };
   }
 
   // 防公式注入：字串以 = + - @ 開頭時前面加 '
@@ -1286,22 +1290,38 @@
     if (c.ms === null || c.wrongSpec === null) throw new Error('更正紀錄缺少時間或錯誤品名規格');
     var haveWrong = false;
     var haveTarget = false;
+    var wrongDisabled = false; // 改名只更正名字、不改狀態：錯誤品名更正當時是停用，新品名也是停用
+    var latest = null;
     (Array.isArray(specRows) ? specRows : []).forEach(function (r, idx) {
       var p = parseSpecRow(r, idx);
+      if (!p.skip && p.key === c.wrongKey && !p.merged && p.ms <= c.ms + SAME_MS_TOLERANCE &&
+          (latest === null || p.ms > latest.ms || (p.ms === latest.ms && p.idx > latest.idx))) latest = p;
       if (p.skip || Math.abs(p.ms - c.ms) > SAME_MS_TOLERANCE) return;
       if (p.key === c.wrongKey && p.merged) haveWrong = true;
       if (p.key === c.targetKey && !p.merged && p.registrant === c.registrant) haveTarget = true;
     });
+    if (latest !== null) wrongDisabled = latest.disabled === true;
     var when = new Date(c.ms);
     var w = c.wrongSpec;
     var out = [];
     if (c.mode === MODE_RENAME && !haveTarget) {
-      out.push(buildSpecRow({ product: c.targetKey, lower: w.lower, upper: w.upper, registrant: c.registrant }, when, ''));
+      out.push(buildSpecRow({ product: c.targetKey, lower: w.lower, upper: w.upper, registrant: c.registrant }, when, wrongDisabled ? STATUS_DISABLED : ''));
     }
     if (!haveWrong) {
       out.push(buildSpecRow({ product: c.wrongKey, lower: w.lower, upper: w.upper, registrant: c.registrant }, when, STATUS_MERGED));
     }
     return out;
+  }
+
+  // 復原順序防護：還有「未復原」的更正，其錯誤品名就是這次更正的正確品名（之後有人把目標又更正掉）→ 回那筆的更正ID，否則空字串
+  function blockingCorrection(c, correctionRows) {
+    var found = '';
+    (Array.isArray(correctionRows) ? correctionRows : []).forEach(function (r, i) {
+      var o = parseCorrectionRow(r, i);
+      if (found !== '' || o.skip || o.id === c.id || o.status === CORR_REVERTED) return;
+      if (o.wrongKey === c.targetKey) found = o.id;
+    });
+    return found;
   }
 
   // 復原時，錯誤品名追加的一列（狀態空白＝使用中，帶原上下限）
@@ -1415,6 +1435,7 @@
     buildCorrectionRow: buildCorrectionRow,
     planCorrectionSpecRows: planCorrectionSpecRows,
     buildRevertSpecRow: buildRevertSpecRow,
+    blockingCorrection: blockingCorrection,
     planRewrite: planRewrite,
     verifyRewrite: verifyRewrite,
     verifyRowIds: verifyRowIds

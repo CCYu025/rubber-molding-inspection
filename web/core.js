@@ -1888,6 +1888,7 @@
     var warn = [];
     var w = isObject(pv.wrong) ? pv.wrong : {};
     var t = isObject(pv.targetSpec) ? pv.targetSpec : null;
+    if (w.disabled === true) lines.push('此品名已停用，更正後仍為停用');
     if (count === 0) lines.push('目前沒有檢查紀錄用到這個品名，只會更新品名規格。');
     if (merge) {
       if (pv.specDiffers === true && t) {

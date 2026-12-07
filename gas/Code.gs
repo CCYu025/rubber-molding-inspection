@@ -653,6 +653,12 @@ function revertCorrection(correctionId) {
     if (c.status === InspectionLogic.CORR_REVERTED) return { ok: true, already: true, restored: 0 };
     if (c.wrongSpec === null) throw new Error('更正紀錄缺少錯誤品名的規格，無法復原');
     var sheets = ensureCorrectionSheets_(ss);
+    var blocker = InspectionLogic.blockingCorrection(c, dataRows_(sheets.corr));
+    if (blocker !== '') {
+      var why = '請先復原 更正ID ' + blocker + '（它把「' + c.target + '」又更正掉了），再復原這一筆';
+      console.log('復原拒絕：' + why);
+      throw new Error(why);
+    }
     var chk = recordsSheetChecked_();
     if (chk.error) throw new Error(chk.error);
     var ids = detailIds_(sheets.det, c.id);
@@ -662,7 +668,11 @@ function revertCorrection(correctionId) {
     appendSpecRow_(specSheet_(), InspectionLogic.buildRevertSpecRow(c, new Date(), '管理者復原'));
     sheets.corr.getRange(found.row, InspectionLogic.CORR.status + 1, 1, 1).setValues([[InspectionLogic.CORR_REVERTED]]);
     SpreadsheetApp.flush();
-    var out = { ok: true, restored: plan.length, skipped: Object.keys(ids).length - plan.length };
+    var planned = {};
+    plan.forEach(function (p) { planned[p.id.toLowerCase()] = true; });
+    var skippedIds = Object.keys(ids).filter(function (id) { return !planned[id]; });
+    var out = { ok: true, restored: plan.length, skipped: skippedIds.length, skippedIds: skippedIds };
+    if (skippedIds.length > 0) console.log('復原略過（這些紀錄已不是「' + c.target + '」，請管理者處理）：' + skippedIds.join(', '));
     console.log('復原完成：' + JSON.stringify(out));
     return out;
   } finally {
@@ -705,6 +715,7 @@ function doPost(e) {
       specs: specs,
       aliases: aliasTable_()
     });
+    if (!result.ok && result.retry === true) return fail_('品名更正尚未完成，請稍後重試'); // 沒有 errors：前端留在佇列重試
     if (!result.ok) {
       var msg = result.errors.map(function (x) { return x.message; }).join('；');
       var rejected = { ok: false, error: msg, errors: result.errors };

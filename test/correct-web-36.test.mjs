@@ -510,3 +510,62 @@ test('E9 更正區段：標記成對、區段外沒有「更正」字樣、區�
   }
   assert.ok(coreSrc.indexOf('3.6-correct:begin') > 0);
 });
+
+// ---------- L2 第一輪補強 ----------
+test('L2 決定2 確認畫面：錯誤品名已停用 → 多一行「此品名已停用，更正後仍為停用」；使用中不顯示', () => {
+  const corr = Object.assign(C.newCorrectDraft(), { preview: previewRes({ wrong: { product: W, lower: 4.4, upper: 4.9, timestamp: T1, disabled: true } }) });
+  assert.ok(C.correctConfirmState(corr, false, W).lines.includes('此品名已停用，更正後仍為停用'));
+  const on = Object.assign(C.newCorrectDraft(), { preview: previewRes() });
+  assert.ok(!C.correctConfirmState(on, false, W).lines.some((l) => l.includes('已停用')));
+  const ren = Object.assign(C.newCorrectDraft(), { preview: previewRes({ mode: 'rename', targetSpec: null, wrong: { product: W, lower: 4.4, upper: 4.9, timestamp: T1, disabled: true } }) });
+  assert.ok(C.correctConfirmState(ren, false, W).lines.includes('此品名已停用，更正後仍為停用'));
+});
+test('L2 決定2 後端 correctPreview 的 wrong.disabled 與確認畫面串起來', () => {
+  const env = makeEnv({ specMode: 'active', recordHeaders: NEW_HEADERS, specRows: [
+    ['時間戳記', '品名', '下限', '上限', '登錄人員', '狀態'], [new Date(T1), 'OFF-1', 1, 2, '測試甲'], [new Date('2026-12-02T01:00:00Z'), 'OFF-1', 1, 2, '測試甲', '停用']] });
+  const pv = get(env, { action: 'correctPreview', product: 'OFF-1', target: 'OFF-2' });
+  const corr = Object.assign(C.newCorrectDraft(), { preview: pv });
+  assert.ok(C.correctConfirmState(corr, false, 'OFF-1').lines.includes('此品名已停用，更正後仍為停用'));
+});
+test('L2 決定3 前端：後端「更正尚未完成」的可重試回應（ok:false、沒有 errors）→ retry；佇列補送時留在佇列，不被拒絕丟棄', async () => {
+  const env = envWithRecords();
+  const w = get(env, { action: 'specList' }).specs.find((s) => s.product === 'OTHER-1');
+  env.ctx.REWRITE_BATCH = 1;
+  // 製造「進行中、目標規格列未追加」：中斷在追加規格列時
+  const orig = env.specSheet.getRange.bind(env.specSheet);
+  let fired = false;
+  env.specSheet.getRange = (...a) => { if (!fired && a[0] > 4) { fired = true; throw new Error('中斷'); } return orig(...a); };
+  post(env, { action: 'specAction', op: 'correct', requestId: uid('50000010'), product: 'OTHER-1', target: 'OTHER-9', registrant: '測試甲', baseTimestamp: w.timestamp, confirmChecked: true });
+  env.specSheet.getRange = orig;
+  const res = post(env, goodInput({ product: 'OTHER-1', fromQueue: true }));
+  assert.equal(res.ok, false);
+  assert.equal(C.classifyResponse(res), 'retry');
+  const q = C.createQueue(mem());
+  assert.equal(q.add(goodInput({ product: 'OTHER-1', recordId: uid('60000010') })), true);
+  const out = await C.flushQueue(q, async (p) => post(env, p));
+  assert.deepEqual([out.sent, out.rejected, out.remaining], [0, 0, 1]);
+  assert.equal(q.list()[0].status, 'pending');
+  // 補完更正後再補送，收下
+  assert.equal(post(env, { action: 'specAction', op: 'correct', resume: true, requestId: uid('50000011'), product: 'OTHER-1', target: 'OTHER-9', registrant: '測試甲' }).ok, true);
+  const out2 = await C.flushQueue(q, async (p) => post(env, p));
+  assert.deepEqual([out2.sent, out2.remaining], [1, 0]);
+});
+test('L2 F01 別名跳數邊界：剛好 10 層可換、11 層不換', () => {
+  const chain = (n) => { const m = {}; for (let i = 0; i < n; i++) m['S' + i] = 'S' + (i + 1); return m; };
+  assert.deepEqual(C.resolveProductAlias('S0', chain(10)), { product: 'S10', changed: true });
+  assert.deepEqual(C.resolveProductAlias('S0', chain(11)), { product: 'S0', changed: false });
+  assert.equal(C.resolveProductAlias('S1', chain(11)).product, 'S11');
+});
+test('L2 F23／F08／F25 app.js 精確斷言：onCorrectGo 守門與 here 判斷、onResume 成功後套用結果', () => {
+  const go = fnBody('onCorrectGo');
+  assert.match(go, /if \(!m \|\| m\.sending \|\| m\.view !== 'confirm' \|\| !m\.corr \|\| !m\.item\) return;/);
+  assert.match(go, /var here = S\.mgr === m && m\.actionToken === token;/);
+  assert.match(go, /if \(!here\) return;\n\s*if \(kind === 'stale'\)/);
+  assert.match(go, /m\.sending = false;\n\s*finishCorrect\(m, payload, res, toast\);/);
+  const rs = fnBody('onResume');
+  assert.match(rs, /if \(!m \|\| m\.sending \|\| m\.view !== 'list' \|\| !m\.incomplete \|\| m\.incomplete\.length === 0\) return;/);
+  assert.match(rs, /var toast = kind === 'ok' \? applyCorrectionToApp\(payload, res\) : '';/);
+  assert.match(rs, /if \(S\.mgr !== m\) \{ if \(toast !== ''\) showToast\(toast\); return; \}/);
+  assert.match(rs, /if \(kind === 'ok'\) \{ showToast\(toast\); loadMgrData\(\); \}/);
+  assert.ok(rs.indexOf('m.sending = true;') >= 0 && rs.indexOf('m.sending = true;') < rs.indexOf('await Core.postSpec('));
+});
