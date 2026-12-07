@@ -1047,6 +1047,7 @@
     var max = typeof limit === 'number' && limit >= 0 ? Math.floor(limit) : SIMILAR_LIMIT;
     var cands = [];
     var seen = {};
+    if (key === '') return [];
     (Array.isArray(names) ? names : []).forEach(function (n) {
       if (typeof n !== 'string') return;
       var k = normalizeText(n);
