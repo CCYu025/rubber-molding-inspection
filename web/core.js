@@ -1416,7 +1416,7 @@
   }
 
   // 剛從管理／新增畫面退回填寫頁後的短時間內，再來一次返回不當成「切換人員」（避免連按一路退到登入頁）
-  var BACK_GUARD_MS = 700;
+  var BACK_GUARD_MS = 700; // 以事件時間（高解析時間戳記）比較，不用處理當下的時間
   function navBackGuarded(nowMs, untilMs) {
     return typeof nowMs === 'number' && typeof untilMs === 'number' && nowMs < untilMs;
   }
@@ -1478,6 +1478,62 @@
     if (al === null || au === null || al >= au) return '';
     if (bl === al && bu === au) return '';
     return product + ' 規格已更新為 ' + fmtMm(al) + '–' + fmtMm(au);
+  }
+
+  // ---------- 3.5 期（L2 修正）：導覽列狀態與成功後的狀態，抽成純函式讓測試直接驗 ----------
+  // 返回鈕能不能按：已有一層歷史在退（busy、pending）或儲存中（sending）就不處理，避免連點多退一層
+  function navBackBlocked(s) {
+    var st = isObject(s) ? s : {};
+    return st.busy === true || st.pending === true || st.sending === true;
+  }
+  // 返回鈕 disabled：儲存中
+  function navBackDisabled(s) {
+    return isObject(s) && s.sending === true;
+  }
+  // 導覽列要不要 inert（變暗不可點）：新增畫面的放棄確認開著、管理畫面任一面板開著
+  // s：{ screen: 'spec'|'mgr', confirming: bool, panel: null|string }
+  function navPanelInert(s) {
+    var st = isObject(s) ? s : {};
+    if (st.screen === 'spec') return st.confirming === true;
+    if (st.screen === 'mgr') return st.panel !== null && st.panel !== undefined && st.panel !== false;
+    return false;
+  }
+  // 導覽列下方的離線狀態列：'mgr'｜'spec'｜''。s：{ screen, mode（管理）, offline（新增）}
+  function navOfflineStrip(s) {
+    var st = isObject(s) ? s : {};
+    if (st.screen === 'mgr' && st.mode === 'offline') return 'mgr';
+    if (st.screen === 'spec' && st.offline === true) return 'spec';
+    return '';
+  }
+  // 時間戳記是空的（成功後還沒重讀到正式資料）不能儲存，否則會拿暫時資料當 baseTimestamp
+  function canSaveNow(item) {
+    return isObject(item) && typeof item.timestamp === 'string' && item.timestamp !== '';
+  }
+  var REFRESH_NOTICE = '正在更新資料，請稍後再按一次';
+  var REFRESH_FAIL_NOTICE = '更新失敗，請按儲存重試';
+  // 重讀結束後的提示：成功 → 清掉「更新中」；失敗 → 換成可重試的提示（按儲存會再重讀）；其他提示不動
+  function refreshNotice(notice, ok) {
+    if (notice !== REFRESH_NOTICE && notice !== REFRESH_FAIL_NOTICE) return notice;
+    return ok ? '' : REFRESH_FAIL_NOTICE;
+  }
+  // 重讀完成後要不要把詳細頁換成正式內容：確認面板開著或儲存中 → 延後（面板關閉後再套用）；其他 → 套用
+  function refreshApplyAction(s) {
+    var st = isObject(s) ? s : {};
+    if (st.ok !== true || st.view !== 'detail' || st.hasItem !== true) return 'skip';
+    if (st.sending === true || (st.panel !== null && st.panel !== undefined && st.panel !== false)) return 'defer';
+    return 'apply';
+  }
+  // 成功後詳細頁要套用的狀態（app 直接 Object.assign 到管理狀態）：新 item 與 draft、未存修改歸零、
+  // 錯誤與提示清掉、目前規格強調；reload：成功後一定要重讀正式資料
+  function detailStateAfterSuccess(r) {
+    return {
+      item: r.item, draft: r.draft, serverErrors: {}, notice: '', showAll: false, uncertain: false,
+      hint: false, fresh: true, reload: true
+    };
+  }
+  // 從管理清單「＋新增」存檔後，回清單要強調的品名（正規化）；從填寫頁進來不用
+  function highlightAfterSpecSave(origin, product) {
+    return origin === 'mgr' && typeof product === 'string' ? Logic.normalizeText(product) : '';
   }
 
   // 從別處修改（停用）後，新增畫面也要知道品名是否已停用：合併 init.specs 與完整清單（清單優先）
@@ -1619,6 +1675,17 @@
     discardSummaryText: discardSummaryText,
     mgrSuccessToast: mgrSuccessToast,
     mgrDetailAfterSuccess: mgrDetailAfterSuccess,
-    specChangeNotice: specChangeNotice
+    specChangeNotice: specChangeNotice,
+    navBackBlocked: navBackBlocked,
+    navBackDisabled: navBackDisabled,
+    navPanelInert: navPanelInert,
+    navOfflineStrip: navOfflineStrip,
+    canSaveNow: canSaveNow,
+    REFRESH_NOTICE: REFRESH_NOTICE,
+    REFRESH_FAIL_NOTICE: REFRESH_FAIL_NOTICE,
+    refreshNotice: refreshNotice,
+    refreshApplyAction: refreshApplyAction,
+    detailStateAfterSuccess: detailStateAfterSuccess,
+    highlightAfterSpecSave: highlightAfterSpecSave
   };
 });

@@ -38,7 +38,7 @@
     shown: false,
     spec: null, // 新增品名規格畫面的狀態（null ＝ 不在該畫面）
     mgr: null, // 3.4 期：品名規格管理畫面的狀態（null ＝ 不在該畫面；新增畫面從管理清單進入時仍保留）
-    nav: { pending: null, swallow: false, formGuardUntil: 0, backLockUntil: 0 }, // 程式自己退歷史後要接著做的事；前進鍵被退回時要吞掉的 popstate；退回填寫頁後的短時間內不把返回當成切換人員；返回鈕防連點
+    nav: { pending: null, swallow: false, formGuardUntil: 0, backBusy: false }, // 程式自己退歷史後要接著做的事；前進鍵被退回時要吞掉的 popstate；退回填寫頁後的短時間內（高解析時間戳記）不把返回當成切換人員；返回鈕正在退一層
     formScrollY: 0,
     pendingToast: '',
     session: { inspector: '' }, // 3.3 期：目前登入人員（每次開頁都要重新登入，不跨頁面保存）
@@ -95,13 +95,18 @@
 
   // ---------- 3.5 期：管理與新增畫面的導覽列 ----------
   // 返回鈕一律 history.back()，交給 popstate（onMgrPop、新增畫面的 specNavOnPop）；放棄確認只有那一套。
-  // 防連點：0.6 秒內再按不處理（否則第二次返回會退過填寫頁，變成切換人員）
+  // 防連點：已有一層在退（backBusy、S.nav.pending）或儲存中就不處理；popstate 處理後或保險逾時清掉旗標
+  // （否則第二次返回會退過填寫頁，變成切換人員）
   function onNavBack() {
-    var now = Date.now();
-    if (now < S.nav.backLockUntil) return;
-    S.nav.backLockUntil = now + 600;
+    var sending = (S.spec && S.screen === 'screen-spec' && S.spec.sending === true) || (S.mgr && S.screen === 'screen-mgr' && S.mgr.sending === true);
+    if (Core.navBackBlocked({ busy: S.nav.backBusy, pending: S.nav.pending !== null, sending: sending })) return;
+    S.nav.backBusy = true;
+    setTimeout(function () { S.nav.backBusy = false; }, LEAVE_FALLBACK_MS);
     history.back();
   }
+
+  function navNow() { return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now(); }
+  function armFormGuard() { S.nav.formGuardUntil = navNow() + Core.BACK_GUARD_MS; }
 
   function navState() {
     if (S.screen === 'screen-spec' && S.spec) return { screen: 'spec', origin: S.spec.origin };
@@ -125,12 +130,13 @@
     t.title = title;
     $('nav-machine').textContent = S.machine || '';
     $('nav-user').textContent = S.session.inspector;
-    $('nav-offline-mgr').hidden = !(st.screen === 'mgr' && st.mode === 'offline');
-    $('nav-offline-spec').hidden = !(st.screen === 'spec' && S.spec.offline);
-    var busy = st.screen === 'spec' ? S.spec.sending : S.mgr.sending;
-    $('nav-back').disabled = busy === true;
-    var panelOpen = st.screen === 'spec' ? S.spec.confirming === true : S.mgr.panel !== null;
-    if (panelOpen) nav.setAttribute('inert', ''); else nav.removeAttribute('inert');
+    var strip = Core.navOfflineStrip({ screen: st.screen, mode: st.mode, offline: st.screen === 'spec' && S.spec.offline });
+    $('nav-offline-mgr').hidden = strip !== 'mgr';
+    $('nav-offline-spec').hidden = strip !== 'spec';
+    var cur = st.screen === 'spec' ? S.spec : S.mgr;
+    $('nav-back').disabled = Core.navBackDisabled({ sending: cur.sending });
+    if (Core.navPanelInert({ screen: st.screen, confirming: cur.confirming, panel: cur.panel === undefined ? null : cur.panel })) nav.setAttribute('inert', '');
+    else nav.removeAttribute('inert');
   }
 
   // ---------- 頁首 ----------
@@ -842,7 +848,7 @@
     var origin = S.spec ? S.spec.origin : 'form';
     var saved = S.spec && S.spec.savedProduct ? S.spec.savedProduct : '';
     S.spec = null;
-    S.nav.formGuardUntil = Date.now() + Core.BACK_GUARD_MS;
+    armFormGuard();
     if (origin === 'mgr' && S.mgr) {
       S.mgr.highlight = saved;
       showScreen('screen-mgr');
@@ -874,6 +880,7 @@
 
   function onPopState(ev) {
     var st = ev && ev.state ? ev.state : null;
+    S.nav.backBusy = false;
     if (S.nav.swallow) { S.nav.swallow = false; return; } // 前進鍵被退回時的那一次
     if (S.nav.pending) { // 程式自己退的一層：退完接著做
       var pn = S.nav.pending;
@@ -908,7 +915,7 @@
       // 返回鍵（或滑動返回）在填寫頁：等同按「切換」
       S.formHist = false;
       if (S.switchOpen) { closeSwitchPanel(); pushFormState(); return; } // 面板開著再按返回＝取消
-      if (Core.navBackGuarded(Date.now(), S.nav.formGuardUntil)) { pushFormState(); return; } // 剛從管理／新增畫面退回：連按返回不一路退到登入頁
+      if (Core.navBackGuarded(typeof ev.timeStamp === 'number' && ev.timeStamp > 0 ? ev.timeStamp : navNow(), S.nav.formGuardUntil)) { pushFormState(); return; } // 剛從管理／新增畫面退回：連按返回不一路退到登入頁
       requestSwitch();
       return;
     }
@@ -1117,7 +1124,7 @@
     var here = S.spec === sp && S.screen === 'screen-spec' && !sp.leavingByCode;
     if (kind === 'ok') {
       sp.uncertain = false;
-      if (sp.origin === 'mgr') sp.savedProduct = Logic.normalizeText(payload.product);
+      sp.savedProduct = Core.highlightAfterSpecSave(sp.origin, payload.product);
       applySpecSaved(res, payload, here && sp.origin !== 'mgr'); // 從管理清單進來：不改選填表的品名，提示直接顯示
       if (here) leaveSpecByCode(); // 儲存成功：程式離開，不出現放棄確認
       return;
@@ -1376,7 +1383,7 @@
   function exitMgr() {
     var m = S.mgr;
     S.mgr = null;
-    S.nav.formGuardUntil = Date.now() + Core.BACK_GUARD_MS;
+    armFormGuard();
     $('mgr-panel').hidden = true;
     $('mgr-save-hint').hidden = true;
     $('main-wrap').removeAttribute('inert');
@@ -1542,6 +1549,7 @@
     m.panel = null;
     m.hint = false;
     m.fresh = false;
+    m.pendingSync = false;
     m.actionToken++;
     renderMgr();
     window.scrollTo(0, 0);
@@ -1657,8 +1665,8 @@
       renderMgrDetailState();
       return;
     }
-    if (m.item.timestamp === '') { // 剛儲存成功、還沒重新讀到正式時間戳記：先讀，不拿暫時資料當 base
-      m.notice = '正在更新資料，請稍後再按一次';
+    if (!Core.canSaveNow(m.item)) { // 剛儲存成功、還沒重新讀到正式時間戳記：先讀，不拿暫時資料當 base
+      m.notice = Core.REFRESH_NOTICE;
       renderMgrDetailState();
       refreshDetailAfterLoad(m);
       return;
@@ -1694,6 +1702,7 @@
     var m = S.mgr;
     if (!m) return;
     m.panel = null;
+    if (m.pendingSync && !m.sending) applyFreshItem(m);
     renderMgrPanel();
     applyMgrChrome();
     renderMgrDetailState();
@@ -1829,14 +1838,9 @@
   function showDetailAfterSuccess(m, op, payload, res, formToast) {
     if (S.mgr !== m || m.view !== 'detail' || !m.item) return;
     var r = Core.mgrDetailAfterSuccess(m.item, op, res, payload);
-    m.item = r.item;
-    m.draft = r.draft;
-    m.serverErrors = {};
-    m.notice = '';
-    m.showAll = false;
-    m.uncertain = false;
-    m.hint = false;
-    m.fresh = true;
+    var st = Core.detailStateAfterSuccess(r);
+    Object.assign(m, { item: st.item, draft: st.draft, serverErrors: st.serverErrors, notice: st.notice, showAll: st.showAll,
+      uncertain: st.uncertain, hint: st.hint, fresh: st.fresh });
     renderMgr();
     $('md-cur-box').scrollIntoView({ block: 'nearest' });
     showToast(op === 'disable' ? formToast : r.toast);
@@ -1845,20 +1849,30 @@
       m.fresh = false;
       $('md-cur-box').classList.remove('fresh');
     }, 2500);
-    refreshDetailAfterLoad(m);
+    if (st.reload) refreshDetailAfterLoad(m);
   }
 
   // 重新讀取清單，把詳細頁的目前規格與變更紀錄換成後端的正式內容（使用者已輸入的內容保留）
   async function refreshDetailAfterLoad(m) {
     var ok = await loadMgrData();
-    if (!ok || S.mgr !== m || m.view !== 'detail' || !m.item || m.sending) return;
+    if (S.mgr !== m) return;
+    m.notice = Core.refreshNotice(m.notice, ok);
+    var act = Core.refreshApplyAction({ ok: ok, view: m.view, hasItem: !!m.item, panel: m.panel, sending: m.sending });
+    if (act === 'apply') applyFreshItem(m);
+    else if (act === 'defer') m.pendingSync = true; // 面板開著：不替換 m.item，關閉後再套用
+    else if (m.view === 'detail') renderMgrDetailState();
+  }
+
+  function applyFreshItem(m) {
+    m.pendingSync = false;
+    if (S.mgr !== m || m.view !== 'detail' || !m.item || m.data === null) return;
     var it = Core.findCatalogItem(m.data, m.item.product);
     if (!it) return;
     var keepDraft = Core.specFieldChanges(m.item, m.draft).any;
     m.item = it;
     if (!keepDraft) m.draft = Core.newActionDraft(it);
-    if (m.notice === '正在更新資料，請稍後再按一次') m.notice = '';
-    if (m.panel === null) renderMgrDetail();
+    m.notice = Core.refreshNotice(m.notice, true);
+    renderMgrDetail();
   }
 
   // 規格已被別人更新：重新讀取，停在同一品名的詳細頁（用新值）
@@ -2042,6 +2056,10 @@
       flush();
     });
     window.addEventListener('offline', renderHeader);
+    // 有意的操作（點擊、按鍵）之後的返回一律照常：清掉「剛退回填寫頁」的保護
+    ['pointerdown', 'keydown'].forEach(function (t) {
+      document.addEventListener(t, function () { if (S.screen === 'screen-form') S.nav.formGuardUntil = 0; }, true);
+    });
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('pagehide', function () { if (S.draftTimer !== null) saveDraftNow(); });
     registerWorker();

@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import { uid } from './fakes/env.mjs';
-import { extractRefs, swVersion, compareDeploy, sha10, fetchDeployed } from '../scripts/check-deploy.mjs';
+import { extractRefs, swVersion, compareDeploy, sha10, fetchDeployed, run } from '../scripts/check-deploy.mjs';
 
 const require = createRequire(import.meta.url);
 const C = require('../web/core.js');
@@ -122,13 +122,14 @@ test('C3 返回鈕只呼叫 history.back()：不直接 showScreen、不另寫放
     assert.ok(!app.includes(id), id);
   }
 });
-test('C3 返回鈕防連點：0.6 秒內再按不處理；導覽列有尺寸與面板開著時變暗', () => {
-  assert.match(app, /if \(now < S\.nav\.backLockUntil\) return;/);
+test('C3 返回鈕防連點（進行中旗標）；導覽列有尺寸與面板開著時變暗', () => {
+  assert.match(app, /Core\.navBackBlocked\(\{ busy: S\.nav\.backBusy, pending: S\.nav\.pending !== null, sending: sending \}\)/);
+  assert.match(app, /function onPopState\(ev\) \{[^}]*S\.nav\.backBusy = false;/);
   assert.match(css, /\.nav-back \{[^}]*min-width: 96px; height: 56px/);
   assert.match(css, /\.nav\[inert\] \{ opacity: \.5; \}/);
   assert.match(css, /\.nav-title \{[^}]*text-overflow: ellipsis/);
   assert.match(css, /\.nav-main \{[^}]*gap: 12px/);
-  assert.match(app, /if \(panelOpen\) nav\.setAttribute\('inert', ''\)/);
+  assert.match(app, /Core\.navPanelInert\(\{ screen: st\.screen, confirming: cur\.confirming/);
   // 面板（確認、放棄、停用）與新增畫面的放棄確認，都會重畫導覽列
   assert.match(app, /function renderMgrPanel[\s\S]*renderNav\(\);[\s\S]*function onMgrPanelOk/);
   assert.match(app, /function renderSpecBar[\s\S]*renderNav\(\);/);
@@ -142,7 +143,8 @@ test('C3 底部只放主要動作；沒有修改時提示、不變灰', () => {
 test('C3 錯誤處理保險：返回鈕被取消或連按時，歷史防護只有一套（onMgrPop／specNavOnPop）', () => {
   assert.match(app, /if \(S\.screen === 'screen-mgr' && S\.mgr\) \{ onMgrPop\(ev\); return; \}/);
   assert.match(app, /Core\.specNavOnPop\(/);
-  assert.match(app, /Core\.navBackGuarded\(Date\.now\(\), S\.nav\.formGuardUntil\)/);
+  assert.match(app, /Core\.navBackGuarded\(typeof ev\.timeStamp === 'number'/);
+  assert.match(app, /\['pointerdown', 'keydown'\]\.forEach[\s\S]*S\.nav\.formGuardUntil = 0/);
   assert.match(app, /function exitMgr[\s\S]*S\.nav\.formGuardUntil = /);
   assert.match(app, /function exitSpecScreen[\s\S]*S\.nav\.formGuardUntil = /);
 });
@@ -254,7 +256,7 @@ test('C4 成功後留在詳細頁：app.js 不再於成功後回清單；stale �
   assert.match(app, /closePanelByCode\(function \(\) \{ showDetailAfterSuccess\(m, op, payload, res, formToast\); \}\)/);
   assert.ok(!/kind === 'ok'[\s\S]{0,900}closePanelByCode\(leaveDetailByCode\)/.test(app));
   assert.match(app, /closePanelByCode\(function \(\) \{ handleStale\(m, payload\.product\); \}\)/);
-  assert.match(app, /function showDetailAfterSuccess[\s\S]*m\.fresh = true;[\s\S]*renderMgr\(\)/);
+  assert.match(app, /function showDetailAfterSuccess[\s\S]*Core\.detailStateAfterSuccess\(r\)[\s\S]*Object\.assign\(m,[\s\S]*renderMgr\(\)[\s\S]*st\.reload/);
   assert.match(css, /\.md-cur-box\.fresh \{ border: 4px solid #3A3E43/);
   assert.match(css, /\.mgr-row\.fresh \{ box-shadow: inset 0 0 0 4px #3A3E43/);
 });
@@ -310,4 +312,116 @@ test('部署後檢查：腳本只用 curl 與 node，沒有寫死網址', () => 
   const src = read('scripts/check-deploy.mjs');
   assert.match(src, /execFileSync\('curl'/);
   assert.ok(!/https?:\/\/[a-z0-9.-]+\.(github\.io|com)/i.test(src));
+});
+
+// ---------- L2 修正：導覽列與成功後狀態的純函式 ----------
+test('L2-1 navBackBlocked：進行中、pending、儲存中都不處理返回鈕', () => {
+  assert.equal(C.navBackBlocked({ busy: false, pending: false, sending: false }), false);
+  assert.equal(C.navBackBlocked({ busy: true }), true);
+  assert.equal(C.navBackBlocked({ pending: true }), true);
+  assert.equal(C.navBackBlocked({ sending: true }), true);
+  assert.equal(C.navBackBlocked(null), false);
+  assert.match(app, /setTimeout\(function \(\) \{ S\.nav\.backBusy = false; \}, LEAVE_FALLBACK_MS\)/);
+});
+test('L2-2 navBackGuarded 用事件時間：事件在保護期內才擋，處理延遲不影響', () => {
+  assert.equal(C.navBackGuarded(100, 800), true);
+  assert.equal(C.navBackGuarded(800, 800), false);
+  assert.equal(C.navBackGuarded(900, 800), false);
+});
+test('L2-3 重讀失敗：「更新中」換成可重試提示；成功清掉；其他提示不動', () => {
+  assert.equal(C.refreshNotice(C.REFRESH_NOTICE, false), '更新失敗，請按儲存重試');
+  assert.equal(C.refreshNotice(C.REFRESH_NOTICE, true), '');
+  assert.equal(C.refreshNotice(C.REFRESH_FAIL_NOTICE, true), '');
+  assert.equal(C.refreshNotice(C.REFRESH_FAIL_NOTICE, false), C.REFRESH_FAIL_NOTICE);
+  assert.equal(C.refreshNotice('規格已被更新，請重新確認', true), '規格已被更新，請重新確認');
+  assert.match(app, /m\.notice = Core\.REFRESH_NOTICE;\s*renderMgrDetailState\(\);\s*refreshDetailAfterLoad\(m\)/);
+});
+test('L2-4 refreshApplyAction：面板開著或儲存中延後，不替換 item；關閉面板後套用', () => {
+  const base = { ok: true, view: 'detail', hasItem: true, panel: null, sending: false };
+  assert.equal(C.refreshApplyAction(base), 'apply');
+  assert.equal(C.refreshApplyAction({ ...base, panel: 'confirm' }), 'defer');
+  assert.equal(C.refreshApplyAction({ ...base, panel: 'discard' }), 'defer');
+  assert.equal(C.refreshApplyAction({ ...base, sending: true }), 'defer');
+  assert.equal(C.refreshApplyAction({ ...base, ok: false }), 'skip');
+  assert.equal(C.refreshApplyAction({ ...base, view: 'list' }), 'skip');
+  assert.equal(C.refreshApplyAction({ ...base, hasItem: false }), 'skip');
+  assert.match(app, /function closePanelUI[\s\S]*m\.pendingSync && !m\.sending\) applyFreshItem\(m\)/);
+});
+test('M4 detailStateAfterSuccess：app 直接套用回傳值，dirty 歸零、錯誤與提示清掉、要求重讀', () => {
+  const it = item();
+  const r = C.mgrDetailAfterSuccess(it, 'update', { ok: true, spec: { product: 'TEST-A100', lower: 1.8, upper: 2.05, timestamp: '2026-12-08T06:02:00.000Z', registrant: '測試員B' } },
+    { op: 'update', product: 'TEST-A100', registrant: '測試員B', lower: 1.8, upper: 2.05 }, fixedUuid);
+  const st = C.detailStateAfterSuccess(r);
+  assert.equal(C.specFieldChanges(st.item, st.draft).any, false);
+  assert.deepEqual([st.serverErrors, st.notice, st.showAll, st.uncertain, st.hint, st.fresh, st.reload], [{}, '', false, false, false, true, true]);
+  assert.equal(st.item, r.item);
+  assert.equal(st.draft, r.draft);
+});
+test('M7b navPanelInert：新增畫面放棄確認、管理畫面任一面板都讓導覽列 inert', () => {
+  assert.equal(C.navPanelInert({ screen: 'spec', confirming: true }), true);
+  assert.equal(C.navPanelInert({ screen: 'spec', confirming: false }), false);
+  assert.equal(C.navPanelInert({ screen: 'mgr', panel: 'confirm' }), true);
+  assert.equal(C.navPanelInert({ screen: 'mgr', panel: 'discard' }), true);
+  assert.equal(C.navPanelInert({ screen: 'mgr', panel: 'disable' }), true);
+  assert.equal(C.navPanelInert({ screen: 'mgr', panel: null }), false);
+  assert.equal(C.navPanelInert({ screen: 'form' }), false);
+});
+test('M11 navBackDisabled：儲存中返回鈕 disabled', () => {
+  assert.equal(C.navBackDisabled({ sending: true }), true);
+  assert.equal(C.navBackDisabled({ sending: false }), false);
+  assert.equal(C.navBackDisabled(undefined), false);
+  assert.match(app, /\$\('nav-back'\)\.disabled = Core\.navBackDisabled\(\{ sending: cur\.sending \}\)/);
+});
+test('M14／M15 canSaveNow：時間戳記為空不可儲存；成功後一定重讀', () => {
+  assert.equal(C.canSaveNow(item()), true);
+  assert.equal(C.canSaveNow(item({ timestamp: '' })), false);
+  assert.equal(C.canSaveNow(null), false);
+  assert.match(app, /if \(!Core\.canSaveNow\(m\.item\)\)/);
+  const r = C.mgrDetailAfterSuccess(item(), 'update', { ok: true }, { op: 'update', product: 'TEST-A100', registrant: 'x', lower: 1.8, upper: 2.05 }, fixedUuid);
+  assert.equal(C.canSaveNow(r.item), false); // 回應沒時間戳記 → 暫時資料不能存
+  assert.equal(C.detailStateAfterSuccess(r).reload, true);
+});
+test('M17 navOfflineStrip：離線狀態列的顯示條件', () => {
+  assert.equal(C.navOfflineStrip({ screen: 'mgr', mode: 'offline' }), 'mgr');
+  assert.equal(C.navOfflineStrip({ screen: 'mgr', mode: 'ready' }), '');
+  assert.equal(C.navOfflineStrip({ screen: 'spec', offline: true }), 'spec');
+  assert.equal(C.navOfflineStrip({ screen: 'spec', offline: false }), '');
+  assert.equal(C.navOfflineStrip({ screen: 'form', offline: true }), '');
+});
+test('M20 highlightAfterSpecSave：只有從管理清單新增才強調新列（正規化品名）', () => {
+  assert.equal(C.highlightAfterSpecSave('mgr', 'new-a1'), 'NEW-A1');
+  assert.equal(C.highlightAfterSpecSave('form', 'NEW-A1'), '');
+  assert.equal(C.highlightAfterSpecSave('mgr', undefined), '');
+  assert.match(app, /sp\.savedProduct = Core\.highlightAfterSpecSave\(sp\.origin, payload\.product\)/);
+});
+
+test('部署後檢查 run：失敗回 1（重試用盡）；第 N 次才通過回 0；下載失敗也重試', async () => {
+  const f = goodFetched();
+  const exp = expectedOf(f);
+  const mk = (failTimes) => {
+    let n = 0;
+    const get = (u) => {
+      if (u.includes('index.html')) { n++; if (n <= failTimes) throw new Error('boom\nline2'); return f.html; }
+      if (u.includes('sw.js')) return f.sw;
+      return f.assets[u.match(/\/([a-z.]+)\?v=/)[1]];
+    };
+    return { get, count: () => n };
+  };
+  const sleeps = [];
+  const sleep = async (ms) => { sleeps.push(ms); };
+  const quiet = { log: () => {}, info: () => {}, sleep, expected: exp };
+  const a = mk(99);
+  assert.equal(await run('https://example.invalid/', { ...quiet, get: a.get, retries: 4, intervalSec: 15 }), 1);
+  assert.equal(a.count(), 4);
+  assert.deepEqual(sleeps, [15000, 15000, 15000]);
+  const b = mk(2);
+  assert.equal(await run('https://example.invalid/', { ...quiet, get: b.get, retries: 4 }), 0);
+  assert.equal(b.count(), 3);
+  // 內容不符一直失敗 → 1
+  const c = { ...mk(0), };
+  assert.equal(await run('https://example.invalid/', { ...quiet, get: c.get, retries: 2, expected: { ...exp, version: 'other' } }), 1);
+});
+test('部署後檢查：main 只呼叫 run 並 process.exit(結果碼)', () => {
+  const src = read('scripts/check-deploy.mjs');
+  assert.match(src, /process\.exit\(await run\(url,/);
 });

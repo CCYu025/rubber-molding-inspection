@@ -35,3 +35,5 @@ push 到 main 且 `web/**` 有變更時，`.github/workflows/pages.yml` 會把 `
 - `sw.js` 的 `VERSION` 要與 repo 的 build 結果一致。
 - Pages 生效有延遲：每 15 秒重試、最多 12 次（約 3 分鐘）；仍不符就讓工作流程失敗。
 - 手動檢查：`node scripts/check-deploy.mjs <正式網址>`（需在 repo 內、且 `web/` 已 build）。
+- 這是「告警」，不是「擋下」：`verify` job 在 deploy 之後執行，失敗時網站已經部署出去了，要人工處理（重新執行 workflow，或修正後再合併）。
+- 使用 ubuntu runner 內建的 node 與 curl，不安裝任何套件。
