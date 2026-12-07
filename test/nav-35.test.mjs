@@ -545,3 +545,62 @@ test('M20b 新增存檔後回清單：highlight 取自 core 並套到管理狀�
   assert.deepEqual(C.specExitMgrState(undefined), { highlight: '' });
   assert.match(app, /Object\.assign\(S\.mgr, Core\.specExitMgrState\(saved\)\);\s*showScreen\('screen-mgr'\);/);
 });
+
+// ---------- L2 第三輪：app 薄層的精確斷言 ----------
+// 取出 app.js 裡某個函式（兩格縮排的 function 到下一個兩格縮排的結尾大括號）
+const NL = String.fromCharCode(10);
+const fnSlice = (name) => {
+  const i = app.search(new RegExp(NL + '  (async )?function ' + name + '[(]'));
+  assert.ok(i >= 0, name);
+  const j = app.indexOf(NL + '  }' + NL, i + 1);
+  return app.slice(i, j + 4);
+};
+const STATE_ASSIGN = /\bm\.(item|draft|notice|panel|view|pendingSync|uncertain|hint|fresh|highlight)\s*=(?!=)/;
+
+test('L3-1 返回鈕條件：if 錨定（取反會失敗），sending 同時涵蓋新增與管理兩側', () => {
+  const fn = fnSlice('onNavBack');
+  assert.match(fn, /\n    if \(Core\.navBackBlocked\(\{ busy: S\.nav\.backBusy, pending: S\.nav\.pending !== null, sending: sending \}\)\) return;/);
+  assert.match(fn, /var sending = \(S\.spec && S\.screen === 'screen-spec' && S\.spec\.sending === true\) \|\| \(S\.mgr && S\.screen === 'screen-mgr' && S\.mgr\.sending === true\);/);
+  assert.match(fn, /history\.back\(\);/);
+});
+test('L3-2 返回鍵陷阱（§1.6）：exitMgr、exitSpecScreen 都設 guard；guard 命中時補回歷史並 return', () => {
+  assert.match(fnSlice('exitMgr'), /\n    armFormGuard\(\);/);
+  assert.match(fnSlice('exitSpecScreen'), /\n    armFormGuard\(\);/);
+  assert.match(app, /Core\.navBackGuarded\(Core\.eventTime\(ev\.timeStamp, navNow\(\)\), S\.nav\.formGuardUntil\)\) \{ pushFormState\(\); return; \}/);
+  assert.match(app, /function armFormGuard\(\) \{ S\.nav\.formGuardUntil = navNow\(\) \+ Core\.BACK_GUARD_MS; \}/);
+});
+test('L3-3 重讀新值：refresh 與 settle 的 fresh 都來自目前清單 Core.findCatalogItem(m.data, m.item.product)', () => {
+  assert.match(fnSlice('refreshDetailAfterLoad'), /var fresh = ok && m\.item && m\.data !== null \? Core\.findCatalogItem\(m\.data, m\.item\.product\) : null;/);
+  assert.match(fnSlice('settlePendingSync'), /var fresh = m\.item && m\.data !== null \? Core\.findCatalogItem\(m\.data, m\.item\.product\) : null;/);
+});
+test('L3-4 Object.assign 之後不得再偷改狀態（狀態欄位只由 core 回傳值寫入）', () => {
+  for (const name of ['refreshDetailAfterLoad', 'settlePendingSync', 'openMgrDetail', 'showMgrList']) {
+    const fn = fnSlice(name);
+    assert.ok(!STATE_ASSIGN.test(fn), name + '：' + (fn.match(STATE_ASSIGN) || [''])[0]);
+  }
+  // showDetailAfterSuccess：只允許 m.reload = false，以及 setTimeout 內的 m.fresh = false
+  const fn = fnSlice('showDetailAfterSuccess');
+  const noTimer = fn.replace(/setTimeout\(function \(\) \{[\s\S]*?\}, 2500\);/, '');
+  assert.ok(noTimer.length < fn.length, 'setTimeout 區段');
+  assert.ok(!STATE_ASSIGN.test(noTimer), (noTimer.match(STATE_ASSIGN) || [''])[0]);
+  assert.match(fn, /\n    m\.reload = false;/);
+  assert.match(fn, /setTimeout\(function \(\) \{[\s\S]*?m\.fresh = false;[\s\S]*?\}, 2500\);/);
+  // 新增存檔回清單：showScreen('screen-mgr') 之後不再賦值 highlight
+  const ex = fnSlice('exitSpecScreen');
+  assert.ok(ex.includes("showScreen('screen-mgr');"));
+  assert.ok(!/highlight\s*=(?!=)/.test(ex.slice(ex.indexOf("showScreen('screen-mgr');"))));
+  assert.match(ex, /Object\.assign\(S\.mgr, Core\.specExitMgrState\(saved\)\);\s*showScreen\('screen-mgr'\);/);
+});
+test('L3-5 listViewState：回清單的完整狀態（hint、uncertain、fresh 都清）', () => {
+  assert.deepEqual(C.listViewState(), {
+    view: 'list', item: null, draft: null, panel: null, sending: false, uncertain: false, hint: false, fresh: false, pendingSync: false,
+  });
+});
+test('L3-6 detailStateAfterSuccess 也清 pendingSync', () => {
+  const r = C.mgrDetailAfterSuccess(item(), 'update', { ok: true }, { op: 'update', product: 'TEST-A100', registrant: 'x', lower: 1.8, upper: 2.05 }, fixedUuid);
+  const st = C.detailStateAfterSuccess(r);
+  assert.equal(st.pendingSync, false);
+  const m = { ...detailM(), pendingSync: true };
+  Object.assign(m, st);
+  assert.equal(m.pendingSync, false);
+});

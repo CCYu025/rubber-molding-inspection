@@ -1528,7 +1528,7 @@
   function detailStateAfterSuccess(r) {
     return {
       item: r.item, draft: r.draft, serverErrors: {}, notice: '', showAll: false, uncertain: false,
-      hint: false, fresh: true, reload: true
+      hint: false, fresh: true, reload: true, pendingSync: false
     };
   }
   // 從管理清單「＋新增」存檔後，回清單要強調的品名（正規化）；從填寫頁進來不用
