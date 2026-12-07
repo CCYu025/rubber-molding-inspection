@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#3A3E43">
 <title>橡膠成型檢查紀錄表</title>
-<link rel="stylesheet" href="style.css?v=f09efc6083">
+<link rel="stylesheet" href="style.css?v=68b0cc8f72">
 </head>
 <body>
 <header id="hdr" class="hdr" hidden>
@@ -296,6 +296,13 @@
     </div>
 
     <div id="mgr-list-view" hidden>
+      <!-- 3.6-correct:begin -->
+      <section class="sec mgr-incomplete" id="mgr-incomplete" hidden>
+        <p class="mgr-incomplete-msg" id="mgr-incomplete-msg" role="status"></p>
+        <p class="form-err" id="mgr-resume-err" role="alert" hidden></p>
+        <button type="button" class="btn btn-sm" id="btn-mgr-resume">繼續完成</button>
+      </section>
+      <!-- 3.6-correct:end -->
       <section class="sec">
         <input id="mgr-q" class="ctl mgr-q" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off"
                autocapitalize="off" spellcheck="false" aria-label="搜尋品名" placeholder="輸入文字縮小範圍">
@@ -317,6 +324,9 @@
 
     <div id="mgr-detail-view" hidden>
       <p class="mgr-banner" id="md-banner" role="status" hidden></p>
+      <!-- 3.6-correct:begin -->
+      <p class="mgr-warn" id="md-alerts" role="status" hidden></p>
+      <!-- 3.6-correct:end -->
       <p class="form-err" id="md-retry-msg" role="alert" hidden>不確定是否已儲存，請按重試（不會重複）</p>
       <section class="sec">
         <h2 class="sec-title" id="md-current-title">目前規格</h2>
@@ -344,8 +354,54 @@
         <h2 class="sec-title">變更紀錄</h2>
         <ul class="md-hist" id="md-hist"></ul>
       </section>
+      <!-- 3.6-correct:begin -->
+      <button type="button" class="btn md-correct" id="md-correct">更正品名…</button>
+      <!-- 3.6-correct:end -->
       <button type="button" class="md-danger" id="md-disable">停用這個品名…</button>
     </div>
+
+    <!-- 3.6-correct:begin -->
+    <div id="mgr-correct-view" hidden>
+      <section class="sec">
+        <h2 class="sec-title">目前（錯誤）品名</h2>
+        <div class="mc-wrong mono" id="mc-wrong"></div>
+        <div class="field" data-cfield="target">
+          <label class="lbl" for="mc-target">正確品名</label>
+          <input id="mc-target" class="ctl mono" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          <p class="hint spec-as" id="mc-as" hidden></p>
+          <p class="err" id="mc-err" role="alert" hidden></p>
+        </div>
+      </section>
+      <section class="sec" id="mc-sug-sec" hidden>
+        <h2 class="sec-title">相近的既有品名（點一下帶入）</h2>
+        <ul class="mc-sug" id="mc-sug"></ul>
+        <p class="hint">請對照工單或圖面上的品名</p>
+      </section>
+    </div>
+
+    <div id="mgr-confirm-view" hidden>
+      <section class="sec">
+        <div class="mc-name mono" id="mcf-wrong"></div>
+        <p class="mc-arrow" id="mcf-arrow"></p>
+        <div class="mc-name mono" id="mcf-target"></div>
+      </section>
+      <p class="mc-warn" id="mcf-warn" role="status" hidden></p>
+      <section class="sec mc-impact" id="mcf-impact">
+        <p class="mc-head" id="mcf-head"></p>
+        <ul class="mc-groups" id="mcf-groups"></ul>
+        <p class="hint" id="mcf-lines"></p>
+      </section>
+      <div class="field spec-confirm">
+        <button type="button" class="chk" id="mcf-check" role="checkbox" aria-checked="false">
+          <span class="chk-box" aria-hidden="true"></span>
+          <span class="chk-text">我已對照工單確認正確品名</span>
+        </button>
+      </div>
+      <p class="hint" id="mcf-who"></p>
+      <p class="form-err" id="mcf-err" role="alert" hidden></p>
+      <p class="form-err" id="mcf-retry" role="alert" hidden>不確定是否已完成，請按重試（不會重複）</p>
+    </div>
+    <!-- 3.6-correct:end -->
   </section>
 
   <section id="screen-done" class="screen" hidden>
@@ -424,6 +480,16 @@
   </div>
 </div>
 
+<!-- 3.6-correct:begin -->
+<div id="corr-bar" class="bar" hidden>
+  <p class="bar-hint" id="corr-hint" role="status" hidden></p>
+  <div class="bar-in spec-bar-in">
+    <button type="button" class="bar-send bar-save" id="btn-corr-next">下一步：檢查影響範圍</button>
+    <button type="button" class="bar-send bar-save" id="btn-corr-go" hidden>更正</button>
+  </div>
+</div>
+<!-- 3.6-correct:end -->
+
 <div id="mgr-panel" class="bar switch-bar" role="alertdialog" aria-labelledby="mgr-panel-msg" hidden>
   <div class="switch-in">
     <p class="switch-msg" id="mgr-panel-msg" tabindex="-1"></p>
@@ -436,8 +502,8 @@
 </div>
 
 <script src="config.js?v=dfa4c1fb3d"></script>
-<script src="logic.js?v=ee3d372d58"></script>
-<script src="core.js?v=c2221c04c7"></script>
-<script src="app.js?v=22d8c90b3c"></script>
+<script src="logic.js?v=42bc637f0f"></script>
+<script src="core.js?v=68a989595d"></script>
+<script src="app.js?v=f78d68a83f"></script>
 </body>
 </html>

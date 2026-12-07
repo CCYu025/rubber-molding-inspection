@@ -1962,7 +1962,7 @@
 
   function correctDoneToast(res, payload) {
     var n = isObject(res) && typeof res.count === 'number' ? res.count : 0;
-    var to = isObject(res) && isObject(res.spec) && typeof res.spec.product === 'string' && res.spec.product !== '' ? res.spec.product : str(payload.target);
+    var to = correctedTargetName(res, payload);
     return '已更正：' + n + ' 筆檢查紀錄改為 ' + to;
   }
 
@@ -1970,7 +1970,7 @@
   // 回 { init, product, productChanged, toast }
   function applyCorrectionResult(init, formProduct, payload, res) {
     var wrongKey = Logic.normalizeText(str(payload.product));
-    var target = isObject(res) && isObject(res.spec) && typeof res.spec.product === 'string' && res.spec.product !== '' ? res.spec.product : str(payload.target);
+    var target = correctedTargetName(res, payload);
     var targetKey = Logic.normalizeText(target);
     var base = isObject(init) ? init : {};
     var aliases = {};
@@ -2000,14 +2000,57 @@
     return out;
   }
 
-  function incompleteText(e) {
-    return '有更正未完成：' + e.product + ' → ' + e.target;
+  function incompleteText(list) {
+    var l = Array.isArray(list) ? list : [];
+    if (l.length === 0) return '';
+    return '有更正未完成：' + l[0].product + ' → ' + l[0].target + (l.length > 1 ? '（共 ' + l.length + ' 件）' : '');
+  }
+
+  // 底部列種類：'save'（詳細頁儲存）｜'correct'（更正輸入）｜'confirm'（更正確認）｜''（沒有）。s：{ mode, view, panel }
+  function mgrBarKind(s) {
+    var st = isObject(s) ? s : {};
+    if (st.mode !== 'ready') return '';
+    if (st.view === 'correct') return 'correct';
+    if (st.view === 'confirm') return 'confirm';
+    return st.view === 'detail' && (st.panel === null || st.panel === undefined) ? 'save' : '';
+  }
+
+  // 預覽回來時，輸入框的內容已經改了（舊的預覽不能用）
+  function correctPreviewOutdated(corr, res) {
+    return !isObject(corr) || !isObject(res) || Logic.normalizeText(str(corr.target)) !== str(res.target);
+  }
+
+  function correctLoadingState(corr) {
+    return { corr: Object.assign({}, corr, { loading: true, error: '' }) };
+  }
+
+  function correctErrorState(corr, message) {
+    return { corr: Object.assign({}, corr, { loading: false, error: typeof message === 'string' ? message : '' }) };
+  }
+
+  // 從確認畫面退回輸入畫面：輸入保留、勾選取消；requestId 不變（同一個要求重送不會重複）
+  function correctBackState(corr) {
+    return { view: 'correct', sending: false, corr: Object.assign({}, corr, { checked: false, error: '', loading: false }) };
+  }
+
+  // 退回詳細頁（不離開品名）
+  function detailViewState() {
+    return { view: 'detail', corr: null, sending: false };
+  }
+
+  // 更正完成、退回清單時的狀態（接著重新讀取清單並進入正確品名的詳細頁）
+  function correctDoneState() {
+    return Object.assign(listViewState(), { corr: null, resumeError: '' });
+  }
+
+  function correctedTargetName(res, payload) {
+    return isObject(res) && isObject(res.spec) && typeof res.spec.product === 'string' && res.spec.product !== '' ? res.spec.product : str(payload.target);
   }
 
   // 繼續完成後（成功或失敗）清單的狀態
   function resumeDoneState(kind, res, entry) {
     if (kind === 'ok') return { sending: false, resumeError: '', incomplete: [] };
-    if (kind === 'rejected') {
+    if (kind === 'rejected' || kind === 'stale') {
       var part = partitionActionErrors(rejectionErrors(res));
       return { sending: false, resumeError: part.general.concat(Object.keys(part.fields).map(function (k) { return part.fields[k]; })).join('；') };
     }
@@ -2134,6 +2177,14 @@
     correctedToOf: correctedToOf,
     correctedSubmitState: correctedSubmitState,
     correctNavTitle: correctNavTitle,
+    mgrBarKind: mgrBarKind,
+    correctPreviewOutdated: correctPreviewOutdated,
+    correctLoadingState: correctLoadingState,
+    correctErrorState: correctErrorState,
+    correctBackState: correctBackState,
+    detailViewState: detailViewState,
+    correctDoneState: correctDoneState,
+    correctedTargetName: correctedTargetName,
     newCorrectDraft: newCorrectDraft,
     openCorrectState: openCorrectState,
     correctEditState: correctEditState,

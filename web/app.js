@@ -125,6 +125,7 @@
     var title = info.title;
     if (st.screen === 'spec') title = S.spec.titleText || '新增品名規格';
     else if (st.view === 'detail' && S.mgr.item) title = S.mgr.item.product;
+    else if (st.view === 'correct' || st.view === 'confirm') title = Core.correctNavTitle(st.view, S.mgr.corr ? S.mgr.corr.mode : '');
     var t = $('nav-title');
     t.textContent = title;
     t.classList.toggle('mono', st.screen === 'mgr' && st.view === 'detail');
@@ -426,7 +427,7 @@
   // 這台機台最近用過：後端 init.recentProducts ＋ 本機已送出或待送的紀錄
   function pickRecent() {
     var local = Core.loadLocalRecent(store, S.machine).map(function (e) { return { product: e.product, atMs: e.atMs }; });
-    return Core.mergeRecentProducts(S.init.recentProducts, local, S.init.specs, Core.RECENT_PRODUCTS_LIMIT);
+    return Core.mergeRecentProducts(S.init.recentProducts, local, S.init.specs, Core.RECENT_PRODUCTS_LIMIT, S.ctx.aliases);
   }
 
   function renderPicker() {
@@ -658,7 +659,9 @@
     var r = await Core.submitOrQueue(payload, sendPayload, S.queue);
     setSubmitting(false);
     if (r.kind === 'rejected') {
-      if (Core.classifySubmitRejection(r.errors) === 'relogin') { reloginAfterRejection(); return; }
+      var rejKind = Core.classifySubmitRejection(r.errors);
+      if (rejKind === 'relogin') { reloginAfterRejection(); return; }
+      if (rejKind === 'corrected') { handleCorrectedRejection(r.errors); return; }
       showErrors(r.errors);
       scheduleDraft();
       return;
@@ -729,6 +732,7 @@
     renderMissing();
     // 只剩保留欄位（人員、類別、模號）時靜默還原，不提示
     if (Core.draftHasContent(d)) showToast('已還原未送出的內容');
+    noteDraftAlias();
   }
 
   // 草稿歸屬（3.3 期）：同人或草稿沒有人員 → 照常還原；不同人 → 先問，選擇前不得覆寫或刪除草稿
@@ -1345,17 +1349,23 @@
     }, LEAVE_FALLBACK_MS);
   }
 
-  function mgrBarOn(scr) {
+  function mgrBarKind(scr) {
     var m = S.mgr;
-    return scr === 'screen-mgr' && !!m && m.mode === 'ready' && m.view === 'detail' && m.panel === null;
+    return scr === 'screen-mgr' && !!m ? Core.mgrBarKind({ mode: m.mode, view: m.view, panel: m.panel }) : '';
+  }
+
+  function mgrBarOn(scr) {
+    return mgrBarKind(scr) === 'save';
   }
 
   // 底部列與浮動提示的位置（showScreen 與每次畫面／面板改變時呼叫）
   function applyMgrChrome(id) {
     var scr = id || S.screen;
     var on = mgrBarOn(scr);
+    var kind = mgrBarKind(scr);
     $('mgr-bar').hidden = !on;
-    $('toast').classList.toggle('no-bar', scr !== 'screen-form' && !on);
+    $('corr-bar').hidden = !(kind === 'correct' || kind === 'confirm');
+    $('toast').classList.toggle('no-bar', scr !== 'screen-form' && !on && kind === '');
   }
 
   function onPickManage() {
@@ -1407,7 +1417,10 @@
       try { history.back(); } catch (e) { S.nav.swallow = false; }
       return;
     }
-    var act = Core.mgrNavOnPop({ view: m.view, panel: m.panel !== null, dirty: mgrDirty() });
+    var act = Core.mgrNavOnPop({ view: m.view, panel: m.panel !== null, dirty: mgrDirty(), sending: m.sending === true });
+    if (act.action === 'stay') { restoreConfirmLayer(); return; }
+    if (act.action === 'toCorrect') { Object.assign(m, Core.correctBackState(m.corr)); renderMgr(); return; }
+    if (act.action === 'toDetail') { Object.assign(m, Core.detailViewState()); renderMgr(); return; }
     if (act.action === 'closePanel') { closePanelUI(); return; }
     if (act.action === 'confirmDiscard') {
       try { history.pushState({ screen: Core.MGR_DETAIL_SCREEN }, ''); } catch (e) { /* 不影響使用 */ } // 補回剛退掉的詳細頁那一層
@@ -1436,7 +1449,7 @@
     if (S.mgr !== m || m.loadToken !== token) return false;
     m.loading = false;
     var ok = Core.classifySpecList(res) === 'ok';
-    if (ok) { m.data = Core.normalizeCatalog(res.specs); m.provisional = false; }
+    if (ok) { m.data = Core.normalizeCatalog(res.specs); m.incomplete = Core.normalizeIncomplete(res.incomplete); m.provisional = false; }
     m.failed = !ok;
     if (m.view === 'list') renderMgrList();
     if (ok && m.view === 'list' && m.highlight !== '') flashNewRow(m);
@@ -1470,6 +1483,7 @@
     $('mgr-loading').textContent = hasData ? '更新中…' : '讀取中…';
     $('mgr-fail').hidden = !m.failed;
     $('mgr-lists').hidden = !hasData;
+    renderIncomplete();
     if (!hasData) return;
     var q = $('mgr-q').value;
     var g = Core.mgrGroups(m.data, q);
@@ -1568,9 +1582,11 @@
       li.appendChild(el('span', 'md-h-range', l.range));
       li.appendChild(el('span', 'md-h-who', l.who));
       if (l.tag !== '') li.appendChild(el('span', 'md-h-tag', l.tag));
+      appendHistNote(li, l);
       ul.appendChild(li);
     });
     $('md-disable').hidden = off;
+    renderDetailExtras(it);
     renderMgrDetailState();
   }
 
@@ -1610,6 +1626,7 @@
     if (ch.any) m.hint = false;
     $('mgr-save-hint').hidden = !(m.hint && !it.disabled && m.panel === null);
     $('md-disable').disabled = m.sending;
+    $('md-correct').disabled = m.sending;
     renderNav();
   }
 
@@ -1904,6 +1921,7 @@
       closePanelByCode();
     });
     $('screen-mgr').addEventListener('submit', function (ev) { ev.preventDefault(); });
+    bindCorrect();
   }
 
   // 依目前狀態顯示離線／清單／詳細頁與面板
@@ -1916,9 +1934,339 @@
     $('mgr-detail-view').hidden = !(ready && m.view === 'detail');
     if (ready && m.view === 'list') renderMgrList();
     if (ready && m.view === 'detail') renderMgrDetail();
+    renderCorrectViews(m, ready);
     renderMgrPanel();
     applyMgrChrome();
   }
+
+  /* 3.6-correct:begin */
+  // ---------- 3.6 期：更正品名 ----------
+  // 決策都在 core.js（別名、導覽、畫面狀態、送出後的狀態）；這裡只呼叫純函式、用 Object.assign 套回傳值、畫面。
+
+  // 填寫中的品名是已被更正的舊名 → 換成正確品名並提示
+  function applyAliasToForm() {
+    if (!S.form || !S.ctx) return;
+    var r = Core.aliasDraftState(S.form.product, S.staleProduct, S.ctx.aliases);
+    if (!r.changed) return;
+    S.form.product = r.product;
+    S.staleProduct = r.stale;
+    clearError('product');
+    renderProductButton();
+    renderSpec();
+    renderMissing();
+    showToast(r.notice);
+    scheduleDraft();
+  }
+
+  // 還原的草稿裡是舊品名（loadDraft 已換成正確品名）→ 提示
+  function noteDraftAlias() {
+    var an = Core.draftAliasNotice(store, S.machine, S.ctx.aliases);
+    var st = Core.aliasDraftState('', S.staleProduct, S.ctx.aliases);
+    if (st.changed) S.staleProduct = st.stale;
+    if (an !== '' || st.changed) showToast(an !== '' ? an : st.notice);
+  }
+
+  // 即時送出被擋（別支手機剛更正了這個品名）：自動換成正確品名、重新讀取規格，請人員重新確認後再送
+  async function handleCorrectedRejection(errors) {
+    var st = Core.correctedSubmitState(errors);
+    S.form.product = st.product;
+    S.staleProduct = '';
+    clearError('product');
+    renderProductButton();
+    renderSpec();
+    renderMissing();
+    scheduleDraft();
+    $('form-err').textContent = st.notice;
+    $('form-err').hidden = false;
+    $('form-err').scrollIntoView({ block: 'center', behavior: 'smooth' });
+    showToast(st.notice);
+    await refreshInit();
+    renderSpec();
+  }
+
+  // 更正成功後：填表用的資料（別名、清單、最近用過、表單目前的品名）跟著換，回提示文字
+  function applyCorrectionToApp(payload, res) {
+    var r = Core.applyCorrectionResult(S.init, S.form.product, payload, res);
+    S.init = r.init;
+    S.ctx = Core.buildCtx(S.init);
+    Core.saveCache(store, S.machine, S.init, Date.now());
+    if (r.productChanged) {
+      S.form.product = r.product;
+      S.staleProduct = '';
+      clearError('product');
+      if (!S.draftUndecided && Core.filledCount(S.form) > 0) Core.saveDraft(store, S.machine, S.form, Date.now());
+    }
+    renderSpec();
+    renderProductButton();
+    renderMissing();
+    return r.toast;
+  }
+
+  function segmentsInto(node, segs) {
+    node.textContent = '';
+    segs.forEach(function (g) { node.appendChild(el('span', g.diff ? 'mc-d' : '', g.text)); });
+  }
+
+  // 清單上的「有更正未完成」提示
+  function renderIncomplete() {
+    var m = S.mgr;
+    var list = m && Array.isArray(m.incomplete) ? m.incomplete : [];
+    $('mgr-incomplete').hidden = list.length === 0;
+    if (list.length === 0) return;
+    $('mgr-incomplete-msg').textContent = Core.incompleteText(list);
+    var msg = m.resumeError || '';
+    $('mgr-resume-err').textContent = msg;
+    $('mgr-resume-err').hidden = msg === '';
+    $('btn-mgr-resume').disabled = m.sending === true;
+    $('btn-mgr-resume').textContent = m.sending === true ? '繼續中…' : '繼續完成';
+  }
+
+  async function onResume() {
+    var m = S.mgr;
+    if (!m || m.sending || m.view !== 'list' || !m.incomplete || m.incomplete.length === 0) return;
+    var entry = m.incomplete[0];
+    var payload = Core.buildResumePayload(entry, S.session.inspector);
+    m.sending = true;
+    m.resumeError = '';
+    renderMgr();
+    var res = await Core.postSpec(window.fetch.bind(window), cfg.apiUrl, payload, TIMEOUT);
+    var kind = Core.classifyCorrectResponse(res);
+    var toast = kind === 'ok' ? applyCorrectionToApp(payload, res) : '';
+    if (S.mgr !== m) { if (toast !== '') showToast(toast); return; }
+    Object.assign(m, Core.resumeDoneState(kind, res, entry));
+    renderMgr();
+    if (kind === 'ok') { showToast(toast); loadMgrData(); }
+  }
+
+  // 詳細頁：更正按鈕、舊品名警示、變更紀錄的補充文字
+  function renderDetailExtras(it) {
+    var alerts = Array.isArray(it.alerts) ? it.alerts : [];
+    $('md-alerts').hidden = alerts.length === 0;
+    $('md-alerts').textContent = alerts.join('\n');
+    $('md-correct').disabled = S.mgr.sending === true;
+  }
+
+  function appendHistNote(li, l) {
+    if (l.note) li.appendChild(el('span', 'md-h-note', l.note));
+  }
+
+  // 兩個新畫面（輸入、確認）與底部列
+  function renderCorrectViews(m, ready) {
+    $('mgr-correct-view').hidden = !(ready && m.view === 'correct');
+    $('mgr-confirm-view').hidden = !(ready && m.view === 'confirm');
+    if (!ready || !m.item || !m.corr) return;
+    if (m.view === 'correct') renderCorrectInput();
+    if (m.view === 'confirm') renderCorrectConfirm();
+    renderNav();
+  }
+
+  function renderCorrectInput() {
+    var m = S.mgr;
+    var c = m.corr;
+    var st = Core.correctInputState(c, m.item, m.data);
+    segmentsInto($('mc-wrong'), Core.correctWrongSegments(m.item.product, st.target));
+    if ($('mc-target').value !== c.target) $('mc-target').value = c.target;
+    $('mc-as').hidden = st.saveAs === '';
+    $('mc-as').textContent = st.saveAs;
+    var msg = c.error !== '' ? c.error : st.error;
+    $('mc-err').textContent = msg;
+    $('mc-err').hidden = msg === '';
+    var sug = Core.correctSuggestions(m.item, m.data, c.target);
+    var ul = $('mc-sug');
+    ul.textContent = '';
+    sug.forEach(function (x) {
+      var li = el('li');
+      var b = el('button', 'mc-sug-row');
+      b.type = 'button';
+      var name = el('span', 'mc-sug-name');
+      segmentsInto(name, x.segments);
+      b.appendChild(name);
+      b.appendChild(el('span', 'mc-sug-side', x.rangeText + (x.disabled ? '（已停用）' : '')));
+      b.addEventListener('click', function () { onCorrectPick(x.product); });
+      li.appendChild(b);
+      ul.appendChild(li);
+    });
+    $('mc-sug-sec').hidden = sug.length === 0;
+    $('btn-corr-next').hidden = false;
+    $('btn-corr-go').hidden = true;
+    $('btn-corr-next').disabled = !st.canNext || c.loading === true;
+    $('btn-corr-next').textContent = c.loading === true ? '檢查中…' : '下一步：檢查影響範圍';
+    $('corr-hint').hidden = true;
+  }
+
+  function renderCorrectConfirm() {
+    var m = S.mgr;
+    var c = m.corr;
+    var cs = Core.correctConfirmState(c, m.sending === true, m.item.product);
+    if (!cs.ready) return;
+    segmentsInto($('mcf-wrong'), cs.wrongSegments);
+    segmentsInto($('mcf-target'), cs.targetSegments);
+    $('mcf-arrow').textContent = '↓ ' + cs.arrowText;
+    $('mcf-warn').hidden = cs.warnLines.length === 0;
+    $('mcf-warn').textContent = cs.warnLines.join('\n');
+    $('mcf-impact').classList.toggle('big', cs.big);
+    $('mcf-head').textContent = cs.headline;
+    var ul = $('mcf-groups');
+    ul.textContent = '';
+    cs.groups.forEach(function (g) { ul.appendChild(el('li', '', g)); });
+    $('mcf-lines').textContent = cs.lines.join('\n');
+    $('mcf-check').setAttribute('aria-checked', String(c.checked === true));
+    $('mcf-who').textContent = '更正人員：' + S.session.inspector + '（登入人員）。每次更正都會留紀錄，可以查到改了哪些紀錄。';
+    $('mcf-err').textContent = c.error;
+    $('mcf-err').hidden = c.error === '';
+    $('mcf-retry').hidden = c.uncertain !== true;
+    $('btn-corr-next').hidden = true;
+    $('btn-corr-go').hidden = false;
+    $('btn-corr-go').textContent = cs.buttonText;
+    $('btn-corr-go').disabled = m.sending === true;
+    $('btn-corr-go').classList.toggle('dim', !cs.enabled);
+    $('corr-hint').hidden = true;
+  }
+
+  // 詳細頁 → 輸入畫面（多一層歷史）
+  function openCorrect() {
+    var m = S.mgr;
+    if (!m || m.sending || m.panel !== null || m.view !== 'detail' || !m.item) return;
+    if (!Core.canSaveNow(m.item)) { // 剛儲存成功、還沒讀到正式時間戳記：先重新讀取
+      m.notice = Core.REFRESH_NOTICE;
+      renderMgrDetailState();
+      refreshDetailAfterLoad(m);
+      return;
+    }
+    try { history.pushState({ screen: Core.MGR_CORRECT_SCREEN }, ''); } catch (e) { /* 不影響使用 */ }
+    Object.assign(m, Core.openCorrectState());
+    renderMgr();
+    window.scrollTo(0, 0);
+    $('mc-target').focus({ preventScroll: true });
+  }
+
+  function onCorrectInput() {
+    var m = S.mgr;
+    if (!m || m.view !== 'correct' || !m.corr || m.corr.loading) return;
+    Object.assign(m, Core.correctEditState(m.corr, $('mc-target').value));
+    renderCorrectInput();
+  }
+
+  function onCorrectPick(name) {
+    var m = S.mgr;
+    if (!m || m.view !== 'correct' || !m.corr || m.corr.loading) return;
+    Object.assign(m, Core.correctEditState(m.corr, name));
+    renderCorrectInput();
+  }
+
+  // 輸入畫面「下一步」：讀取影響範圍，成功才進確認畫面
+  async function onCorrectNext() {
+    var m = S.mgr;
+    if (!m || m.view !== 'correct' || !m.corr || m.corr.loading || !m.item) return;
+    var st = Core.correctInputState(m.corr, m.item, m.data);
+    if (!st.canNext) {
+      Object.assign(m, Core.correctErrorState(m.corr, st.error !== '' ? st.error : '請輸入正確品名'));
+      renderCorrectInput();
+      return;
+    }
+    Object.assign(m, Core.correctLoadingState(m.corr));
+    renderCorrectInput();
+    var res = await Core.fetchCorrectPreview(window.fetch.bind(window), cfg.apiUrl, m.item.product, st.target, TIMEOUT);
+    if (S.mgr !== m || m.view !== 'correct') return;
+    var kind = Core.classifyCorrectPreview(res);
+    if (kind !== 'ok') {
+      Object.assign(m, Core.correctPreviewFailedState(m.corr, kind, res));
+      renderCorrectInput();
+      return;
+    }
+    if (Core.correctPreviewOutdated(m.corr, res)) { // 等待期間輸入又改了
+      Object.assign(m, Core.correctErrorState(m.corr, ''));
+      renderCorrectInput();
+      return;
+    }
+    try { history.pushState({ screen: Core.MGR_CONFIRM_SCREEN }, ''); } catch (e) { /* 不影響使用 */ }
+    Object.assign(m, Core.correctPreviewLoadedState(m.corr, res));
+    renderMgr();
+    window.scrollTo(0, 0);
+  }
+
+  function onCorrectCheck() {
+    var m = S.mgr;
+    if (!m || m.view !== 'confirm' || m.sending || !m.corr) return;
+    Object.assign(m, Core.correctCheckedState(m.corr, m.corr.checked !== true));
+    renderCorrectConfirm();
+  }
+
+  // 送出中按返回鍵：歷史已退一層，補回確認畫面那一層
+  function restoreConfirmLayer() {
+    try { history.pushState({ screen: Core.MGR_CONFIRM_SCREEN }, ''); } catch (e) { /* 不影響使用 */ }
+  }
+
+  // 連退 n 層歷史（每層都等 popstate），退完才執行 then
+  function unwindMgr(n, then) {
+    if (n <= 0) { then(); return; }
+    backThen(function () { unwindMgr(n - 1, then); });
+  }
+
+  async function onCorrectGo() {
+    var m = S.mgr;
+    if (!m || m.sending || m.view !== 'confirm' || !m.corr || !m.item) return;
+    var block = Core.correctSendBlock(m.corr, m.item);
+    if (block !== '') {
+      Object.assign(m, Core.correctErrorState(m.corr, block));
+      renderCorrectConfirm();
+      return;
+    }
+    var payload = Core.buildCorrectPayload(m.corr, m.item, S.session.inspector);
+    var token = ++m.actionToken;
+    m.sending = true;
+    renderMgr();
+    var res = await Core.postSpec(window.fetch.bind(window), cfg.apiUrl, payload, TIMEOUT);
+    var kind = Core.classifyCorrectResponse(res);
+    var here = S.mgr === m && m.actionToken === token;
+    if (kind === 'ok') {
+      var toast = applyCorrectionToApp(payload, res); // 後端已寫入：就算已離開畫面，填表用的資料也要換
+      if (!here) { showToast(toast); return; }
+      m.sending = false;
+      finishCorrect(m, payload, res, toast);
+      return;
+    }
+    if (!here) return;
+    if (kind === 'stale') { // 規格已被別人更新：退回詳細頁，重新讀取
+      m.sending = false;
+      unwindMgr(2, function () {
+        Object.assign(m, Core.detailViewState());
+        renderMgr();
+        handleStale(m, payload.product);
+      });
+      return;
+    }
+    Object.assign(m, Core.correctFailState(m.corr, kind, res));
+    renderMgr();
+  }
+
+  // 更正完成：退回清單、重新讀取，進入正確品名的詳細頁
+  function finishCorrect(m, payload, res, toast) {
+    var name = Core.correctedTargetName(res, payload);
+    unwindMgr(3, async function () {
+      if (S.mgr !== m) return;
+      Object.assign(m, Core.correctDoneState());
+      m.actionToken++;
+      renderMgr();
+      var ok = await loadMgrData();
+      if (S.mgr !== m) return;
+      if (ok && m.view === 'list' && Core.findCatalogItem(m.data, name)) openMgrDetail(name, true);
+      showToast(toast);
+    });
+  }
+
+  function bindCorrect() {
+    $('md-correct').addEventListener('click', openCorrect);
+    $('mc-target').addEventListener('input', onCorrectInput);
+    $('mc-target').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); $('mc-target').blur(); }
+    });
+    $('btn-corr-next').addEventListener('click', onCorrectNext);
+    $('btn-corr-go').addEventListener('click', onCorrectGo);
+    $('mcf-check').addEventListener('click', onCorrectCheck);
+    $('btn-mgr-resume').addEventListener('click', onResume);
+  }
+  /* 3.6-correct:end */
 
   // ---------- 補送 ----------
   var flushTimer = null;
@@ -1944,14 +2292,15 @@
 
   function applyInit(init, fromCache, savedAt) {
     var firstTime = S.form === null;
-    S.init = init;
-    S.ctx = Core.buildCtx(init);
+    S.init = Core.applyAliasesToInit(init);
+    S.ctx = Core.buildCtx(S.init);
     S.fromCache = fromCache;
     S.savedAt = savedAt;
     S.lastTemps = Core.lastTemps(store, S.machine);
     if (firstTime) S.form = Core.newForm(S.machine);
     renderTempPlaceholders();
     if (firstTime) syncInputsFromForm(); else renderSpec();
+    applyAliasToForm();
     renderMissing();
     renderHeader();
   }
