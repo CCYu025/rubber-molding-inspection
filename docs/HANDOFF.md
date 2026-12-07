@@ -285,6 +285,12 @@
 - **接手第一步**：用 `phase-3.6` 分支的 worktree（本機已有，或 `git fetch` 後新建）；跑 `npm run verify` 確認 698 通過；派協調者從前端 `core.js`（NAV_TABLE／navKey／mgrNavOnPop 擴充＋同步改 nav-35 C2）開始，再做別名套用、`correctedTo`、更正／確認畫面純函式與 E9，最後才寫 app.js／index.html／style.css。之後照流程 L1 → L2 → 測試後端實測 → R1 → PR。
 - **正式上線前提**：使用者先關閉舊 Google 表單「新增品名與規格」，主 session 確認後才部署正式後端（後端先、前端後）。
 
+### 0.20 3.6 期前端完成（2026-12-08，第二位協調者）
+
+- 分支 `phase-3.6`：後端必改項（每批寫入前核對紀錄ID）、前端（core 純函式、更正輸入／確認畫面、別名套用、`correctedTo`、清單「繼續完成」）、E9 測試 `test/correct-web-36.test.mjs`、`docs/spec.md` §4.4、`docs/deploy-gas.md`「3.6 期升級步驟」與 `revertCorrection` 用法都已完成。`npm run verify` 725 個測試通過；突變自測 28 個全數抓到。
+- 「更正」字樣只允許在 `3.6-correct:begin`／`end` 標記區段內（`test/fakes/correct-region.mjs`）。
+- 尚未：L1／L2、測試後端實測（見上方 §0.19 清單）、R1、PR。本機用假後端（node 內建 http＋測試用 fake）在瀏覽器走過合併、改名、返回、草稿換名；沒走過「即時送出被擋」「繼續完成」的畫面（只有單元測試與假後端串接測試）。
+
 ### 0.7 接手檢查清單
 
 1. 讀本文件 §0、§2、`docs/spec.md`、最新一期簡報。

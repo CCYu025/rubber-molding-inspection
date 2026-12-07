@@ -658,7 +658,7 @@ function revertCorrection(correctionId) {
     var ids = detailIds_(sheets.det, c.id);
     var plan = InspectionLogic.planRewrite(readRecordBlock_(chk.sheet), c.targetKey, ids);
     var verify = rewriteProducts_(chk.sheet, plan, c.wrongKey, c.wrongKey);
-    if (!verify.ok) throw new Error('復原中止：寫入後核對不符（檢查紀錄的列可能被排序過）');
+    if (!verify.ok) throw new Error('復原中止：' + (verify.before ? '檢查紀錄的列順序有變動' : '寫入後核對不符') + '（檢查紀錄的列可能被排序過），可重新執行');
     appendSpecRow_(specSheet_(), InspectionLogic.buildRevertSpecRow(c, new Date(), '管理者復原'));
     sheets.corr.getRange(found.row, InspectionLogic.CORR.status + 1, 1, 1).setValues([[InspectionLogic.CORR_REVERTED]]);
     SpreadsheetApp.flush();
