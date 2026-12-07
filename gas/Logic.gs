@@ -139,7 +139,8 @@
 
   var STATUS_DISABLED = '停用';
   var SPEC_HISTORY_MAX = 20;
-  var STALE_TOLERANCE_MS = 1000; // 樂觀鎖比對時間戳記的容許誤差（Sheet 儲存日期時間可能有毫秒捨入）
+  // 樂觀鎖的 baseTimestamp 必須帶時區（Z 或 ±HH:MM），且與目前最新一列的時間（毫秒）嚴格相等
+  var ISO_WITH_TZ = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
   function cellStr(v) {
     return typeof v === 'string' ? v : (v == null ? '' : String(v));
@@ -594,11 +595,11 @@
 
     var warnings = [];
     if (current !== null) {
-      var baseMs = typeof input.baseTimestamp === 'string' && ISO_8601.test(input.baseTimestamp) ? Date.parse(input.baseTimestamp) : NaN;
+      var baseMs = typeof input.baseTimestamp === 'string' && ISO_WITH_TZ.test(input.baseTimestamp) ? Date.parse(input.baseTimestamp) : NaN;
       var curMs = Date.parse(current.timestamp);
       if (!isFinite(baseMs)) {
         err('baseTimestamp', '缺少規格時間戳記，請重新讀取');
-      } else if (!(Math.abs(baseMs - curMs) < STALE_TOLERANCE_MS)) {
+      } else if (baseMs !== curMs) {
         err('stale', '規格已被更新，請重新確認');
       } else if (op !== null) {
         value.baseTimestamp = current.timestamp;
@@ -787,7 +788,6 @@
     STATUS_DISABLED: STATUS_DISABLED,
     SPEC_HISTORY_MAX: SPEC_HISTORY_MAX,
     SPEC_OPS: SPEC_OPS,
-    STALE_TOLERANCE_MS: STALE_TOLERANCE_MS,
     validateSubmission: validateSubmission,
     buildRecordRow: buildRecordRow,
     clientTimeText: clientTimeText,

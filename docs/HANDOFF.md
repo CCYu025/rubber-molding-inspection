@@ -231,7 +231,7 @@
 **3.4 期實作進度（2026-12-07）**
 - 後端：`latestSpecs` 多 `disabled`、`registrant`；`specCatalog`（完整清單與變更紀錄）；`validateSpecAction`；`doGet specList`；`doPost specAction`（update／disable／enable）；`init` 排除停用品名；`submit` 對停用品名即時拒絕、`fromQueue === true` 接受。前端：管理清單、詳細頁、確認／停用／放棄面板、返回鍵各層。
 - 測試：`test/specmgmt.test.mjs`（B1–B7）、`test/specmgmt-core.test.mjs`（B8）、`test/specmgmt-web.test.mjs`（畫面結構）。瀏覽器 375px 以「真實 gas 程式 ＋ 假試算表」的本機後端實測過清單、修改、stale、停用、重新啟用、新增已停用品名、離線、重試、返回鍵與前進鍵。
-- 尚未在測試後端實測：新欄位 F 在真實 Sheet（含 Google 表單回覆分頁、「表格」物件）的寫入；時間戳記樂觀鎖在真實 Sheet 毫秒捨入下是否誤判 stale（容許誤差 1 秒）。
+- 尚未在測試後端實測：新欄位 F 在真實 Sheet（含 Google 表單回覆分頁、「表格」物件）的寫入；時間戳記樂觀鎖在真實 Sheet 毫秒捨入下是否誤判 stale（已改為毫秒嚴格相等，baseTimestamp 必須帶時區；若真實 Sheet 有毫秒捨入會誤判 stale，需實測）。
 
 ### 0.7 接手檢查清單
 

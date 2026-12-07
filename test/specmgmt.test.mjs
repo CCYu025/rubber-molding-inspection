@@ -169,9 +169,17 @@ test('validateSpecAction：樂觀鎖閘（stale／缺少／格式）與狀態閘
   // stale 與 state 同時成立：回 stale（前端重新讀取後再判斷）
   const both = L.validateSpecAction(act({ op: 'enable', baseTimestamp: T1.toISOString() }), ctxAct());
   assert.deepEqual(both.errors.map((e) => e.field), ['stale']);
-  // 容許誤差內視為相同（Sheet 毫秒捨入）
-  assert.equal(L.validateSpecAction(act({ baseTimestamp: new Date(T3.getTime() + 1).toISOString() }), ctxAct()).ok, true);
-  assert.equal(L.validateSpecAction(act({ baseTimestamp: new Date(T3.getTime() + 5000).toISOString() }), ctxAct()).ok, false);
+  // 嚴格相等（毫秒）：差 1ms、500ms 都是 stale；±HH:MM 時區寫法換算後相同則通過
+  for (const d of [1, -1, 500, 5000]) {
+    const r = L.validateSpecAction(act({ baseTimestamp: new Date(T3.getTime() + d).toISOString() }), ctxAct());
+    assert.deepEqual(r.errors.map((e) => e.field), ['stale'], String(d));
+  }
+  assert.equal(L.validateSpecAction(act({ baseTimestamp: '2026-12-03T09:00:00.000+08:00' }), ctxAct()).ok, true);
+  // 格式：沒有時區、非 ISO、空字串、非字串一律拒絕
+  for (const bad of ['2026-12-03T01:00:00.000', '2026-12-03T01:00:00', '2026/12/03 01:00', '', '   ', 1796000000000, null, {}, true]) {
+    const r = L.validateSpecAction(act({ baseTimestamp: bad }), ctxAct());
+    assert.deepEqual(r.errors.map((e) => e.field), ['baseTimestamp'], JSON.stringify(bad));
+  }
 });
 test('validateSpecAction：各 op 的狀態要求與上下限規則', () => {
   const dis = (extra) => act({ product: 'old-1', baseTimestamp: T2.toISOString(), ...extra });
@@ -293,7 +301,7 @@ test('B4 拒絕：狀態不符（停用的再停用／再修改、使用中的 e
   assert.equal(env.specSheet.rows.length, rows);
   assert.equal(env2.specSheet.rows.length, 4);
 });
-// 假時鐘：讓兩次寫入相隔夠久（樂觀鎖有 1 秒容許誤差）
+// 假時鐘：讓兩次寫入相隔夠久（樂觀鎖是毫秒嚴格相等，這裡讓時間明確不同）
 function fakeClock(env, startMs) {
   let now = startMs;
   const Real = vm.runInContext('Date', env.ctx);
@@ -540,4 +548,15 @@ test('3.4 規格分頁有 Google 表單 4 欄列、舊 5 欄列：init、specLis
   const r = post(env, body(1, { product: '中文 品名', op: 'disable', baseTimestamp: cn.timestamp }));
   assert.equal(r.ok, true);
   assert.ok(!initSpecs(env).includes('中文 品名'));
+});
+test('B4 樂觀鎖嚴格相等：舊列時間 T，另一支手機在 T+500ms 寫了新列，帶舊 baseTimestamp 的 update 被拒（stale）', () => {
+  const env = activeEnv();
+  const clock = fakeClock(env, T3.getTime() + 500);
+  const first = post(env, body(1, { lower: '1.7' })); // 新列時間 T+500ms
+  assert.equal(first.ok, true);
+  const r = post(env, body(2, { lower: '1.65' })); // 仍帶 T
+  assert.deepEqual(r.errors.map((e) => e.field), ['stale']);
+  assert.equal(env.specSheet.rows.length, 5);
+  clock.advance(1);
+  assert.equal(post(env, body(3, { baseTimestamp: first.spec.timestamp, lower: '1.65' })).ok, true); // 用 specList 讀到的值才通過
 });
