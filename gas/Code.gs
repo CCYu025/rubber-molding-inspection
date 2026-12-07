@@ -22,8 +22,23 @@ var LOCK_WAIT_MS = 10000;
 var SHEET_SPEC_REQUESTS = '_specRequests'; // 隱藏分頁：addSpec 的 requestId 去重，第一次使用時自動建立
 var SPEC_TEXT_COLUMNS = ['B', 'E']; // 「品名規格」的文字欄：品名、登錄人員
 var SPEC_COLUMNS = 5;
-// 「檢查紀錄」的文字欄（1 起算）：紀錄ID、機台、檢查人員、檢驗類別、模號、品名、外觀檢查、判定、異常內容、改善處置措施、用戶端時間
-var TEXT_COLUMNS = [1, 3, 4, 5, 6, 7, 14, 15, 16, 17, 18];
+var HEADER_MISMATCH_ERROR = '試算表欄位版本不符，請通知管理者';
+
+// 「檢查紀錄」的文字欄（1 起算）：紀錄ID、機台、檢查人員、檢驗類別、模號、品名、外觀檢查、判定、異常內容、改善處置措施、用戶端時間。
+// 由標題名稱推導（Logic.gs 的載入順序不保證在本檔之前，所以用函式而不是頂層變數）。
+function textColumns_() {
+  return InspectionLogic.textColumns();
+}
+
+// 讀「檢查紀錄」第 1 列（實際有標題的部分，去掉尾端空白格）
+function readRecordHeaders_(sheet) {
+  var cols = Math.max(sheet.getMaxColumns(), InspectionLogic.RECORD_HEADERS.length);
+  var row = sheet.getRange(1, 1, 1, cols).getValues()[0].map(function (v) {
+    return v === null || v === undefined ? '' : String(v);
+  });
+  while (row.length > 0 && row[row.length - 1] === '') row.pop();
+  return row;
+}
 
 function jsonOut_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj))
@@ -132,13 +147,51 @@ function setupSheets() {
     records.setFrozenRows(1);
   }
   // 文字欄整欄設為純文字，避免 001、1E5、1-2、TRUE 被自動轉型。只設格式，不動資料。
-  TEXT_COLUMNS.forEach(function (c) {
-    records.getRange(1, c, records.getMaxRows(), 1).setNumberFormat('@');
-  });
+  // 標題不是新版時（例如尚未執行 migrateRecords32 的舊版試算表）不動格式，以免設錯欄。
+  if (InspectionLogic.sameHeaders(readRecordHeaders_(records), InspectionLogic.RECORD_HEADERS)) {
+    textColumns_().forEach(function (c) {
+      records.getRange(1, c, records.getMaxRows(), 1).setNumberFormat('@');
+    });
+  }
   var machinesSheet = ensure(SHEET_MACHINES, ['機台號碼', '區域'], false);
   // 機台號碼整欄純文字，避免 001、1E5 被轉型。只設格式，不動資料。
   machinesSheet.getRange(1, 1, machinesSheet.getMaxRows(), 1).setNumberFormat('@');
   ensure(SHEET_PEOPLE, ['姓名', '啟用'], false);
+}
+
+/**
+ * 3.2 期欄位搬移：給管理者在 Apps Script 編輯器手動執行一次（部署新版後端後立刻執行），可重複執行。
+ * 舊版 18 欄：在「下模溫度」後插入 2 欄、「產品厚度」後插入 1 欄，並把第 1 列改成新標題。
+ * 舊資料隨插入自然位移，不改寫任何資料列。已是新版則不動；其他標題丟出錯誤，不改任何東西。
+ */
+function migrateRecords32() {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(LOCK_WAIT_MS);
+  try {
+    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_RECORDS);
+    if (!sheet) throw new Error('找不到「檢查紀錄」分頁');
+    var headers = readRecordHeaders_(sheet);
+    if (InspectionLogic.sameHeaders(headers, InspectionLogic.RECORD_HEADERS)) {
+      console.log('已是新版，不需搬移');
+      return { ok: true, migrated: false, message: '已是新版' };
+    }
+    if (!InspectionLogic.sameHeaders(headers, InspectionLogic.LEGACY_RECORD_HEADERS_32)) {
+      throw new Error('「檢查紀錄」第 1 列標題不是預期的舊版或新版，未做任何修改');
+    }
+    var lowerCol = InspectionLogic.LEGACY_RECORD_HEADERS_32.indexOf('下模溫度') + 1;
+    sheet.insertColumnsAfter(lowerCol, 2); // 下模溫度2、下模溫度3
+    var thickCol = lowerCol + 2 + 1; // 舊「產品厚度」位移後的欄號
+    sheet.insertColumnsAfter(thickCol, 1); // 厚度最大值
+    sheet.getRange(1, 1, 1, InspectionLogic.RECORD_HEADERS.length).setValues([InspectionLogic.RECORD_HEADERS]);
+    textColumns_().forEach(function (c) {
+      sheet.getRange(1, c, sheet.getMaxRows(), 1).setNumberFormat('@');
+    });
+    SpreadsheetApp.flush();
+    console.log('搬移完成：已改為新版 ' + InspectionLogic.RECORD_HEADERS.length + ' 欄');
+    return { ok: true, migrated: true, message: '搬移完成' };
+  } finally {
+    try { lock.releaseLock(); } catch (relErr) { /* ignore */ }
+  }
 }
 
 function doGet(e) {
@@ -270,6 +323,10 @@ function doPost(e) {
 
     var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_RECORDS);
     if (!sheet) return fail_('找不到「檢查紀錄」分頁，請先執行 setupSheets');
+    // 寫入前確認欄位版本（避免新後端寫進尚未搬移的試算表）
+    if (!InspectionLogic.sameHeaders(readRecordHeaders_(sheet), InspectionLogic.RECORD_HEADERS)) {
+      return fail_(HEADER_MISMATCH_ERROR);
+    }
     var lastRow = sheet.getLastRow();
     if (lastRow > 1) {
       var ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
@@ -286,7 +343,7 @@ function doPost(e) {
       sheet.insertRowsAfter(sheet.getMaxRows(), row - sheet.getMaxRows());
     }
     // 一次呼叫設定該列所有文字欄（只設文字欄，不動數字與時間欄）
-    sheet.getRangeList(TEXT_COLUMNS.map(function (c) {
+    sheet.getRangeList(textColumns_().map(function (c) {
       return String.fromCharCode(64 + c) + row;
     })).setNumberFormat('@');
     sheet.getRange(row, 1, 1, rowValues.length).setValues([rowValues]);

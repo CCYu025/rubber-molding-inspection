@@ -99,14 +99,44 @@
         <p class="err" role="alert" hidden></p>
       </div>
 
-      <div class="field" data-field="tempLower">
-        <label class="lbl" for="f-tempLower">下模溫度（°C）</label>
-        <div class="step">
-          <button type="button" class="step-btn" data-step="-1" data-target="tempLower" aria-label="下模溫度減 1">−</button>
-          <input id="f-tempLower" class="ctl ctl-temp mono" type="text" inputmode="decimal" autocomplete="off">
-          <button type="button" class="step-btn" data-step="1" data-target="tempLower" aria-label="下模溫度加 1">＋</button>
+      <div class="field-group" role="group" aria-labelledby="lbl-tempLower">
+        <div class="lbl-row">
+          <span class="lbl" id="lbl-tempLower">下模溫度（°C）</span>
+          <span class="lbl-note">3 個點</span>
         </div>
-        <p class="err" role="alert" hidden></p>
+        <div class="field temp-pt" data-field="tempLower1">
+          <div class="temp-row">
+            <span class="pt" aria-hidden="true">1</span>
+            <div class="step">
+              <button type="button" class="step-btn" data-step="-1" data-target="tempLower1" aria-label="下模溫度 1 減 1">−</button>
+              <input id="f-tempLower1" class="ctl ctl-temp mono" type="text" inputmode="decimal" autocomplete="off" aria-label="下模溫度 1">
+              <button type="button" class="step-btn" data-step="1" data-target="tempLower1" aria-label="下模溫度 1 加 1">＋</button>
+            </div>
+          </div>
+          <p class="err" role="alert" hidden></p>
+        </div>
+        <div class="field temp-pt" data-field="tempLower2">
+          <div class="temp-row">
+            <span class="pt" aria-hidden="true">2</span>
+            <div class="step">
+              <button type="button" class="step-btn" data-step="-1" data-target="tempLower2" aria-label="下模溫度 2 減 1">−</button>
+              <input id="f-tempLower2" class="ctl ctl-temp mono" type="text" inputmode="decimal" autocomplete="off" aria-label="下模溫度 2">
+              <button type="button" class="step-btn" data-step="1" data-target="tempLower2" aria-label="下模溫度 2 加 1">＋</button>
+            </div>
+          </div>
+          <p class="err" role="alert" hidden></p>
+        </div>
+        <div class="field temp-pt" data-field="tempLower3">
+          <div class="temp-row">
+            <span class="pt" aria-hidden="true">3</span>
+            <div class="step">
+              <button type="button" class="step-btn" data-step="-1" data-target="tempLower3" aria-label="下模溫度 3 減 1">−</button>
+              <input id="f-tempLower3" class="ctl ctl-temp mono" type="text" inputmode="decimal" autocomplete="off" aria-label="下模溫度 3">
+              <button type="button" class="step-btn" data-step="1" data-target="tempLower3" aria-label="下模溫度 3 加 1">＋</button>
+            </div>
+          </div>
+          <p class="err" role="alert" hidden></p>
+        </div>
       </div>
 
       <div class="spec" id="spec-box" aria-live="polite">
@@ -115,10 +145,20 @@
         <div class="hint" id="spec-time"></div>
       </div>
 
-      <div class="field" data-field="thickness">
-        <label class="lbl" for="f-thickness">產品厚度（mm）</label>
-        <input id="f-thickness" class="ctl ctl-thick mono" type="text" inputmode="decimal" autocomplete="off">
-        <p class="err" role="alert" hidden></p>
+      <div class="field-group" role="group" aria-labelledby="lbl-thickness">
+        <span class="lbl" id="lbl-thickness">產品厚度（mm）</span>
+        <div class="thick-pair">
+          <div class="field" data-field="thicknessMin">
+            <label class="lbl lbl-sm" for="f-thicknessMin">最小值</label>
+            <input id="f-thicknessMin" class="ctl ctl-thick mono" type="text" inputmode="decimal" autocomplete="off">
+            <p class="err" role="alert" hidden></p>
+          </div>
+          <div class="field" data-field="thicknessMax">
+            <label class="lbl lbl-sm" for="f-thicknessMax">最大值</label>
+            <input id="f-thicknessMax" class="ctl ctl-thick mono" type="text" inputmode="decimal" autocomplete="off">
+            <p class="err" role="alert" hidden></p>
+          </div>
+        </div>
       </div>
     </section>
 

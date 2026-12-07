@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeEnv, goodInput, post, get, GOOD_ID, uid } from './fakes/env.mjs';
+import { makeEnv, goodInput, post, get, GOOD_ID, uid, NEW_HEADERS, OLD_HEADERS } from './fakes/env.mjs';
 
-const HEADERS = ['紀錄ID', '伺服器時間', '機台', '檢查人員', '檢驗類別', '模號', '品名', '上模溫度', '下模溫度',
-  '產品厚度', '厚度下限', '厚度上限', '規格時間戳記', '外觀檢查', '判定', '異常內容', '改善處置措施', '用戶端時間'];
+const HEADERS = NEW_HEADERS;
 
 // setupSheets
 test('setupSheets：空白試算表建立三個分頁，標題與凍結列正確', () => {
@@ -105,26 +104,26 @@ test('A3/A7/A10：submit 成功寫入一列，模號正規化、外觀格式、�
   assert.deepEqual(r, { ok: true, recordId: GOOD_ID });
   assert.equal(env.records.rows.length, 2);
   const row = env.records.rows[1];
-  assert.equal(row.length, 18);
+  assert.equal(row.length, 21);
   assert.equal(row[0], GOOD_ID);
   assert.equal(Object.prototype.toString.call(row[1]), '[object Date]');
   assert.equal(row[2], 'H2');
   assert.equal(row[5], 'TWG-10G5BY11-6');
   assert.equal(row[6], 'ABC-1');
-  assert.equal(row[9], 1.8);
-  assert.equal(row[10], 1.6); // 規格快照：最新一筆
-  assert.equal(row[11], 2.1);
-  assert.equal(Object.prototype.toString.call(row[12]), '[object Date]');
-  assert.equal(row[12].toISOString(), '2026-12-03T01:00:00.000Z');
-  assert.equal(row[13], '針孔拉傷、塞孔');
+  assert.deepEqual(row.slice(7, 13), [150, 148.5, 149, 150.5, 1.8, 1.9]);
+  assert.equal(row[13], 1.6); // 規格快照：最新一筆
+  assert.equal(row[14], 2.1);
+  assert.equal(Object.prototype.toString.call(row[15]), '[object Date]');
+  assert.equal(row[15].toISOString(), '2026-12-03T01:00:00.000Z');
+  assert.equal(row[16], '針孔拉傷、塞孔');
 });
 test('A10：之後規格變更，舊紀錄的快照不變', () => {
   const env = makeEnv();
   post(env, goodInput());
   env.specSheet.rows.push([new Date('2026-12-10T00:00:00Z'), 'ABC-1', 9, 10]);
   post(env, goodInput({ recordId: uid('223e4567') }));
-  assert.equal(env.records.rows[1][10], 1.6);
-  assert.equal(env.records.rows[2][10], 9);
+  assert.equal(env.records.rows[1][13], 1.6);
+  assert.equal(env.records.rows[2][13], 9);
 });
 test('A8：同一 recordId 重送兩次 → 只有一列，第二次 duplicate:true', () => {
   const env = makeEnv();
@@ -155,9 +154,9 @@ test('A4：後端拒絕品名不在規格、人員停用或不在名單，且不
 });
 test('A5：後端擋必填未填與非數字，訊息指出欄位', () => {
   const env = makeEnv();
-  const r = post(env, goodInput({ thickness: 'abc', mold: '' }));
+  const r = post(env, goodInput({ thicknessMin: 'abc', mold: '' }));
   assert.equal(r.ok, false);
-  assert.match(r.error, /產品厚度/);
+  assert.match(r.error, /厚度最小值/);
   assert.match(r.error, /模號/);
   assert.equal(env.records.rows.length, 1);
 });
@@ -165,22 +164,22 @@ test('A6：異常內容與處置措施可空白送出（OK 與 NG）', () => {
   const env = makeEnv();
   assert.equal(post(env, goodInput({ judgment: 'NG' })).ok, true);
   assert.equal(post(env, goodInput({ recordId: uid('223e4567'), judgment: 'OK', abnormal: '', measure: '' })).ok, true);
-  assert.equal(env.records.rows[1][14], 'NG');
-  assert.equal(env.records.rows[1][15], '');
-  assert.equal(env.records.rows[1][16], '');
+  assert.equal(env.records.rows[1][17], 'NG');
+  assert.equal(env.records.rows[1][18], '');
+  assert.equal(env.records.rows[1][19], '');
 });
 test('A7：外觀檢查不選 → 空字串', () => {
   const env = makeEnv();
   post(env, goodInput({ defects: [] }));
-  assert.equal(env.records.rows[1][13], '');
+  assert.equal(env.records.rows[1][16], '');
 });
 test('公式注入：寫入 Sheet 的字串以 \' 開頭', () => {
   const env = makeEnv();
   post(env, goodInput({ mold: '=HYPERLINK("http://x","y")', abnormal: '+1', measure: '@x' }));
   const row = env.records.rows[1];
   assert.ok(row[5].startsWith("'="));
-  assert.equal(row[15], "'+1");
-  assert.equal(row[16], "'@x");
+  assert.equal(row[18], "'+1");
+  assert.equal(row[19], "'@x");
 });
 test('鎖取得失敗 → 回錯誤、不寫入、未釋放不存在的鎖', () => {
   const env = makeEnv({ lockFails: true });
@@ -239,13 +238,13 @@ test('不信任前端多餘欄位：不會寫入未知欄位或覆蓋規格快�
   const env = makeEnv();
   post(env, goodInput({ lower: 0, upper: 999, specTimestamp: 'x', serverTime: 'x' }));
   const row = env.records.rows[1];
-  assert.equal(row[10], 1.6);
-  assert.equal(row[11], 2.1);
+  assert.equal(row[13], 1.6);
+  assert.equal(row[14], 2.1);
   assert.equal(Object.prototype.toString.call(row[1]), '[object Date]');
 });
 
 // ---- 第二輪新增 ----
-const TEXT_COLS = [1, 3, 4, 5, 6, 7, 14, 15, 16, 17, 18];
+const TEXT_COLS = [1, 3, 4, 5, 6, 7, 17, 18, 19, 20, 21];
 test('setupSheets：新建「檢查紀錄」文字欄整欄為純文字格式，數字與時間欄不設', () => {
   const env = makeEnv();
   env.active.sheets.length = 0;
@@ -274,7 +273,7 @@ test('setupSheets：既有但完全空白的「檢查紀錄」補標題列並凍
   assert.equal(env.records.rows.length, 1);
 });
 test('setupSheets：既有「檢查紀錄」已有任何資料則不補標題、不凍結', () => {
-  const env = makeEnv(); // 內容只有 ['紀錄ID']
+  const env = makeEnv({ recordHeaders: ['紀錄ID'] }); // 內容只有 ['紀錄ID']
   env.ctx.setupSheets();
   assert.deepEqual(env.records.rows, [['紀錄ID']]);
   assert.equal(env.records.frozenRows, 0);
@@ -356,8 +355,8 @@ test('寫入：其他文字欄（品名、異常內容）也不被轉型', () =>
   env.records.maxRows = env.records.rows.length;
   post(env, goodInput({ abnormal: '1E5', measure: 'TRUE' }));
   const row = env.records.rows[1];
-  assert.equal(row[15], '1E5');
-  assert.equal(row[16], 'TRUE');
+  assert.equal(row[18], '1E5');
+  assert.equal(row[19], 'TRUE');
 });
 test('寫入：連續多筆跨越 maxRows 都正確', () => {
   const env = makeEnv();
@@ -400,7 +399,7 @@ test('寫入：鎖失敗不寫入、不擴充列', () => {
 test('寫入：公式跳脫仍保留（寫入後 \' 前綴）', () => {
   const env = makeEnv();
   post(env, goodInput({ abnormal: '=1+1' }));
-  assert.equal(env.records.rows[1][15], "'=1+1");
+  assert.equal(env.records.rows[1][18], "'=1+1");
 });
 test('fake 自我檢查：非 @ 格式時 001 等字串會被轉型', () => {
   const env = makeEnv();
@@ -504,7 +503,7 @@ test('每筆寫入只有 1 次格式呼叫，且只設 11 個文字欄', () => {
   assert.equal(env.records.formatCalls - before, 1);
   const row = env.records.rows.length;
   for (const c of TEXT_COLS) assert.equal(env.records.cellFormats[row + ',' + c], '@');
-  for (const c of [2, 8, 9, 10, 11, 12, 13]) assert.equal(env.records.cellFormats[row + ',' + c], undefined, 'col ' + c);
+  for (const c of [2, 8, 9, 10, 11, 12, 13, 14, 15, 16]) assert.equal(env.records.cellFormats[row + ',' + c], undefined, 'col ' + c);
 });
 test('fake：getLastRow 忽略尾端全空白列', () => {
   const env = makeEnv();
@@ -566,10 +565,10 @@ test('submit 在綁定試算表規格模式下照常寫入', () => {
 // ---------- 2.1 期：init.recent ----------
 function recentRow(env, over = {}) {
   const o = { ageMs: 2 * 60000, machine: 'H2', mold: 'M1', judgment: 'OK', ...over };
-  const row = new Array(18).fill('');
+  const row = new Array(21).fill('');
   row[0] = o.id || uid('a' + Math.floor(Math.random() * 1e6).toString(16).padStart(7, '0').slice(0, 7));
   row[1] = new Date(Date.now() - o.ageMs);
-  row[2] = o.machine; row[3] = '測試甲'; row[4] = '巡檢'; row[5] = o.mold; row[6] = 'ABC-1'; row[14] = o.judgment;
+  row[2] = o.machine; row[3] = '測試甲'; row[4] = '巡檢'; row[5] = o.mold; row[6] = 'ABC-1'; row[17] = o.judgment;
   env.records.rows.push(row);
 }
 test('init.recent：沒有紀錄、只有標題列 → []', () => {
@@ -635,7 +634,7 @@ const activeEnv = (o = {}) => makeEnv({ specMode: 'active', ...o });
 test('2.2 submit：用戶端時間欄寫台灣時間文字（非 ISO）', () => {
   const env = makeEnv();
   assert.equal(post(env, goodInput({ clientTime: '2026-12-05T01:42:22.118Z' })).ok, true);
-  assert.equal(env.records.rows[1][17], '2026-12-05 09:42:22');
+  assert.equal(env.records.rows[1][20], '2026-12-05 09:42:22');
   assert.equal(env.records.cellFormats['2,18'], '@');
 });
 test('2.2 addSpec：新增寫一列，第 5 欄為登錄人員，品名正規化，回 spec 與 updated:false', () => {
@@ -662,7 +661,7 @@ test('2.2 addSpec：寫入後 init 立即讀到新品名；submit 可用新品�
   const s = init.specs.find((x) => x.product === 'TWG-12H8');
   assert.equal(s.lower, 1.1);
   assert.equal(s.upper, 1.3);
-  assert.equal(post(env, goodInput({ product: 'twg-12h8', thickness: '1.2' })).ok, true);
+  assert.equal(post(env, goodInput({ product: 'twg-12h8', thicknessMin: '1.2', thicknessMax: '1.2' })).ok, true);
 });
 test('2.2 addSpec：表單寫入的 Twg-12h8 與本系統新增的 TWG-12H8 視為同一品名、取較新', () => {
   const env = activeEnv();
@@ -855,10 +854,10 @@ test('2.2 addSpec：每次請求都重讀規格（兩次請求之間外部寫入
 // ---------- 2.3 期：init.recentProducts ----------
 function productRow(env, over = {}) {
   const o = { ageMs: 2 * 60000, machine: 'H2', product: 'ABC-1', ...over };
-  const row = new Array(18).fill('');
+  const row = new Array(21).fill('');
   row[0] = uid('b' + Math.floor(Math.random() * 1e6).toString(16).padStart(7, '0').slice(0, 7));
   row[1] = new Date(Date.now() - o.ageMs);
-  row[2] = o.machine; row[3] = '測試甲'; row[4] = '巡檢'; row[5] = 'M1'; row[6] = o.product; row[14] = 'OK';
+  row[2] = o.machine; row[3] = '測試甲'; row[4] = '巡檢'; row[5] = 'M1'; row[6] = o.product; row[17] = 'OK';
   env.records.rows.push(row);
 }
 test('init.recentProducts：沒有紀錄 → []', () => {
@@ -903,4 +902,153 @@ test('init.recentProducts：只讀最後 300 列', () => {
   productRow(env, { ageMs: 60000, product: 'FIRST-P' });
   for (let i = 0; i < 300; i++) productRow(env, { ageMs: 3600000, product: 'X-' + i, machine: 'G1' });
   assert.deepEqual(get(env, { action: 'init', m: 'H2' }).recentProducts, []);
+});
+
+// ---------- 3.2 期：標題檢查與欄位搬移 ----------
+const dataRow = (id, over = {}) => {
+  // 舊版 18 欄的一筆資料（下模溫度 148、產品厚度 1.8）
+  const row = new Array(18).fill('');
+  row[0] = id; row[1] = new Date('2026-12-05T01:00:00Z'); row[2] = 'H2'; row[3] = '測試甲'; row[4] = '巡檢';
+  row[5] = 'M1'; row[6] = 'ABC-1'; row[7] = 150; row[8] = 148; row[9] = 1.8; row[10] = 1.6; row[11] = 2.1;
+  row[12] = new Date('2026-12-03T01:00:00Z'); row[13] = '塞孔'; row[14] = 'OK'; row[15] = '異'; row[16] = '措';
+  row[17] = '2026-12-05 09:00:00';
+  Object.assign(row, over);
+  return row;
+};
+const legacyEnv = (n = 2) => {
+  const env = makeEnv({ recordHeaders: OLD_HEADERS });
+  for (let i = 0; i < n; i++) env.records.rows.push(dataRow(uid('a23e4567', '4' + String(100 + i))));
+  return env;
+};
+const runMigrate = (env, enforce = true) => {
+  env.log.guard.enforce = enforce;
+  try { return env.ctx.migrateRecords32(); } finally { env.log.guard.enforce = false; }
+};
+
+test('3.2 submit：標題不是新版 → 回錯誤、不寫入（舊版 18 欄）', () => {
+  const env = legacyEnv(1);
+  const before = JSON.stringify(env.records.rows);
+  const r = post(env, goodInput());
+  assert.deepEqual(r, { ok: false, error: '試算表欄位版本不符，請通知管理者' });
+  assert.equal(JSON.stringify(env.records.rows), before);
+  assert.equal(env.records.writes, 0);
+});
+test('3.2 submit：標題缺欄、順序不同、只有一欄都拒寫；新版照常寫入', () => {
+  for (const h of [['紀錄ID'], NEW_HEADERS.slice(0, 20), [...NEW_HEADERS.slice(0, 19), NEW_HEADERS[20], NEW_HEADERS[19]], [...NEW_HEADERS, '多餘']]) {
+    const env = makeEnv({ recordHeaders: h });
+    const r = post(env, goodInput());
+    assert.equal(r.ok, false);
+    assert.equal(r.error, '試算表欄位版本不符，請通知管理者');
+    assert.equal(env.records.rows.length, 1);
+  }
+  const ok = makeEnv();
+  assert.equal(post(ok, goodInput()).ok, true);
+});
+test('3.2 submit：舊格式 payload 寫入新版試算表（下模溫度1／厚度最小值，其餘留空）', () => {
+  const env = makeEnv();
+  const body = goodInput({ tempLower: '147', thickness: '1.7' });
+  for (const k of ['tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax']) delete body[k];
+  assert.equal(post(env, body).ok, true);
+  assert.deepEqual(env.records.rows[1].slice(7, 13), [150, 147, '', '', 1.7, '']);
+});
+test('3.2 submit：新欄位錯誤（min>max、缺下模溫度）→ 拒絕，errors 帶欄位名', () => {
+  const env = makeEnv();
+  const r = post(env, goodInput({ thicknessMin: '3', thicknessMax: '2', tempLower3: '' }));
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.errors.map((e) => e.field).sort(), ['tempLower3', 'thicknessMax']);
+  assert.equal(env.records.rows.length, 1);
+});
+
+test('3.2 migrateRecords32：舊版 → 新版標題；資料隨插入位移、新欄空白、不改寫資料列', () => {
+  const env = legacyEnv(2);
+  const old = env.records.rows.map((r) => r.slice());
+  const writes = env.records.writes;
+  const res = runMigrate(env);
+  assert.equal(res.migrated, true);
+  assert.deepEqual(env.records.rows[0], NEW_HEADERS);
+  assert.equal(env.records.writes, writes + 1); // 只寫第 1 列標題
+  assert.deepEqual(env.records.insertedColumns, [[9, 2], [12, 1]]);
+  for (let i = 1; i < old.length; i++) {
+    const o = old[i];
+    const n = env.records.rows[i];
+    assert.equal(n.length, 21);
+    assert.deepEqual(n, [...o.slice(0, 9), '', '', o[9], '', ...o.slice(10)]);
+    assert.equal(n[8], 148); // 舊下模溫度 → 下模溫度1
+    assert.equal(n[11], 1.8); // 舊產品厚度 → 厚度最小值
+    assert.equal(n[12], ''); // 厚度最大值不捏造
+  }
+  assert.equal(env.records.rows[1][1] instanceof Date, true);
+});
+test('3.2 migrateRecords32：重跑不再插欄、不改任何東西', () => {
+  const env = legacyEnv(1);
+  runMigrate(env);
+  const snap = JSON.stringify(env.records.rows);
+  const writes = env.records.writes;
+  const calls = env.records.insertedColumns.length;
+  const res2 = runMigrate(env);
+  assert.equal(res2.migrated, false);
+  assert.match(res2.message, /已是新版/);
+  assert.equal(JSON.stringify(env.records.rows), snap);
+  assert.equal(env.records.writes, writes);
+  assert.equal(env.records.insertedColumns.length, calls);
+  assert.equal(env.records.getMaxColumns(), 29);
+});
+test('3.2 migrateRecords32：已是新版的試算表（全新建立）不動', () => {
+  const env = makeEnv();
+  post(env, goodInput());
+  const snap = JSON.stringify(env.records.rows);
+  runMigrate(env);
+  assert.equal(JSON.stringify(env.records.rows), snap);
+  assert.equal(env.records.insertedColumns, undefined);
+});
+test('3.2 migrateRecords32：未知標題 → 丟錯、不插欄、不改任何東西', () => {
+  for (const h of [['紀錄ID', '怪'], NEW_HEADERS.slice(0, 20), [...OLD_HEADERS.slice(0, 17), '別的'], [...OLD_HEADERS, '多餘'], ['x']]) {
+    const env = makeEnv({ recordHeaders: h });
+    const snap = JSON.stringify(env.records.rows);
+    assert.throws(() => runMigrate(env));
+    assert.equal(JSON.stringify(env.records.rows), snap);
+    assert.equal(env.records.insertedColumns, undefined);
+    assert.equal(env.records.writes, 0);
+    assert.equal(env.records.formatCalls, 0);
+    assert.equal(env.log.lockReleased, env.log.lockAcquired); // 出錯也釋放鎖
+  }
+});
+test('3.2 migrateRecords32：在鎖內執行並釋放鎖；之後 submit 可寫入新版', () => {
+  const env = legacyEnv(1);
+  runMigrate(env, true); // enforce：未持有鎖就寫入會丟錯
+  assert.deepEqual(env.log.guard.violations, []);
+  assert.equal(env.log.lockAcquired, 1);
+  assert.equal(env.log.lockReleased, 1);
+  assert.equal(post(env, goodInput({ recordId: uid('923e4567') })).ok, true);
+  assert.equal(env.records.rows.length, 3);
+});
+test('3.2 migrateRecords32：搬移後文字欄為純文字格式，舊的文字欄格式跟著位移', () => {
+  const env = legacyEnv(1);
+  OLD_HEADERS.forEach((h, i) => { if (['紀錄ID', '機台', '檢查人員', '檢驗類別', '模號', '品名', '外觀檢查', '判定', '異常內容', '改善處置措施', '用戶端時間'].includes(h)) env.records.numberFormats[i + 1] = '@'; });
+  runMigrate(env);
+  assert.deepEqual(Object.keys(env.records.numberFormats).map(Number).sort((a, b) => a - b), TEXT_COLS);
+  assert.ok(Object.values(env.records.numberFormats).every((f) => f === '@'));
+});
+test('3.2 migrateRecords32：找不到「檢查紀錄」分頁 → 丟錯並釋放鎖', () => {
+  const env = makeEnv();
+  env.active.sheets.splice(env.active.sheets.indexOf(env.records), 1);
+  assert.throws(() => runMigrate(env), /檢查紀錄/);
+  assert.equal(env.log.lockReleased, 1);
+});
+test('3.2 setupSheets：舊版試算表（尚未搬移）不動格式', () => {
+  const env = legacyEnv(1);
+  env.ctx.setupSheets();
+  assert.deepEqual(env.records.numberFormats, {});
+  assert.equal(env.records.writes, 0);
+});
+test('3.2 init：舊版與新版試算表的 recent／recentProducts 都能運作（新版判定欄讀對）', () => {
+  const env = makeEnv();
+  const row = new Array(21).fill('');
+  row[0] = uid('c23e4567'); row[1] = new Date(Date.now() - 2 * 60000);
+  row[2] = 'H2'; row[3] = '測試甲'; row[4] = '首模'; row[5] = 'M7'; row[6] = 'ABC-1';
+  row[14] = 2.1; row[17] = 'NG';
+  env.records.rows.push(row);
+  const r = get(env, { action: 'init', m: 'H2' });
+  assert.equal(r.recent[0].judgment, 'NG');
+  assert.equal(r.recentProducts[0].product, 'ABC-1');
 });

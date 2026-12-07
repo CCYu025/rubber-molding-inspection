@@ -386,3 +386,52 @@ test('2.3 style.css：已不在清單（.missing）時按鈕文字可換行、�
   assert.match(js, /classList\.toggle\('stale', info\.missing\)/);
   assert.match(js, /Core\.reconcileProduct\(S\.form\.product, S\.staleProduct, S\.init\.specs\)/);
 });
+
+// ---------- 3.2 期：下模溫度 3 點、厚度最小值／最大值 ----------
+test('3.2 index.html：下模溫度 3 點、厚度最小值／最大值的元素與 aria-label 存在', () => {
+  const html = read('index.html');
+  for (const id of ['f-tempLower1', 'f-tempLower2', 'f-tempLower3', 'f-thicknessMin', 'f-thicknessMax', 'f-tempUpper']) {
+    assert.match(html, new RegExp('id="' + id + '"'), id);
+  }
+  for (const i of [1, 2, 3]) {
+    assert.match(html, new RegExp('aria-label="下模溫度 ' + i + ' 減 1"'));
+    assert.match(html, new RegExp('aria-label="下模溫度 ' + i + ' 加 1"'));
+    assert.match(html, new RegExp('id="f-tempLower' + i + '"[^>]*aria-label="下模溫度 ' + i + '"'));
+    assert.match(html, new RegExp('data-target="tempLower' + i + '"[^>]*>', 'g'));
+    assert.match(html, new RegExp('data-field="tempLower' + i + '"'));
+  }
+  assert.match(html, /data-field="thicknessMin"/);
+  assert.match(html, /data-field="thicknessMax"/);
+  assert.match(html, /3 個點/);
+  assert.match(html, /for="f-thicknessMin"[^>]*>最小值</);
+  assert.match(html, /for="f-thicknessMax"[^>]*>最大值</);
+  for (const id of ['f-thicknessMin', 'f-thicknessMax']) {
+    assert.match(html, new RegExp('id="' + id + '"[^>]*inputmode="decimal"'));
+  }
+});
+test('3.2 index.html／app.js：舊的 f-tempLower、f-thickness、data-field 不存在', () => {
+  const html = read('index.html');
+  assert.ok(!/id="f-tempLower"/.test(html));
+  assert.ok(!/id="f-thickness"/.test(html));
+  assert.ok(!/data-field="tempLower"/.test(html));
+  assert.ok(!/data-field="thickness"/.test(html));
+  assert.ok(!/data-target="tempLower"/.test(html));
+  const app = read('app.js');
+  assert.ok(!/f-tempLower['"](?!\s*\+)/.test(app));
+  assert.ok(!/f-thickness['"]/.test(app));
+});
+test('3.2 app.js 用到的 f- 元素 id 都在 index.html 裡（含動態組出的 f-tempLower1..3）', () => {
+  const html = read('index.html');
+  const app = read('app.js');
+  const ids = new Set([...app.matchAll(/\$\('(f-[A-Za-z0-9-]+)'\)/g)].map((m) => m[1]));
+  ['f-tempLower1', 'f-tempLower2', 'f-tempLower3'].forEach((i) => ids.add(i));
+  for (const id of ids) assert.match(html, new RegExp('id="' + id + '"'), id);
+});
+test('3.2 index.html 的 data-field 都在 core 的 FIELD_ORDER（錯誤、尚缺計數、焦點才找得到）', () => {
+  const html = read('index.html');
+  const core = read('core.js');
+  const order = core.match(/var FIELD_ORDER = \[([\s\S]*?)\];/)[1];
+  for (const m of html.matchAll(/class="field[^"]*" data-field="([A-Za-z0-9]+)"/g)) {
+    assert.match(order, new RegExp("'" + m[1] + "'"), m[1]);
+  }
+});

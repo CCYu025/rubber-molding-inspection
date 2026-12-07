@@ -39,7 +39,8 @@ const ctx = core.buildCtx(INIT);
 function fullForm(over = {}) {
   return {
     recordId: UUID_A, machine: 'H2', inspector: '測試員A', category: '首模', product: 'TEST-A100',
-    mold: 'twg-10', tempUpper: '165', tempLower: '160', thickness: '1.85',
+    mold: 'twg-10', tempUpper: '165', tempLower1: '160', tempLower2: '161', tempLower3: '162.5',
+    thicknessMin: '1.85', thicknessMax: '1.95',
     defects: ['塞孔', '針孔拉傷'], judgment: 'OK', abnormal: '', measure: '', ...over,
   };
 }
@@ -101,7 +102,11 @@ test('buildPayload：欄位與 clientTime ISO 8601', () => {
   assert.equal(p.clientTime, '2026-12-05T01:02:03.000Z');
   assert.equal(p.mold, 'TWG-10');
   assert.equal(p.tempUpper, 165);
-  assert.equal(p.thickness, 1.85);
+  assert.equal(p.thicknessMin, 1.85);
+  assert.equal(p.thicknessMax, 1.95);
+  assert.equal(p.tempLower2, 161);
+  assert.equal(p.tempLower, undefined);
+  assert.equal(p.thickness, undefined);
 });
 test('buildPayload：沒有 recordId 時用 uuidFn', () => {
   const p = core.buildPayload(fullForm({ recordId: '' }), NOW, () => UUID_B);
@@ -132,7 +137,7 @@ test('missingFields：判定未選、溫度空白、品名不在清單都列出'
 test('missingFields：順序依畫面（全空表單）', () => {
   const f = core.newForm('H2', () => UUID_A);
   assert.deepEqual(core.missingFields(f, ctx), [
-    'inspector', 'category', 'product', 'mold', 'tempUpper', 'tempLower', 'thickness', 'judgment',
+    'inspector', 'category', 'product', 'mold', 'tempUpper', 'tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax', 'judgment',
   ]);
 });
 test('missingFields：不把 recordId、clientTime 當缺項', () => {
@@ -140,8 +145,8 @@ test('missingFields：不把 recordId、clientTime 當缺項', () => {
   assert.deepEqual(core.missingFields(f, ctx), []);
 });
 test('missingFields：人員不在名單、厚度 0、模號空白', () => {
-  const f = fullForm({ inspector: '路人', thickness: '0', mold: '  ' });
-  assert.deepEqual(core.missingFields(f, ctx), ['inspector', 'mold', 'thickness']);
+  const f = fullForm({ inspector: '路人', thicknessMin: '0', mold: '  ' });
+  assert.deepEqual(core.missingFields(f, ctx), ['inspector', 'mold', 'thicknessMin']);
 });
 test('missingFields：外觀不選不算缺項（A7）', () => {
   assert.deepEqual(core.missingFields(fullForm({ defects: [] }), ctx), []);
@@ -179,8 +184,7 @@ test('resetForNext：品名、溫度、厚度、外觀、判定、異常、處�
   const r = core.resetForNext(fullForm({ abnormal: 'x', measure: 'y', judgment: 'NG' }), () => UUID_B);
   assert.equal(r.product, '');
   assert.equal(r.tempUpper, '');
-  assert.equal(r.tempLower, '');
-  assert.equal(r.thickness, '');
+  for (const k of ['tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax']) assert.equal(r[k], '', k);
   assert.deepEqual(r.defects, []);
   assert.equal(r.judgment, '');
   assert.equal(r.abnormal, '');
@@ -248,7 +252,7 @@ test('快取：鍵以 rmi: 開頭', () => {
   const s = fakeStorage();
   core.saveCache(s, 'H2', INIT, 1);
   core.createQueue(s).add(payloadN(1));
-  core.saveLastTemps(s, 'H2', 1, 2);
+  core.saveLastTemps(s, 'H2', { tempUpper: 1, tempLower1: 2, tempLower2: 3, tempLower3: 4 });
   core.saveInspector(s, '測試員A');
   for (const k of s.m.keys()) assert.ok(k.startsWith('rmi:'), k);
 });
@@ -276,22 +280,24 @@ test('快取：storage 丟例外時不讓頁面掛掉', () => {
   assert.equal(core.saveCache(s, 'H2', INIT, 1), false);
   assert.doesNotThrow(() => core.dropCache(s, 'H2'));
   assert.equal(core.createQueue(s).pendingCount(), 0);
-  assert.deepEqual(core.lastTemps(s, 'H2'), { tempUpper: null, tempLower: null });
+  assert.deepEqual(core.lastTemps(s, 'H2'), NO_TEMPS);
   assert.equal(core.loadInspector(s), '');
 });
 
 // ---------- 上一筆溫度、人員 ----------
+const NO_TEMPS = { tempUpper: null, tempLower1: null, tempLower2: null, tempLower3: null };
 test('lastTemps：存取、每台機台各自記住', () => {
   const s = fakeStorage();
-  assert.deepEqual(core.lastTemps(s, 'H2'), { tempUpper: null, tempLower: null });
-  assert.equal(core.saveLastTemps(s, 'H2', '165', 160.5), true);
-  assert.deepEqual(core.lastTemps(s, 'H2'), { tempUpper: 165, tempLower: 160.5 });
-  assert.deepEqual(core.lastTemps(s, 'H3'), { tempUpper: null, tempLower: null });
+  assert.deepEqual(core.lastTemps(s, 'H2'), NO_TEMPS);
+  assert.equal(core.saveLastTemps(s, 'H2', { tempUpper: '165', tempLower1: 160.5, tempLower2: '161', tempLower3: 162 }), true);
+  assert.deepEqual(core.lastTemps(s, 'H2'), { tempUpper: 165, tempLower1: 160.5, tempLower2: 161, tempLower3: 162 });
+  assert.deepEqual(core.lastTemps(s, 'H3'), NO_TEMPS);
 });
 test('lastTemps：非數字不儲存；壞 JSON 當作沒有', () => {
   const s = fakeStorage({ 'rmi:temps:H2': 'oops' });
-  assert.equal(core.saveLastTemps(s, 'H2', 'x', 1), false);
-  assert.deepEqual(core.lastTemps(s, 'H2'), { tempUpper: null, tempLower: null });
+  assert.equal(core.saveLastTemps(s, 'H2', { tempUpper: 'x', tempLower1: 1, tempLower2: 1, tempLower3: 1 }), false);
+  assert.equal(core.saveLastTemps(s, 'H2', { tempUpper: 1, tempLower1: 1, tempLower2: 1, tempLower3: '' }), false);
+  assert.deepEqual(core.lastTemps(s, 'H2'), NO_TEMPS);
 });
 test('loadInspector / saveInspector：記住上次選擇；壞資料回空字串', () => {
   const s = fakeStorage();
@@ -646,13 +652,14 @@ test('A9 afterSuccess：存上一筆溫度與人員、回傳重置後的新表�
   const s = fakeStorage();
   const f = fullForm({ abnormal: 'x', judgment: 'NG' });
   const next = core.afterSuccess(f, s, 'H2', () => UUID_B);
-  assert.deepEqual(core.lastTemps(s, 'H2'), { tempUpper: 165, tempLower: 160 });
+  assert.deepEqual(core.lastTemps(s, 'H2'), { tempUpper: 165, tempLower1: 160, tempLower2: 161, tempLower3: 162.5 });
   assert.equal(core.loadInspector(s), '測試員A');
   assert.equal(next.recordId, UUID_B);
   assert.notEqual(next.recordId, f.recordId);
   assert.equal(next.product, '');
   assert.equal(next.judgment, '');
-  assert.equal(next.thickness, '');
+  assert.equal(next.thicknessMin, '');
+  assert.equal(next.thicknessMax, '');
   assert.deepEqual(next.defects, []);
   assert.equal(next.mold, 'twg-10');
   assert.equal(next.category, '首模');
@@ -676,7 +683,7 @@ test('A9 送出完整流程：ok → afterSuccess → 新表單缺項回到初�
   const r = await core.submitOrQueue(core.buildPayload(f, NOW), async () => ({ ok: true }), q);
   assert.equal(r.kind, 'ok');
   const next = core.afterSuccess(f, s, 'H2', () => UUID_B);
-  assert.deepEqual(core.missingFields(next, ctx), ['product', 'tempUpper', 'tempLower', 'thickness', 'judgment']);
+  assert.deepEqual(core.missingFields(next, ctx), ['product', 'tempUpper', 'tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax', 'judgment']);
   assert.equal(core.buildPayload({ ...next, product: 'TEST-A100' }, NOW).recordId, UUID_B);
 });
 
@@ -788,10 +795,10 @@ test('recentLine：格式與 0 分鐘', () => {
 
 // ---------- buildSummary / doneHeadline ----------
 test('buildSummary：順序、厚度帶 mm、NG 旗標', () => {
-  const p = core.buildPayload(fullForm({ judgment: 'NG', thickness: '1.85' }), NOW, () => UUID_A);
+  const p = core.buildPayload(fullForm({ judgment: 'NG' }), NOW, () => UUID_A);
   const s = core.buildSummary(p);
   assert.deepEqual(s.map((x) => x.label), ['檢查人員', '類別', '品名', '模號', '厚度', '判定']);
-  assert.deepEqual(s.map((x) => x.value), ['測試員A', '首模', 'TEST-A100', 'TWG-10', '1.85 mm', 'NG']);
+  assert.deepEqual(s.map((x) => x.value), ['測試員A', '首模', 'TEST-A100', 'TWG-10', '1.85 – 1.95 mm', 'NG']);
   assert.deepEqual(s.map((x) => x.ng), [false, false, false, false, false, true]);
 });
 test('buildSummary：OK 不標 NG；缺值不拋錯', () => {
@@ -880,7 +887,7 @@ test('草稿：欄位清理（外觀項目不存在或重複、類別與判定�
 test('draftHasContent：只剩人員、類別、模號 → false；品名、溫度、厚度、外觀、判定、異常、措施任一有值 → true', () => {
   const base = { ...core.newForm('H2', () => UUID_A), inspector: '測試員A', category: '巡檢', mold: 'M1' };
   assert.equal(core.draftHasContent(base), false);
-  for (const o of [{ product: 'P' }, { tempUpper: '1' }, { tempLower: '1' }, { thickness: '1' }, { defects: ['塞孔'] }, { judgment: 'OK' }, { abnormal: 'x' }, { measure: 'x' }]) {
+  for (const o of [{ product: 'P' }, { tempUpper: '1' }, { tempLower1: '1' }, { tempLower2: '1' }, { tempLower3: '1' }, { thicknessMin: '1' }, { thicknessMax: '1' }, { defects: ['塞孔'] }, { judgment: 'OK' }, { abnormal: 'x' }, { measure: 'x' }]) {
     assert.equal(core.draftHasContent({ ...base, ...o }), true, JSON.stringify(o));
   }
   // 只剩保留欄位的草稿仍會被還原
@@ -1319,4 +1326,83 @@ test('reconcileProduct：已選品名被刪 → 移到 stale；stale 品名又�
   assert.deepEqual(core.reconcileProduct('', 'GONE', PSPECS), { product: '', stale: 'GONE', changed: false });
   assert.deepEqual(core.reconcileProduct('', '', PSPECS), { product: '', stale: '', changed: false });
   assert.deepEqual(core.reconcileProduct(undefined, undefined, undefined), { product: '', stale: '', changed: false });
+});
+
+// ---------- 3.2 期：下模溫度 3 點、厚度最小值／最大值 ----------
+test('3.2 lastTemps：舊格式 { tempUpper, tempLower } → 3 點都以舊 tempLower 當提示（不拋錯、不空白）', () => {
+  const s = fakeStorage({ 'rmi:temps:H2': JSON.stringify({ tempUpper: 165, tempLower: 160.5 }) });
+  assert.deepEqual(core.lastTemps(s, 'H2'), { tempUpper: 165, tempLower1: 160.5, tempLower2: 160.5, tempLower3: 160.5 });
+});
+test('3.2 lastTemps：舊格式的 tempLower 壞掉時 3 點為 null；新格式各點獨立', () => {
+  const bad = fakeStorage({ 'rmi:temps:H2': JSON.stringify({ tempUpper: 165, tempLower: 'x' }) });
+  assert.deepEqual(core.lastTemps(bad, 'H2'), { tempUpper: 165, tempLower1: null, tempLower2: null, tempLower3: null });
+  const mixed = fakeStorage({ 'rmi:temps:H2': JSON.stringify({ tempUpper: 1, tempLower1: 10, tempLower2: 'x' }) });
+  assert.deepEqual(core.lastTemps(mixed, 'H2'), { tempUpper: 1, tempLower1: 10, tempLower2: null, tempLower3: null });
+  assert.doesNotThrow(() => core.lastTemps(fakeStorage({ 'rmi:temps:H2': '[]' }), 'H2'));
+});
+test('3.2 草稿：舊草稿 tempLower → tempLower1、thickness → thicknessMin；其他新欄位空白', () => {
+  const s = fakeStorage();
+  const old = { recordId: UUID_A, machine: 'H2', inspector: '測試員A', category: '首模', product: 'TEST-A100',
+    mold: 'twg-10', tempUpper: '165', tempLower: '160', thickness: '1.85', defects: [], judgment: 'OK', abnormal: '', measure: '' };
+  core.saveDraft(s, 'H2', old, T0);
+  const d = core.loadDraft(s, 'H2', T0, ctx);
+  assert.equal(d.tempLower1, '160');
+  assert.equal(d.thicknessMin, '1.85');
+  for (const k of ['tempLower2', 'tempLower3', 'thicknessMax']) assert.equal(d[k], '', k);
+  assert.equal(d.tempLower, undefined);
+  assert.equal(d.thickness, undefined);
+  assert.equal(core.draftHasContent(d), true);
+  // 舊草稿數字型態也還原
+  core.saveDraft(s, 'H2', { ...old, tempLower: 160.5, thickness: 1.9 }, T0);
+  const d2 = core.loadDraft(s, 'H2', T0, ctx);
+  assert.equal(d2.tempLower1, '160.5');
+  assert.equal(d2.thicknessMin, '1.9');
+});
+test('3.2 草稿：新格式草稿五個欄位原樣來回；只有舊鍵的草稿缺項會提示其餘欄位', () => {
+  const s = fakeStorage();
+  core.saveDraft(s, 'H2', fullForm(), T0);
+  const d = core.loadDraft(s, 'H2', T0, ctx);
+  assert.deepEqual([d.tempLower1, d.tempLower2, d.tempLower3, d.thicknessMin, d.thicknessMax], ['160', '161', '162.5', '1.85', '1.95']);
+  const s2 = fakeStorage();
+  core.saveDraft(s2, 'H2', { ...fullForm(), tempLower: '160', thickness: '1.85', tempLower1: undefined, tempLower2: undefined, tempLower3: undefined, thicknessMin: undefined, thicknessMax: undefined }, T0);
+  const d2 = core.loadDraft(s2, 'H2', T0, ctx);
+  assert.deepEqual(core.missingFields(d2, ctx), ['tempLower2', 'tempLower3', 'thicknessMax']);
+});
+test('3.2 尚缺計數：新的 5 個欄位都算必填，各缺一個就多一項', () => {
+  for (const k of ['tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax']) {
+    assert.deepEqual(core.missingFields(fullForm({ [k]: '' }), ctx), [k], k);
+  }
+  assert.equal(core.missingFields(core.newForm('H2', () => UUID_A), ctx).length, 11);
+});
+test('3.2 formErrors：最小值 > 最大值 → thicknessMax 錯誤；remapThicknessErrors 依最後編輯的那一格標示', () => {
+  const errs = core.formErrors(fullForm({ thicknessMin: '2.5', thicknessMax: '1.5' }), ctx);
+  assert.deepEqual(errs, [{ field: 'thicknessMax', message: '最小值不能大於最大值' }]);
+  assert.deepEqual(core.remapThicknessErrors(errs, 'thicknessMax'), errs);
+  assert.deepEqual(core.remapThicknessErrors(errs, 'thicknessMin'), [{ field: 'thicknessMin', message: '最小值不能大於最大值' }]);
+  assert.deepEqual(core.remapThicknessErrors(errs, undefined), errs);
+  // 其他厚度錯誤不搬動
+  const over = [{ field: 'thicknessMax', message: '厚度不得超過 50 mm，請確認小數點' }];
+  assert.deepEqual(core.remapThicknessErrors(over, 'thicknessMin'), over);
+  assert.deepEqual(core.remapThicknessErrors(null, 'thicknessMin'), []);
+});
+test('3.2 buildSummary 完成畫面厚度：「最小 – 最大 mm」；相等只顯示一個值；舊格式／缺值不拋錯', () => {
+  const val = (o) => core.buildSummary(core.buildPayload(fullForm(o), NOW, () => UUID_A))[4].value;
+  assert.equal(val({ thicknessMin: '1.85', thicknessMax: '1.95' }), '1.85 – 1.95 mm');
+  assert.equal(val({ thicknessMin: '1.8', thicknessMax: '1.80' }), '1.8 mm');
+  assert.equal(val({ thicknessMin: '2', thicknessMax: '2.0' }), '2 mm');
+  assert.equal(core.buildSummary({ thickness: 1.7 })[4].value, '1.7 mm'); // 舊格式佇列內容
+  assert.equal(core.buildSummary({})[4].value, '');
+  assert.equal(core.buildSummary({ thicknessMin: '', thicknessMax: '' })[4].value, '');
+});
+test('3.2 離線佇列：新版 payload 用新欄位原樣放入；舊佇列內容原樣保留不被改寫', () => {
+  const s = fakeStorage();
+  const q = core.createQueue(s);
+  const oldPayload = { action: 'submit', recordId: uid('9'), tempUpper: 1, tempLower: 2, thickness: 3 };
+  assert.equal(q.add(oldPayload), true);
+  assert.equal(q.add(payloadN(2)), true);
+  const [a, b] = q.list();
+  assert.deepEqual(a.payload, oldPayload);
+  assert.equal(b.payload.tempLower3, 162.5);
+  assert.equal(b.payload.thicknessMax, 1.95);
+  assert.equal('thickness' in b.payload, false);
 });

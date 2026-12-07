@@ -16,7 +16,8 @@
   var SCREENS = ['screen-loading', 'screen-machine-error', 'screen-load-failed', 'screen-form', 'screen-spec', 'screen-done'];
   var FOCUS_ID = {
     inspector: 'f-inspector', product: 'f-product', mold: 'f-mold', tempUpper: 'f-tempUpper',
-    tempLower: 'f-tempLower', thickness: 'f-thickness', abnormal: 'f-abnormal', measure: 'f-measure'
+    tempLower1: 'f-tempLower1', tempLower2: 'f-tempLower2', tempLower3: 'f-tempLower3',
+    thicknessMin: 'f-thicknessMin', thicknessMax: 'f-thicknessMax', abnormal: 'f-abnormal', measure: 'f-measure'
   };
 
   var S = {
@@ -28,7 +29,8 @@
     form: null,
     queue: null,
     submitting: false,
-    lastTemps: { tempUpper: null, tempLower: null },
+    lastTemps: { tempUpper: null, tempLower1: null, tempLower2: null, tempLower3: null },
+    lastThickEdited: 'thicknessMax', // 最小值＞最大值的錯誤標在使用者最後編輯的那一格
     pick: null, // 品名全螢幕選單的狀態（null ＝ 沒開）
     staleProduct: '', // 草稿或清單更新後「已不在清單」的品名（S.form.product 為空）
     confirmDelete: null,
@@ -206,7 +208,10 @@
   function renderTempPlaceholders() {
     var t = S.lastTemps;
     $('f-tempUpper').placeholder = t.tempUpper !== null ? '上一筆 ' + t.tempUpper : '°C';
-    $('f-tempLower').placeholder = t.tempLower !== null ? '上一筆 ' + t.tempLower : '°C';
+    [1, 2, 3].forEach(function (i) {
+      var v = t['tempLower' + i];
+      $('f-tempLower' + i).placeholder = v !== null && v !== undefined ? '上一筆 ' + v : '°C';
+    });
   }
 
   function specDate(ts) {
@@ -239,8 +244,11 @@
     var f = S.form;
     $('f-mold').value = f.mold;
     $('f-tempUpper').value = f.tempUpper;
-    $('f-tempLower').value = f.tempLower;
-    $('f-thickness').value = f.thickness;
+    $('f-tempLower1').value = f.tempLower1;
+    $('f-tempLower2').value = f.tempLower2;
+    $('f-tempLower3').value = f.tempLower3;
+    $('f-thicknessMin').value = f.thicknessMin;
+    $('f-thicknessMax').value = f.thicknessMax;
     $('f-abnormal').value = f.abnormal;
     $('f-measure').value = f.measure;
     $('f-inspector').value = f.inspector;
@@ -287,7 +295,7 @@
     clearAllErrors();
     var firstByField = {};
     var general = [];
-    errors.forEach(function (e) {
+    Core.remapThicknessErrors(errors, S.lastThickEdited).forEach(function (e) {
       if (fieldBox(e.field)) { if (!firstByField[e.field]) firstByField[e.field] = e.message; }
       else if (e.message) general.push(e.message);
     });
@@ -516,10 +524,20 @@
       clearError('inspector');
       onFormChanged();
     });
-    [['f-mold', 'mold'], ['f-tempUpper', 'tempUpper'], ['f-tempLower', 'tempLower'],
-      ['f-thickness', 'thickness'], ['f-abnormal', 'abnormal'], ['f-measure', 'measure']].forEach(function (p) {
+    [['f-mold', 'mold'], ['f-tempUpper', 'tempUpper'], ['f-tempLower1', 'tempLower1'],
+      ['f-tempLower2', 'tempLower2'], ['f-tempLower3', 'tempLower3'], ['f-thicknessMin', 'thicknessMin'],
+      ['f-thicknessMax', 'thicknessMax'], ['f-abnormal', 'abnormal'], ['f-measure', 'measure']].forEach(function (p) {
       $(p[0]).addEventListener('input', function () {
         S.form[p[1]] = $(p[0]).value;
+        if (p[1] === 'thicknessMin' || p[1] === 'thicknessMax') {
+          S.lastThickEdited = p[1];
+          // 兩格互相約束：改其中一格，另一格上「最小值不能大於最大值」的錯誤一併清除
+          ['thicknessMin', 'thicknessMax'].forEach(function (k) {
+            var box = fieldBox(k);
+            var errEl = box && box.querySelector('.err');
+            if (errEl && errEl.textContent === Logic.MIN_GT_MAX_MESSAGE) clearError(k);
+          });
+        }
         clearError(p[1]);
         onFormChanged();
       });
