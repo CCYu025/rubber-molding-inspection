@@ -9,7 +9,8 @@
  *   SPEC_SHEET_NAME  選填；規格分頁名稱，預設「品名規格」
  *   FORM_URL         選填；不再使用（2.2 期起前端不連 Google 表單），後端仍照舊回傳
  *
- * 「品名規格」分頁欄位：時間戳記、品名、下限、上限、登錄人員（第 5 欄由本系統的 addSpec 寫入；表單寫入的列留空）。
+ * 「品名規格」分頁欄位：時間戳記、品名、下限、上限、登錄人員、狀態（第 5、6 欄由本系統寫入；表單寫入的列留空）。
+ * 狀態空白＝使用中；「停用」＝停用（停用列要帶入停用前的上下限）。不刪列、不改舊列：修改、停用、重新啟用都是追加新列。
  */
 
 var SHEET_RECORDS = '檢查紀錄';
@@ -20,8 +21,10 @@ var RECENT_PRODUCTS_MAX = 3; // init.recentProducts 最多幾筆
 var RECENT_SCAN_ROWS = 300; // 最近紀錄只讀「檢查紀錄」最後這麼多列
 var LOCK_WAIT_MS = 10000;
 var SHEET_SPEC_REQUESTS = '_specRequests'; // 隱藏分頁：addSpec 的 requestId 去重，第一次使用時自動建立
-var SPEC_TEXT_COLUMNS = ['B', 'E']; // 「品名規格」的文字欄：品名、登錄人員
-var SPEC_COLUMNS = 5;
+var SPEC_TEXT_COLUMNS = ['B', 'E', 'F']; // 「品名規格」的文字欄：品名、登錄人員、狀態
+var SPEC_COLUMNS = 6;
+var SPEC_STATUS_COL = 6;
+var SPEC_STATUS_HEADER = '狀態';
 var HEADER_MISMATCH_ERROR = '試算表欄位版本不符，請通知管理者';
 
 // 「檢查紀錄」的文字欄（1 起算）：紀錄ID、機台、檢查人員、檢驗類別、模號、品名、外觀檢查、判定、異常內容、改善處置措施、用戶端時間。
@@ -169,6 +172,27 @@ function setupSheets() {
   // 機台號碼整欄純文字，避免 001、1E5 被轉型。只設格式，不動資料。
   machinesSheet.getRange(1, 1, machinesSheet.getMaxRows(), 1).setNumberFormat('@');
   ensure(SHEET_PEOPLE, ['姓名', '啟用'], false);
+  // 3.4 期：已存在的「品名規格」分頁，F1 空白就補「狀態」標題（失敗不影響其他設定）
+  var specSheet = ss.getSheetByName(prop_('SPEC_SHEET_NAME', DEFAULT_SPEC_SHEET_NAME));
+  if (specSheet) ensureSpecStatusHeader_(specSheet);
+}
+
+// 「品名規格」第 1 列有標題（A1 非空）而 F1 空白時，寫入「狀態」。
+// 分頁可能是 Google 表單的回覆目的地或套用了「表格」物件，寫在範圍外可能失敗，所以任何錯誤都只記錄、不中斷。
+function ensureSpecStatusHeader_(sheet) {
+  try {
+    if (sheet.getLastRow() < 1) return;
+    if (sheet.getMaxColumns() < SPEC_STATUS_COL) {
+      sheet.insertColumnsAfter(sheet.getMaxColumns(), SPEC_STATUS_COL - sheet.getMaxColumns());
+    }
+    var head = sheet.getRange(1, 1, 1, SPEC_STATUS_COL).getValues()[0];
+    var isBlank = function (v) { return v === '' || v === null || v === undefined; };
+    if (!isBlank(head[0]) && isBlank(head[SPEC_STATUS_COL - 1])) {
+      sheet.getRange(1, SPEC_STATUS_COL, 1, 1).setValues([[SPEC_STATUS_HEADER]]);
+    }
+  } catch (err) {
+    console.error(String(err && err.stack ? err.stack : err));
+  }
 }
 
 /**
@@ -210,6 +234,10 @@ function migrateRecords32() {
 function doGet(e) {
   try {
     var p = (e && e.parameter) || {};
+    if (p.action === 'specList') {
+      // 3.4 期：品名規格管理畫面用，完整清單（含停用）與變更紀錄
+      return jsonOut_({ ok: true, specs: InspectionLogic.specCatalog(dataRows_(specSheet_())) });
+    }
     if (p.action !== 'init') return fail_('未知的操作');
     var machine = InspectionLogic.normalizeMachine(p.m);
     if (machine === null || !readMachines_().has(machine)) {
@@ -219,7 +247,12 @@ function doGet(e) {
     var recentInfo = readRecentInfo_(machine);
     var specResult = readSpecs_();
     var specs = specResult.specs;
-    var list = Object.keys(specs).map(function (k) { return specs[k]; });
+    // 停用的品名不出現在填表的品名清單與「最近用過」
+    var list = Object.keys(specs).map(function (k) { return specs[k]; }).filter(function (s) { return s.disabled !== true; });
+    var recentProducts = recentInfo.recentProducts.filter(function (r) {
+      var sp = specs[InspectionLogic.normalizeText(String(r && r.product))];
+      return !(sp && sp.disabled === true);
+    });
     return jsonOut_({
       ok: true,
       machine: machine,
@@ -228,7 +261,7 @@ function doGet(e) {
       skipped: specResult.skipped,
       formUrl: prop_('FORM_URL', ''),
       recent: recentInfo.recent,
-      recentProducts: recentInfo.recentProducts
+      recentProducts: recentProducts
     });
   } catch (err) {
     console.error(String(err && err.stack ? err.stack : err));
@@ -236,23 +269,52 @@ function doGet(e) {
   }
 }
 
+// requestId 已處理過就回該筆的品名（正規化前的原文），否則回 null
+function findSpecRequest_(reqSheet, requestId) {
+  var rid = typeof requestId === 'string' ? requestId.toLowerCase() : '';
+  if (!reqSheet || rid === '') return null;
+  var last = reqSheet.getLastRow();
+  if (last <= 1) return null;
+  var rows = reqSheet.getRange(2, 1, last - 1, 3).getValues();
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i][0]).toLowerCase() === rid) return String(rows[i][2]);
+  }
+  return null;
+}
+
+// 追加一列到「品名規格」。不用 appendRow：先設純文字格式再 setValues
+function appendSpecRow_(sheet, rowValues) {
+  var row = sheet.getLastRow() + 1;
+  if (sheet.getMaxColumns() < SPEC_COLUMNS) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), SPEC_COLUMNS - sheet.getMaxColumns());
+  }
+  if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), row - sheet.getMaxRows());
+  ensureSpecStatusHeader_(sheet);
+  sheet.getRangeList(SPEC_TEXT_COLUMNS.map(function (c) { return c + row; })).setNumberFormat('@');
+  sheet.getRange(row, 1, 1, SPEC_COLUMNS).setValues([rowValues]);
+}
+
+// 記錄 requestId（去重用）。reqSheet 為 null 時建立隱藏分頁
+function logSpecRequest_(ss, reqSheet, requestId, serverTime, product) {
+  if (!reqSheet) {
+    reqSheet = ss.insertSheet(SHEET_SPEC_REQUESTS);
+    reqSheet.getRange(1, 1, 1, 3).setValues([['requestId', '伺服器時間', '品名']]);
+    reqSheet.hideSheet();
+  }
+  var rrow = reqSheet.getLastRow() + 1;
+  if (rrow > reqSheet.getMaxRows()) reqSheet.insertRowsAfter(reqSheet.getMaxRows(), rrow - reqSheet.getMaxRows());
+  reqSheet.getRangeList(['A' + rrow, 'C' + rrow]).setNumberFormat('@');
+  reqSheet.getRange(rrow, 1, 1, 3).setValues([[requestId, serverTime, product]]);
+}
+
 // 在 doPost 的鎖內執行。已存在的 requestId 回 duplicate，不重寫（先去重再驗證，重送不會被誤判為「品名已存在」）。
 function addSpec_(body) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var reqSheet = ss.getSheetByName(SHEET_SPEC_REQUESTS);
-  var specsNow = readSpecs_().specs; // 鎖內重讀
-  var rid = typeof body.requestId === 'string' ? body.requestId.toLowerCase() : '';
-  if (reqSheet && rid !== '') {
-    var last = reqSheet.getLastRow();
-    if (last > 1) {
-      var rows = reqSheet.getRange(2, 1, last - 1, 3).getValues();
-      for (var i = 0; i < rows.length; i++) {
-        if (String(rows[i][0]).toLowerCase() === rid) {
-          var key = InspectionLogic.normalizeText(String(rows[i][2]));
-          return jsonOut_({ ok: true, duplicate: true, spec: specsNow[key] || null });
-        }
-      }
-    }
+  var specsNow = readSpecs_().specs; // 鎖內重讀（含停用的品名）
+  var dup = findSpecRequest_(reqSheet, body.requestId);
+  if (dup !== null) {
+    return jsonOut_({ ok: true, duplicate: true, spec: specsNow[InspectionLogic.normalizeText(dup)] || null });
   }
   var result = InspectionLogic.validateSpecAdd(body, { inspectors: readInspectors_(), specs: specsNow });
   if (!result.ok) {
@@ -264,33 +326,61 @@ function addSpec_(body) {
   var sheet = specSheet_();
   var serverTime = new Date();
   var rowValues = InspectionLogic.buildSpecRow(result.value, serverTime);
-  var row = sheet.getLastRow() + 1;
-  if (sheet.getMaxColumns() < SPEC_COLUMNS) {
-    sheet.insertColumnsAfter(sheet.getMaxColumns(), SPEC_COLUMNS - sheet.getMaxColumns());
-  }
-  if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), row - sheet.getMaxRows());
-  // 不用 appendRow：同 submit，先設純文字格式再 setValues
-  sheet.getRangeList(SPEC_TEXT_COLUMNS.map(function (c) { return c + row; })).setNumberFormat('@');
-  sheet.getRange(row, 1, 1, SPEC_COLUMNS).setValues([rowValues]);
-  if (!reqSheet) {
-    reqSheet = ss.insertSheet(SHEET_SPEC_REQUESTS);
-    reqSheet.getRange(1, 1, 1, 3).setValues([['requestId', '伺服器時間', '品名']]);
-    reqSheet.hideSheet();
-  }
-  var rrow = reqSheet.getLastRow() + 1;
-  if (rrow > reqSheet.getMaxRows()) reqSheet.insertRowsAfter(reqSheet.getMaxRows(), rrow - reqSheet.getMaxRows());
-  reqSheet.getRangeList(['A' + rrow, 'C' + rrow]).setNumberFormat('@');
-  reqSheet.getRange(rrow, 1, 1, 3).setValues([[result.value.requestId, serverTime, rowValues[1]]]);
+  appendSpecRow_(sheet, rowValues);
+  logSpecRequest_(ss, reqSheet, result.value.requestId, serverTime, rowValues[1]);
   SpreadsheetApp.flush(); // 在釋放鎖之前確保寫入已生效
   var resp = {
     ok: true,
     updated: result.value.updated,
+    reenabled: result.value.reenabled === true,
     spec: {
       product: result.value.product,
       lower: result.value.lower,
       upper: result.value.upper,
       timestamp: serverTime.toISOString(),
-      invalid: false
+      invalid: false,
+      disabled: false,
+      registrant: result.value.registrant
+    }
+  };
+  if (result.warnings.length > 0) resp.warnings = result.warnings;
+  return jsonOut_(resp);
+}
+
+// 3.4 期：修改／停用／重新啟用。在 doPost 的鎖內執行。流程同 addSpec_（先去重、再驗證、追加一列、記錄 requestId）。
+function specAction_(body) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var reqSheet = ss.getSheetByName(SHEET_SPEC_REQUESTS);
+  var specsNow = readSpecs_().specs;
+  var dup = findSpecRequest_(reqSheet, body.requestId);
+  if (dup !== null) {
+    return jsonOut_({ ok: true, duplicate: true, spec: specsNow[InspectionLogic.normalizeText(dup)] || null });
+  }
+  var result = InspectionLogic.validateSpecAction(body, { inspectors: readInspectors_(), specs: specsNow });
+  if (!result.ok) {
+    var msg = result.errors.map(function (x) { return x.message; }).join('；');
+    var out = { ok: false, error: msg, errors: result.errors };
+    if (result.current) out.current = result.current;
+    return jsonOut_(out);
+  }
+  var v = result.value;
+  var sheet = specSheet_();
+  var serverTime = new Date();
+  var rowValues = InspectionLogic.buildSpecRow(v, serverTime, v.op === 'disable' ? InspectionLogic.STATUS_DISABLED : '');
+  appendSpecRow_(sheet, rowValues);
+  logSpecRequest_(ss, reqSheet, v.requestId, serverTime, rowValues[1]);
+  SpreadsheetApp.flush(); // 在釋放鎖之前確保寫入已生效
+  var resp = {
+    ok: true,
+    op: v.op,
+    spec: {
+      product: v.product,
+      lower: v.lower,
+      upper: v.upper,
+      timestamp: serverTime.toISOString(),
+      invalid: v.lower >= v.upper,
+      disabled: v.op === 'disable',
+      registrant: v.registrant
     }
   };
   if (result.warnings.length > 0) resp.warnings = result.warnings;
@@ -307,7 +397,7 @@ function doPost(e) {
     } catch (parseErr) {
       return fail_('資料格式錯誤');
     }
-    if (body === null || typeof body !== 'object' || (body.action !== 'submit' && body.action !== 'addSpec')) {
+    if (body === null || typeof body !== 'object' || (body.action !== 'submit' && body.action !== 'addSpec' && body.action !== 'specAction')) {
       return fail_('未知的操作');
     }
 
@@ -320,6 +410,7 @@ function doPost(e) {
     }
 
     if (body.action === 'addSpec') return addSpec_(body);
+    if (body.action === 'specAction') return specAction_(body);
 
     var machines = readMachines_();
     var inspectors = readInspectors_();

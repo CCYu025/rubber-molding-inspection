@@ -544,16 +544,19 @@ test('規格來源：綁定試算表沒有「品名規格」分頁 → 伺服器
   assert.equal(r.error, '伺服器錯誤，請稍後再試');
   assert.match(env.log.errors[0], /品名規格/);
 });
-test('setupSheets：不建立「品名規格」分頁，也不動既有的', () => {
+test('setupSheets：不建立「品名規格」分頁；既有的只補 F1「狀態」標題，資料列不動（3.4）', () => {
   const env = makeEnv();
   env.active.sheets.length = 0;
   env.ctx.setupSheets();
   assert.equal(env.active.getSheetByName('品名規格'), null);
   const env2 = makeEnv({ specMode: 'active' });
-  const before = JSON.stringify(env2.specSheet.rows);
+  const dataBefore = JSON.stringify(env2.specSheet.rows.slice(1));
   env2.ctx.setupSheets();
-  assert.equal(JSON.stringify(env2.specSheet.rows), before);
-  assert.equal(env2.specSheet.writes, 0);
+  assert.equal(JSON.stringify(env2.specSheet.rows.slice(1)), dataBefore);
+  assert.equal(env2.specSheet.rows[0][5], '狀態');
+  assert.equal(env2.specSheet.writes, 1);
+  env2.ctx.setupSheets(); // 再執行一次：F1 已有值，不再寫
+  assert.equal(env2.specSheet.writes, 1);
 });
 test('submit 在綁定試算表規格模式下照常寫入', () => {
   const env = makeEnv({ specMode: 'active' });
@@ -637,22 +640,24 @@ test('2.2 submit：用戶端時間欄寫台灣時間文字（非 ISO）', () => 
   assert.equal(env.records.rows[1][20], '2026-12-05 09:42:22');
   assert.equal(env.records.cellFormats['2,18'], '@');
 });
-test('2.2 addSpec：新增寫一列，第 5 欄為登錄人員，品名正規化，回 spec 與 updated:false', () => {
+test('2.2 addSpec：新增寫一列，第 5 欄為登錄人員、第 6 欄狀態留空，品名正規化，回 spec 與 updated:false', () => {
   const env = activeEnv();
   const r = post(env, specBody());
   assert.equal(r.ok, true);
   assert.equal(r.updated, false);
   assert.equal(r.duplicate, undefined);
-  assert.deepEqual({ ...r.spec, timestamp: undefined }, { product: 'TWG-12H8', lower: 1.1, upper: 1.3, timestamp: undefined, invalid: false });
+  assert.deepEqual({ ...r.spec, timestamp: undefined }, { product: 'TWG-12H8', lower: 1.1, upper: 1.3, timestamp: undefined, invalid: false, disabled: false, registrant: '測試甲' });
   assert.ok(!Number.isNaN(Date.parse(r.spec.timestamp)));
   const row = env.specSheet.rows[env.specSheet.rows.length - 1];
   assert.equal(env.specSheet.rows.length, 5);
-  assert.equal(row.length, 5);
+  assert.equal(row.length, 6);
   assert.equal(Object.prototype.toString.call(row[0]), '[object Date]');
-  assert.deepEqual(row.slice(1), ['TWG-12H8', 1.1, 1.3, '測試甲']);
+  assert.deepEqual(row.slice(1), ['TWG-12H8', 1.1, 1.3, '測試甲', '']);
   assert.equal(env.specSheet.cellFormats['5,2'], '@');
   assert.equal(env.specSheet.cellFormats['5,5'], '@');
-  assert.equal(env.specSheet.writes, 1);
+  assert.equal(env.specSheet.cellFormats['5,6'], '@');
+  assert.equal(env.specSheet.rows[0][5], '狀態'); // F1 空白時補標題
+  assert.equal(env.specSheet.writes, 2); // 標題 1 次 ＋ 資料列 1 次
 });
 test('2.2 addSpec：寫入後 init 立即讀到新品名；submit 可用新品名', () => {
   const env = activeEnv();
