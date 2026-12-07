@@ -5,17 +5,21 @@ import { makeEnv, goodInput, post, get, GOOD_ID, uid, NEW_HEADERS, OLD_HEADERS }
 const HEADERS = NEW_HEADERS;
 
 // setupSheets
-test('setupSheets：空白試算表建立三個分頁，標題與凍結列正確', () => {
+test('setupSheets：空白試算表建立五個分頁（含 3.6 期的更正紀錄與隱藏的明細），標題與凍結列正確', () => {
   const env = makeEnv();
   env.active.sheets.length = 0;
   env.ctx.setupSheets();
   const names = env.active.sheets.map((s) => s.name);
-  assert.deepEqual(names, ['檢查紀錄', '機台清單', '人員']);
+  assert.deepEqual(names, ['檢查紀錄', '機台清單', '人員', '品名更正紀錄', '品名更正明細']);
   const rec = env.active.getSheetByName('檢查紀錄');
   assert.deepEqual(rec.rows, [HEADERS]);
   assert.equal(rec.frozenRows, 1);
   assert.deepEqual(env.active.getSheetByName('機台清單').rows, [['機台號碼', '區域']]);
-  assert.deepEqual(env.active.getSheetByName('人員').rows, [['姓名', '啟用']]);
+  assert.deepEqual(env.active.getSheetByName('人員').rows, [['姓名', '啟用', '可更正']]);
+  assert.deepEqual(env.active.getSheetByName('品名更正紀錄').rows, [Array.from(env.ctx.InspectionLogic.CORRECTION_HEADERS)]);
+  assert.deepEqual(env.active.getSheetByName('品名更正明細').rows, [['更正ID', '紀錄ID']]);
+  assert.equal(env.active.getSheetByName('品名更正明細').isSheetHidden(), true);
+  assert.equal(env.active.getSheetByName('品名更正紀錄').isSheetHidden(), false);
 });
 test('setupSheets：執行兩次，「人員」既有資料不變、紀錄標題只有一列', () => {
   const env = makeEnv();
@@ -27,12 +31,13 @@ test('setupSheets：執行兩次，「人員」既有資料不變、紀錄標題
   env.ctx.setupSheets();
   assert.equal(JSON.stringify(env.active.getSheetByName('人員').rows), snapshot);
   assert.equal(env.active.getSheetByName('檢查紀錄').rows.length, 1);
-  assert.equal(env.active.sheets.length, 3);
+  assert.equal(env.active.sheets.length, 5);
 });
 test('setupSheets：已存在且有內容的分頁（含未知分頁、工作表1）完全不動', () => {
   const env = makeEnv();
   const w = env.active.insertSheet('工作表1');
   w.rows.push(['保留']);
+  env.ctx.setupSheets(); // 第一次：補建 3.6 期的兩個分頁
   const before = JSON.stringify(env.active.sheets.map((s) => [s.name, s.rows, s.writes]));
   env.ctx.setupSheets();
   assert.equal(JSON.stringify(env.active.sheets.map((s) => [s.name, s.rows, s.writes])), before);

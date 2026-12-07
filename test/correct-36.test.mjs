@@ -1,0 +1,650 @@
+// 3.6 期：更正品名（後端）。E3 改名與合併、E4 拒絕、E5 冪等與續跑、E6 既有動作、E7 submit、預覽、復原。
+// 所有品名、人員都是假的。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { makeEnv, goodInput, post, get, uid, NEW_HEADERS } from './fakes/env.mjs';
+
+const L = createRequire(import.meta.url)('../shared/logic.js');
+const COL = L.COL;
+const T1 = new Date('2026-12-01T01:00:00Z');
+const T2 = new Date('2026-12-02T01:00:00Z');
+const T5 = new Date('2026-12-05T01:00:00Z');
+const W = 'TWG-125G5BYI1'; // 錯誤品名（數字 1 打成英文 I）
+const R = 'TWG-125G5BY11'; // 正確品名
+const RID = (n) => uid(String(30000000 + n));
+const HEAD = ['時間戳記', '品名', '下限', '上限', '登錄人員', '狀態'];
+
+const SPEC_ROWS = () => [
+  HEAD,
+  [T1, W, 4.4, 4.9, '測試甲'],
+  [T2, R, 4.4, 4.8, '測試丙'],
+  [T1, 'OTHER-1', 1, 2, '測試甲'],
+  [T1, 'OFF-1', 1, 2, '測試甲', '停用'],
+];
+const env36 = (o = {}) => (seq = 0, makeEnv({ specMode: 'active', recordHeaders: NEW_HEADERS, specRows: SPEC_ROWS(), ...o }));
+
+let seq = 0;
+function recRow(product, machine = 'H2', t = T5) {
+  seq++;
+  const id = uid(String(90000000 + seq));
+  return [id, t, machine, '測試甲', '巡檢', 'MOLD-' + seq, product, 150, 148, 149, 150, 1.8, 1.9, 4.4, 4.9, T1, '塞孔', 'OK', '備註' + seq, '措施' + seq, '2026-12-05 09:00:00'];
+}
+function addRecords(env, list) {
+  const rows = list.map((x) => recRow(...x));
+  env.records.rows.push(...rows);
+  return rows.map((r) => r[0]);
+}
+const cbody = (n, extra = {}) => ({
+  action: 'specAction', op: 'correct', requestId: RID(n), product: W, target: R, registrant: '測試甲',
+  baseTimestamp: T1.toISOString(), targetBaseTimestamp: T2.toISOString(), confirmChecked: true, ...extra,
+});
+const rbody = (n, extra = {}) => cbody(n, { target: 'TWG-NEW-1', targetBaseTimestamp: undefined, ...extra });
+const snap = (env) => JSON.stringify(env.active.sheets.map((s) => [s.name, s.rows]));
+const sheet = (env, name) => env.active.getSheetByName(name);
+const corrRows = (env) => (sheet(env, '品名更正紀錄') ? sheet(env, '品名更正紀錄').rows.slice(1) : []);
+const detailRows = (env) => (sheet(env, '品名更正明細') ? sheet(env, '品名更正明細').rows.slice(1) : []);
+const specRows = (env) => env.specSheet.rows;
+const products = (env) => env.records.rows.slice(1).map((r) => r[COL.product]);
+const initOf = (env, m = 'H2') => get(env, { action: 'init', m });
+
+function seedMix(env) {
+  return addRecords(env, [
+    [W, 'H2', new Date('2026-12-04T01:00:00Z')], ['twg-125g5byi1', 'G1', new Date('2026-12-05T01:00:00Z')],
+    ['ＴＷＧ-125G5BYI1', 'H2', new Date('2026-12-06T01:00:00Z')], [R, 'H2'], ['OTHER-1', 'H2'],
+  ]);
+}
+
+// ---------- E3：改名與合併 ----------
+test('E3 合併：只追加錯誤品名「已併入」列；檢查紀錄只改品名欄（大小寫、全形變體也改到）；明細與更正紀錄正確', () => {
+  const env = env36();
+  const ids = seedMix(env);
+  const before = env.records.rows.map((r) => r.slice());
+  const specBefore = specRows(env).map((r) => r.slice());
+  const r = post(env, cbody(1));
+  assert.equal(r.ok, true);
+  assert.equal(r.mode, 'merge');
+  assert.equal(r.count, 3);
+  assert.deepEqual(r.byMachine.map((x) => [x.machine, x.count]), [['G1', 1], ['H2', 2]]);
+  assert.equal(r.byMachine[1].from, new Date('2026-12-04T01:00:00Z').toISOString());
+  assert.equal(r.byMachine[1].to, new Date('2026-12-06T01:00:00Z').toISOString());
+  assert.equal(r.spec.product, R);
+  // 規格分頁：只追加一列（已併入、帶原上下限），舊列不動
+  const sr = specRows(env);
+  assert.equal(sr.length, specBefore.length + 1);
+  assert.deepEqual(sr.slice(0, specBefore.length), specBefore);
+  const last = sr[sr.length - 1];
+  assert.equal(last[1], W);
+  assert.equal(last[2], 4.4);
+  assert.equal(last[3], 4.9);
+  assert.equal(last[4], '測試甲');
+  assert.equal(last[5], '已併入');
+  // 檢查紀錄：三筆品名改成正確品名；其他欄位一格都不動
+  assert.equal(env.records.rows.length, before.length);
+  env.records.rows.forEach((row, i) => {
+    row.forEach((v, c) => {
+      if (c === COL.product && [1, 2, 3].includes(i)) assert.equal(v, R, `row ${i}`);
+      else assert.deepEqual(v, before[i][c], `row ${i} col ${c}`);
+    });
+  });
+  // 更正紀錄與明細
+  const cr = corrRows(env);
+  assert.equal(cr.length, 1);
+  assert.equal(cr[0][L.CORR.id], RID(1));
+  assert.equal(cr[0][L.CORR.wrong], W);
+  assert.equal(cr[0][L.CORR.target], R);
+  assert.equal(cr[0][L.CORR.mode], '合併');
+  assert.equal(cr[0][L.CORR.count], 3);
+  assert.equal(cr[0][L.CORR.status], '完成');
+  assert.equal(cr[0][L.CORR.who], '測試甲');
+  assert.equal(cr[0][L.CORR.wLower], 4.4);
+  assert.equal(cr[0][L.CORR.tUpper], 4.8);
+  assert.deepEqual(detailRows(env).map((d) => d[1]).sort(), [ids[0], ids[1], ids[2]].sort());
+  assert.ok(detailRows(env).every((d) => d[0] === RID(1)));
+  assert.equal(sheet(env, '品名更正明細').isSheetHidden(), true);
+});
+test('E3 改名：正確品名追加一列（帶錯誤品名的上下限）、錯誤品名追加「已併入」；init 只剩新名', () => {
+  const env = env36();
+  seedMix(env);
+  const specBefore = specRows(env).length;
+  const r = post(env, rbody(2));
+  assert.equal(r.ok, true);
+  assert.equal(r.mode, 'rename');
+  assert.equal(r.count, 3);
+  const sr = specRows(env);
+  assert.equal(sr.length, specBefore + 2);
+  const [a, b] = sr.slice(-2);
+  assert.deepEqual([a[1], a[2], a[3], a[4], a[5]], ['TWG-NEW-1', 4.4, 4.9, '測試甲', '']);
+  assert.deepEqual([b[1], b[2], b[3], b[4], b[5]], [W, 4.4, 4.9, '測試甲', '已併入']);
+  assert.equal(a[0].getTime(), b[0].getTime()); // 同一個時間
+  assert.deepEqual(products(env).filter((p) => p === 'TWG-NEW-1').length, 3);
+  assert.equal(r.spec.product, 'TWG-NEW-1');
+  assert.equal(r.spec.lower, 4.4);
+  assert.equal(r.spec.upper, 4.9);
+  const init = initOf(env);
+  const names = init.specs.map((s) => s.product);
+  assert.ok(names.includes('TWG-NEW-1'));
+  assert.ok(!names.includes(W));
+  assert.equal(corrRows(env)[0][L.CORR.mode], '改名');
+  assert.equal(corrRows(env)[0][L.CORR.tLower], ''); // 改名沒有正確品名的舊規格
+});
+test('E3 沒有任何檢查紀錄用到錯誤品名：照常完成，筆數 0', () => {
+  const env = env36();
+  addRecords(env, [[R, 'H2']]);
+  const r = post(env, cbody(3));
+  assert.equal(r.ok, true);
+  assert.equal(r.count, 0);
+  assert.equal(corrRows(env)[0][L.CORR.status], '完成');
+  assert.deepEqual(detailRows(env), []);
+});
+test('E3 改寫用 RangeList 分批（每批不超過 REWRITE_BATCH 格），且只動品名欄', () => {
+  const env = env36();
+  env.ctx.REWRITE_BATCH = 2;
+  addRecords(env, [[W], [W], [W], [W], [W]]);
+  const r = post(env, cbody(4));
+  assert.equal(r.count, 5);
+  assert.deepEqual(env.records.rangeListWrites, [2, 2, 1]);
+  assert.ok(products(env).every((p) => p === R));
+});
+test('E3 欄位索引由標題推導：品名欄在別的位置（標題順序不同）時，後端拒寫而不是改錯欄', () => {
+  const swapped = NEW_HEADERS.slice();
+  [swapped[6], swapped[7]] = [swapped[7], swapped[6]];
+  const env = env36({ recordHeaders: swapped });
+  env.records.rows.push(['x', T5, 'H2', 'a', 'b', 'c', 150, W]);
+  const before = snap(env);
+  const r = post(env, cbody(5));
+  assert.equal(r.ok, false);
+  assert.equal(snap(env), before);
+});
+test('E3 更正後 specList：舊名不列出；正確品名的變更紀錄併入舊名歷史（標原品名）並有一筆「更正」', () => {
+  const env = env36();
+  seedMix(env);
+  post(env, cbody(6));
+  const list = get(env, { action: 'specList' });
+  assert.equal(list.ok, true);
+  const names = list.specs.map((s) => s.product);
+  assert.ok(!names.includes(W));
+  const item = list.specs.find((s) => s.product === R);
+  const corr = item.history.find((h) => h.status === '更正');
+  assert.equal(corr.origin, W);
+  assert.equal(corr.mode, '合併');
+  assert.equal(corr.count, 3);
+  assert.equal(corr.registrant, '測試甲');
+  const old = item.history.find((h) => h.origin === W && h.status !== '更正');
+  assert.equal(old.lower, 4.4);
+  assert.equal(old.upper, 4.9);
+  assert.ok(!item.history.some((h) => h.status === '已併入')); // 標記列不重複顯示
+  assert.deepEqual(list.incomplete, []);
+});
+test('E3 改名後 specList：正確品名那一列（追加的）不重複，只有「更正」一筆帶上下限', () => {
+  const env = env36();
+  post(env, rbody(7));
+  const item = get(env, { action: 'specList' }).specs.find((s) => s.product === 'TWG-NEW-1');
+  assert.equal(item.history.length, 2); // 「更正」一筆（取代追加的那一列）、舊名 T1 一筆（原 W）；「已併入」標記列不顯示
+  assert.deepEqual(item.history.map((h) => h.status), ['更正', '']);
+  assert.equal(item.history[1].origin, W);
+  assert.equal(item.history[0].lower, 4.4);
+  assert.equal(item.history[0].upper, 4.9);
+});
+
+// ---------- E4：拒絕 ----------
+function rejects(env, body, field, msgPart) {
+  const before = snap(env);
+  const r = post(env, body);
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => e.field === field && (!msgPart || e.message.includes(msgPart))), JSON.stringify(r.errors));
+  assert.equal(snap(env), before, '拒絕時不得寫入任何分頁');
+  return r;
+}
+test('E4 目標品名格式錯誤、等於自己（大小寫全形不同也算）', () => {
+  const env = env36();
+  rejects(env, cbody(10, { target: 'bad name!', targetBaseTimestamp: undefined }), 'target');
+  rejects(env, cbody(11, { target: '中文品名', targetBaseTimestamp: undefined }), 'target');
+  rejects(env, cbody(12, { target: 'twg-125g5byi1' }), 'target', '相同');
+  rejects(env, cbody(13, { target: 'ＴＷＧ－１２５Ｇ５ＢＹＩ１' }), 'target', '相同');
+  rejects(env, cbody(14, { target: '' }), 'target');
+  rejects(env, cbody(15, { target: 'A'.repeat(41), targetBaseTimestamp: undefined }), 'target');
+});
+test('E4 錯誤品名不存在、目標已併入、錯誤品名已併入、合併到停用品名', () => {
+  const env = env36();
+  rejects(env, cbody(20, { product: 'NO-SUCH' }), 'product', '不存在');
+  rejects(env, cbody(21, { target: 'OFF-1', targetBaseTimestamp: T1.toISOString() }), 'target', '停用');
+  assert.equal(post(env, cbody(22)).ok, true);
+  rejects(env, cbody(23, { product: 'OTHER-1', target: W, baseTimestamp: T1.toISOString(), targetBaseTimestamp: T1.toISOString() }), 'target', '已併入');
+  rejects(env, cbody(24), 'product', '已更正為');
+  // 只有狀態「已併入」、沒有更正紀錄（資料不全）：同樣不能當錯誤品名或目標
+  const env2 = env36({ specRows: [...SPEC_ROWS(), [T2, 'GHOST-1', 1, 2, '測試甲', '已併入']] });
+  rejects(env2, cbody(25, { product: 'GHOST-1' }), 'product', '已併入');
+  rejects(env2, cbody(26, { target: 'GHOST-1', targetBaseTimestamp: T2.toISOString() }), 'target', '已併入');
+});
+test('E4 樂觀鎖兩端：錯誤品名基準過期、正確品名基準過期、合併卻沒帶正確品名基準', () => {
+  const env = env36();
+  rejects(env, cbody(30, { baseTimestamp: new Date('2026-12-01T01:00:01Z').toISOString() }), 'stale');
+  rejects(env, cbody(31, { targetBaseTimestamp: new Date('2026-12-02T01:00:00.001Z').toISOString() }), 'stale');
+  rejects(env, cbody(32, { targetBaseTimestamp: undefined }), 'stale'); // 以為是改名，其實正確品名剛被別人建立
+  rejects(env, cbody(33, { baseTimestamp: undefined }), 'baseTimestamp');
+  rejects(env, cbody(34, { baseTimestamp: '2026-12-01T01:00:00' }), 'baseTimestamp'); // 沒有時區
+});
+test('E4 人員停用、不在名單、沒有更正權；有更正權的人通過', () => {
+  const env = env36();
+  rejects(env, cbody(40, { registrant: '測試乙' }), 'registrant');
+  rejects(env, cbody(41, { registrant: '路人' }), 'registrant');
+  rejects(env, cbody(42, { registrant: undefined }), 'registrant');
+  // 「可更正」欄有任何填值 → 只有填 Y 的人可以更正
+  env.people.rows[1][2] = '';
+  env.people.rows[3][2] = 'Y';
+  const r = rejects(env, cbody(43, { registrant: '測試甲' }), 'registrant', '權限');
+  assert.ok(r.error.includes('權限'));
+  assert.equal(post(env, cbody(44, { registrant: '測試丙' })).ok, true);
+});
+test('E4 整欄空白的「可更正」＝所有啟用人員可更正（第 3 欄沒有也一樣）', () => {
+  const env = env36();
+  assert.equal(L.correctorSet(env.people.rows.slice(1)), null);
+  assert.equal(post(env, cbody(45, { registrant: '測試丙' })).ok, true);
+});
+test('E4 沒勾確認（缺少、false、字串 "true"、1）不寫入', () => {
+  const env = env36();
+  for (const [i, v] of [undefined, false, 'true', 1, null].entries()) rejects(env, cbody(50 + i, { confirmChecked: v }), 'confirmChecked');
+});
+test('E4 requestId 格式錯誤；非物件的 target', () => {
+  const env = env36();
+  rejects(env, cbody(60, { requestId: 'abc' }), 'requestId');
+  rejects(env, cbody(61, { target: 123, targetBaseTimestamp: undefined }), 'target');
+});
+test('E4 「檢查紀錄」標題不是新版：拒寫，沒有任何分頁被改（連更正紀錄也不建立）', () => {
+  const env = env36({ recordHeaders: ['紀錄ID', '時間'] });
+  const before = snap(env);
+  const r = post(env, cbody(62));
+  assert.equal(r.ok, false);
+  assert.equal(snap(env), before);
+});
+test('E4 驗證失敗不留下「進行中」的更正紀錄', () => {
+  const env = env36();
+  post(env, cbody(63, { confirmChecked: false }));
+  assert.deepEqual(corrRows(env), []);
+});
+
+// ---------- E5：冪等與續跑 ----------
+function throwOnce(obj, method, pred = () => true) {
+  const orig = obj[method].bind(obj);
+  let fired = false;
+  obj[method] = (...a) => {
+    if (!fired && pred(...a)) { fired = true; throw new Error('模擬中斷'); }
+    return orig(...a);
+  };
+  return () => { obj[method] = orig; return fired; };
+}
+// 一次成功的結果（正規化掉時間），供續跑後比對
+function outcome(env) {
+  return JSON.stringify({
+    products: products(env),
+    spec: specRows(env).slice(1).map((r) => r.slice(1)),
+    corr: corrRows(env).map((r) => r.filter((_, i) => i !== L.CORR.time && i !== L.CORR.tTs)),
+    detail: detailRows(env).map((r) => r[1]).sort(),
+  });
+}
+function oneShot(n, mk = cbody) {
+  const env = env36();
+  env.ctx.REWRITE_BATCH = 2;
+  seedMix(env);
+  addRecords(env, [[W, 'H2'], [W, 'G1']]);
+  const ok = post(env, mk(n));
+  assert.equal(ok.ok, true);
+  return env;
+}
+function interrupted(n, patch, mk = cbody) {
+  const env = env36();
+  env.ctx.REWRITE_BATCH = 2;
+  seedMix(env);
+  addRecords(env, [[W, 'H2'], [W, 'G1']]);
+  const restore = patch(env);
+  const r1 = post(env, mk(n));
+  assert.equal(r1.ok, false);
+  assert.ok(restore(), '中斷點必須真的被觸發');
+  return env;
+}
+const strip = (s) => s; // 預留
+
+test('E5 完成後重送同一個更正ID → duplicate:true、不重複寫入任何分頁', () => {
+  const env = env36();
+  seedMix(env);
+  const first = post(env, cbody(70));
+  const before = snap(env);
+  const again = post(env, cbody(70));
+  assert.equal(again.ok, true);
+  assert.equal(again.duplicate, true);
+  assert.equal(again.count, first.count);
+  assert.equal(again.mode, 'merge');
+  assert.equal(snap(env), before);
+  // 大小寫不同的 requestId 也視為同一個
+  assert.equal(post(env, cbody(70, { requestId: RID(70).toUpperCase() })).duplicate, true);
+});
+test('E5 同一個更正ID 卻是不同的品名 → 拒絕（不當成重送）', () => {
+  const env = env36();
+  post(env, cbody(71, { product: W, target: 'TWG-NEW-1', targetBaseTimestamp: undefined }));
+  const r = post(env, cbody(71, { product: 'OTHER-1', target: R, baseTimestamp: T1.toISOString() }));
+  assert.equal(r.ok, true); // 已完成：重送一律回 duplicate，不再驗證
+  assert.equal(r.duplicate, true);
+  // 進行中時，不同品名的重送被拒
+  const env2 = env36();
+  seedMix(env2);
+  const restore = throwOnce(env2.records, 'getRangeList');
+  post(env2, cbody(72));
+  restore();
+  const r2 = post(env2, cbody(72, { product: 'OTHER-1', target: R, baseTimestamp: T1.toISOString() }));
+  assert.equal(r2.ok, false);
+  assert.ok(r2.errors.some((e) => e.field === 'requestId'));
+});
+test('E5 中斷點 A：寫完更正紀錄（進行中）、規格列還沒追加 → 重送後與一次成功相同', () => {
+  const env = interrupted(80, (e) => throwOnce(e.specSheet, 'getRange', (r) => r > 4));
+  assert.equal(corrRows(env)[0][L.CORR.status], '進行中');
+  assert.equal(specRows(env).length, 5); // 沒有追加任何規格列
+  assert.equal(post(env, cbody(80)).ok, true);
+  const ref = oneShot(80);
+  assert.equal(outcome(env), outcome(ref));
+});
+test('E5 中斷點 B：規格列已追加、紀錄還沒改寫 → 重送後與一次成功相同（規格列不重複、明細已先記好）', () => {
+  const env = interrupted(81, (e) => throwOnce(e.records, 'getRangeList'));
+  assert.equal(corrRows(env)[0][L.CORR.status], '進行中');
+  assert.equal(specRows(env).length, 6);
+  assert.equal(detailRows(env).length, 5); // 明細在改寫之前就記好了
+  assert.ok(products(env).includes(W));
+  assert.equal(post(env, cbody(81)).ok, true);
+  assert.equal(specRows(env).length, 6);
+  assert.equal(outcome(env), outcome(oneShot(81)));
+});
+test('E5 中斷點 C：改寫到一半（分批中斷）→ 重送後全部改完，筆數與明細是全部（不是只算剩下的）', () => {
+  let n = 0;
+  const env = interrupted(82, (e) => throwOnce(e.records, 'getRangeList', () => ++n === 2));
+  const mid = products(env);
+  assert.ok(mid.includes(W) && mid.includes(R), '應該是改了一部分');
+  assert.equal(corrRows(env)[0][L.CORR.status], '進行中');
+  const r = post(env, cbody(82));
+  assert.equal(r.ok, true);
+  assert.equal(r.count, 5);
+  assert.equal(r.byMachine.reduce((s, g) => s + g.count, 0), 5);
+  assert.equal(outcome(env), outcome(oneShot(82)));
+  assert.equal(corrRows(env)[0][L.CORR.count], 5);
+});
+test('E5 中斷點 D：紀錄都改完、更正紀錄還沒改「完成」→ 重送後完成', () => {
+  const env = interrupted(83, (e) => (e.ctx.setupSheets(), throwOnce(sheet(e, '品名更正紀錄'), 'getRange', (r, c) => c === L.CORR.count + 1)));
+  assert.ok(products(env).every((p) => p !== W));
+  assert.equal(corrRows(env)[0][L.CORR.status], '進行中');
+  assert.equal(post(env, cbody(83)).ok, true);
+  assert.equal(outcome(env), outcome(oneShot(83)));
+});
+test('E5 改名也一樣：中斷點 B 重送後與一次成功相同（正確品名那一列不重複）', () => {
+  const mk = (n) => rbody(n);
+  const env = interrupted(84, (e) => throwOnce(e.records, 'getRangeList'), mk);
+  assert.equal(specRows(env).length, 7);
+  assert.equal(post(env, mk(84)).ok, true);
+  assert.equal(specRows(env).length, 7);
+  assert.equal(outcome(env), outcome(oneShot(84, mk)));
+});
+test('E5 進行中時換了 requestId（前端重新整理）：resume:true 依品名組合接著做完', () => {
+  const env = interrupted(85, (e) => throwOnce(e.records, 'getRangeList'));
+  const list = get(env, { action: 'specList' });
+  assert.deepEqual(list.incomplete, [{ id: RID(85), product: W, target: R, mode: '合併' }]);
+  const r = post(env, { action: 'specAction', op: 'correct', resume: true, requestId: RID(86), product: W, target: R, registrant: '測試甲' });
+  assert.equal(r.ok, true);
+  assert.equal(r.count, 5);
+  assert.equal(corrRows(env).length, 1); // 沒有新增更正紀錄
+  assert.deepEqual(get(env, { action: 'specList' }).incomplete, []);
+  // 沒有進行中的更正、人員無效 → 拒絕
+  assert.equal(post(env, { action: 'specAction', op: 'correct', resume: true, requestId: RID(87), product: W, target: R, registrant: '測試甲' }).ok, false);
+  const env2 = interrupted(88, (e) => throwOnce(e.records, 'getRangeList'));
+  assert.equal(post(env2, { action: 'specAction', op: 'correct', resume: true, requestId: RID(89), product: W, target: R, registrant: '測試乙' }).ok, false);
+});
+test('E5 進行中的更正已經讓別名生效：此時再對同一個錯誤品名發新的更正會被拒', () => {
+  const env = interrupted(90, (e) => throwOnce(e.records, 'getRangeList'));
+  const r = post(env, cbody(91));
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => e.field === 'product' && e.message.includes('已更正為')));
+});
+test('E5 寫入後核對：紀錄列被排序（位移）→ 中止、保持進行中，不標完成', () => {
+  const env = env36();
+  seedMix(env);
+  const orig = env.records.getRangeList.bind(env.records);
+  env.records.getRangeList = (a1s) => {
+    const rl = orig(a1s);
+    return {
+      setNumberFormat: rl.setNumberFormat,
+      setValue(v) { // 寫入前有人把資料列整個反轉（模擬手動排序）
+        const body = env.records.rows.slice(1).reverse();
+        env.records.rows.splice(1, body.length, ...body);
+        rl.setValue(v);
+      },
+    };
+  };
+  const r = post(env, cbody(92));
+  assert.equal(r.ok, false);
+  assert.ok(r.error.includes('核對'));
+  assert.equal(corrRows(env)[0][L.CORR.status], '進行中');
+  assert.equal(corrRows(env)[0][L.CORR.count], '');
+});
+test('E5 鎖：更正在鎖內執行；鎖逾時回系統忙碌且不寫入', () => {
+  const env = env36({ lockFails: true });
+  const before = snap(env);
+  const r = post(env, cbody(93));
+  assert.equal(r.ok, false);
+  assert.ok(r.error.includes('忙碌'));
+  assert.equal(snap(env), before);
+});
+
+// ---------- 預覽 ----------
+test('correctPreview：不寫入；回方式、兩邊規格、筆數與依機台分佈、規格是否不同', () => {
+  const env = env36();
+  seedMix(env);
+  const before = snap(env);
+  const writes = env.active.sheets.map((s) => s.writes);
+  const m = get(env, { action: 'correctPreview', product: W, target: R });
+  assert.equal(m.ok, true);
+  assert.equal(m.mode, 'merge');
+  assert.equal(m.count, 3);
+  assert.deepEqual(m.byMachine.map((x) => [x.machine, x.count]), [['G1', 1], ['H2', 2]]);
+  assert.equal(m.wrong.lower, 4.4);
+  assert.equal(m.wrong.upper, 4.9);
+  assert.equal(m.targetSpec.upper, 4.8);
+  assert.equal(m.specDiffers, true);
+  assert.equal(m.wrong.timestamp, T1.toISOString());
+  assert.equal(m.targetSpec.timestamp, T2.toISOString());
+  const n = get(env, { action: 'correctPreview', product: W, target: 'twg-new-1' });
+  assert.equal(n.mode, 'rename');
+  assert.equal(n.target, 'TWG-NEW-1');
+  assert.equal(n.targetSpec, null);
+  assert.equal(n.specDiffers, false);
+  assert.equal(snap(env), before);
+  assert.deepEqual(env.active.sheets.map((s) => s.writes), writes);
+  for (const q of [{ product: W, target: W }, { product: W, target: 'OFF-1' }, { product: 'NO-SUCH', target: R }, { product: W, target: 'bad name' }, { product: W }]) {
+    assert.equal(get(env, { action: 'correctPreview', ...q }).ok, false, JSON.stringify(q));
+  }
+});
+
+// ---------- E6：既有動作 ----------
+function merged(env, n = 100) {
+  const r = post(env, cbody(n));
+  assert.equal(r.ok, true);
+}
+test('E6 addSpec：名稱已更正 → 拒絕「此品名已更正為」並回 correctedTo；不寫入', () => {
+  const env = env36();
+  merged(env);
+  const before = snap(env);
+  const r = post(env, { action: 'addSpec', requestId: RID(101), product: 'twg-125g5byi1', lower: '4.4', upper: '4.9', registrant: '測試甲', confirmUpdate: true });
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => e.field === 'product' && e.message.includes('已更正為 ' + R)));
+  assert.equal(r.correctedTo, R);
+  assert.equal(snap(env), before);
+});
+test('E6 specAction update／disable／enable 對已併入名稱一律拒絕', () => {
+  const env = env36();
+  merged(env);
+  const before = snap(env);
+  const mergedTs = specRows(env)[specRows(env).length - 1][0].toISOString();
+  for (const [i, op] of ['update', 'disable', 'enable'].entries()) {
+    for (const ts of [T1.toISOString(), mergedTs]) {
+      const r = post(env, { action: 'specAction', op, requestId: RID(110 + i), product: W, registrant: '測試甲', baseTimestamp: ts, lower: '4.5', upper: '4.9' });
+      assert.equal(r.ok, false, op);
+      assert.ok(r.errors.some((e) => e.field === 'product' && e.message.includes('已更正為')), op + JSON.stringify(r.errors));
+      assert.ok(!r.errors.some((e) => e.field === 'stale'));
+    }
+  }
+  assert.equal(snap(env), before);
+});
+test('E6 沒有更正紀錄、只有狀態「已併入」的列：init 不列、addSpec／update 拒絕、submit 拒絕', () => {
+  const env = env36({ specRows: [...SPEC_ROWS(), [T2, 'GHOST-1', 1, 2, '測試甲', '已併入']] });
+  assert.ok(!initOf(env).specs.some((s) => s.product === 'GHOST-1'));
+  assert.ok(!get(env, { action: 'specList' }).specs.some((s) => s.product === 'GHOST-1'));
+  assert.equal(post(env, { action: 'addSpec', requestId: RID(120), product: 'GHOST-1', lower: '1', upper: '2', registrant: '測試甲', confirmUpdate: true }).ok, false);
+  assert.equal(post(env, { action: 'specAction', op: 'update', requestId: RID(121), product: 'GHOST-1', registrant: '測試甲', baseTimestamp: T2.toISOString(), lower: '1.1', upper: '2' }).ok, false);
+  const s = post(env, goodInput({ product: 'GHOST-1' }));
+  assert.equal(s.ok, false);
+  assert.equal(env.records.rows.length, 1);
+});
+test('E6 舊表單在更正後寫入同名列（狀態空白）：仍視為已併入，不出現在清單，specList 對正確品名警示', () => {
+  const env = env36();
+  merged(env);
+  specRows(env).push([new Date('2026-12-09T01:00:00Z'), W, 3, 5, '']);
+  const init = initOf(env);
+  assert.ok(!init.specs.some((s) => s.product === W));
+  assert.deepEqual(init.productAliases, { [W]: R });
+  const list = get(env, { action: 'specList' });
+  assert.ok(!list.specs.some((s) => s.product === W));
+  const item = list.specs.find((s) => s.product === R);
+  assert.equal(item.alerts.length, 1);
+  assert.ok(item.alerts[0].includes(W));
+  // 新增與修改仍被擋；即時送出仍被擋
+  assert.equal(post(env, { action: 'addSpec', requestId: RID(130), product: W, lower: '3', upper: '5', registrant: '測試甲', confirmUpdate: true }).ok, false);
+  assert.equal(post(env, goodInput({ product: W })).ok, false);
+});
+test('E6 init：productAliases、recentProducts 的舊名換成正確品名（去重）、停用與已併入的不出現', () => {
+  const env = env36();
+  // 手動寫一筆「完成」的更正紀錄，檢查紀錄仍留舊名（模擬剛好還沒改寫）
+  addRecords(env, [[W, 'H2', new Date('2026-12-07T01:00:00Z')], [R, 'H2', new Date('2026-12-06T01:00:00Z')], ['OFF-1', 'H2', new Date('2026-12-05T01:00:00Z')], ['OTHER-1', 'H2', new Date('2026-12-04T01:00:00Z')]]);
+  merged(env);
+  env.records.rows.push(recRow(W, 'H2', new Date('2026-12-08T01:00:00Z'))); // 更正後又出現舊名（例如更正期間的紀錄）
+  const init = initOf(env);
+  assert.deepEqual(init.recentProducts.map((p) => p.product), [R]); // 舊名換成正確品名並去重；OFF-1 停用不出現
+  assert.deepEqual(init.productAliases, { [W]: R });
+  assert.ok(!init.specs.some((s) => s.product === 'OFF-1'));
+});
+test('E6 3.5 期以前的行為不變：沒有更正紀錄分頁時 init／specList／submit 照常', () => {
+  const env = env36();
+  assert.equal(sheet(env, '品名更正紀錄'), null);
+  assert.deepEqual(initOf(env).productAliases, {});
+  assert.deepEqual(get(env, { action: 'specList' }).incomplete, []);
+  assert.equal(post(env, goodInput({ product: R })).ok, true);
+});
+
+// ---------- E7：submit ----------
+test('E7 即時送出用舊名：拒絕（field:product）並回 correctedTo；不寫入', () => {
+  const env = env36();
+  merged(env);
+  const n = env.records.rows.length;
+  const r = post(env, goodInput({ product: 'twg-125g5byi1' }));
+  assert.equal(r.ok, false);
+  assert.equal(r.correctedTo, R);
+  assert.equal(r.errors[0].field, 'product');
+  assert.equal(r.errors[0].correctedTo, R);
+  assert.equal(env.records.rows.length, n);
+});
+test('E7 fromQueue:true 用舊名：換成正確品名照收，規格快照是錯誤品名當時的上下限與時間戳記', () => {
+  const env = env36();
+  merged(env);
+  const r = post(env, goodInput({ product: W, fromQueue: true }));
+  assert.equal(r.ok, true);
+  const row = env.records.rows[env.records.rows.length - 1];
+  assert.equal(row[COL.product], R);
+  assert.equal(row[13], 4.4);
+  assert.equal(row[14], 4.9); // 正確品名現行是 4.8；快照要用錯誤品名當時的 4.9
+  assert.equal(row[15].getTime(), T1.getTime()); // 規格時間戳記也是錯誤品名當時的
+});
+test('E7 fromQueue 只認布林 true（字串、1 都不放寬）', () => {
+  const env = env36();
+  merged(env);
+  for (const v of ['true', 1, '1', {}, [], false]) {
+    const r = post(env, goodInput({ product: W, fromQueue: v, recordId: uid('55555555') }));
+    assert.equal(r.ok, false, JSON.stringify(v));
+  }
+});
+test('E7 鏈：A→B→C，舊名 A 的佇列補送換成 C、快照用 A 當時的上下限', () => {
+  const env = env36();
+  assert.equal(post(env, cbody(140, { target: 'TWG-MID-1', targetBaseTimestamp: undefined })).ok, true);
+  const mid = get(env, { action: 'specList' }).specs.find((s) => s.product === 'TWG-MID-1');
+  assert.equal(post(env, cbody(141, { product: 'TWG-MID-1', target: R, baseTimestamp: mid.timestamp, targetBaseTimestamp: T2.toISOString() })).ok, true);
+  assert.deepEqual(initOf(env).productAliases, { [W]: R, 'TWG-MID-1': R });
+  const r = post(env, goodInput({ product: W, fromQueue: true }));
+  assert.equal(r.ok, true);
+  const row = env.records.rows[env.records.rows.length - 1];
+  assert.equal(row[COL.product], R);
+  assert.equal(row[14], 4.9);
+  const live = post(env, goodInput({ product: W, recordId: uid('66666666') }));
+  assert.equal(live.correctedTo, R);
+});
+test('E7 正確品名之後被停用：舊名的佇列補送仍照收（和停用品名一致）；即時送出仍回 correctedTo', () => {
+  const env = env36();
+  merged(env);
+  const ts = get(env, { action: 'specList' }).specs.find((s) => s.product === R).timestamp;
+  assert.equal(post(env, { action: 'specAction', op: 'disable', requestId: RID(150), product: R, registrant: '測試甲', baseTimestamp: ts }).ok, true);
+  assert.equal(post(env, goodInput({ product: W, fromQueue: true })).ok, true);
+  assert.equal(post(env, goodInput({ product: W, recordId: uid('77777777') })).correctedTo, R);
+});
+test('E7 一般送出不受影響：用正確品名照常寫入；其他品名不受別名影響', () => {
+  const env = env36();
+  merged(env);
+  assert.equal(post(env, goodInput({ product: R })).ok, true);
+  assert.equal(post(env, goodInput({ product: 'other-1', recordId: uid('88888888') })).ok, true);
+});
+test('E7 「系統忙碌」（waitLock 逾時）：回 ok:false 且沒有 errors（前端因此轉進待送佇列），不寫入', () => {
+  const env = env36({ lockFails: true });
+  const r = post(env, goodInput({ product: R }));
+  assert.equal(r.ok, false);
+  assert.equal(r.errors, undefined);
+  assert.ok(r.error.includes('忙碌'));
+  assert.equal(env.records.rows.length, 1);
+});
+
+// ---------- 復原 ----------
+test('revertCorrection：依明細改回錯誤品名；錯誤品名追加空白狀態列；標已復原；更正後經別名寫入的新紀錄不還原；可重複執行', () => {
+  const env = env36();
+  seedMix(env);
+  merged(env, 160);
+  post(env, goodInput({ product: W, fromQueue: true })); // 更正後換名寫入的新紀錄
+  const out = env.ctx.revertCorrection(RID(160));
+  assert.equal(out.ok, true);
+  assert.equal(out.restored, 3);
+  const ps = products(env);
+  assert.equal(ps.filter((p) => p === W).length, 3);
+  assert.equal(ps.filter((p) => p === R).length, 2); // 原本的 1 筆＋之後新寫的 1 筆
+  const last = specRows(env)[specRows(env).length - 1];
+  assert.deepEqual([last[1], last[2], last[3], last[5]], [W, 4.4, 4.9, '']);
+  assert.equal(corrRows(env)[0][L.CORR.status], '已復原');
+  const init = initOf(env);
+  assert.ok(init.specs.some((s) => s.product === W)); // 錯誤品名恢復使用中
+  assert.deepEqual(init.productAliases, {});
+  assert.equal(post(env, goodInput({ product: W, recordId: uid('99999999') })).ok, true);
+  assert.equal(JSON.stringify(env.ctx.revertCorrection(RID(160))), JSON.stringify({ ok: true, already: true, restored: 0 }));
+  assert.throws(() => env.ctx.revertCorrection(RID(999)));
+  assert.equal(env.log.lockReleased, env.log.lockAcquired);
+});
+test('revertCorrection 之後可以重新更正（同一個錯誤品名第二次更正以較後的紀錄為準）', () => {
+  const env = env36();
+  seedMix(env);
+  merged(env, 170);
+  env.ctx.revertCorrection(RID(170));
+  const w = get(env, { action: 'specList' }).specs.find((s) => s.product === W);
+  const r = post(env, cbody(171, { baseTimestamp: w.timestamp }));
+  assert.equal(r.ok, true);
+  assert.equal(r.count, 3);
+  assert.deepEqual(initOf(env).productAliases, { [W]: R });
+});
+test('revertCorrection 只還原仍是目標品名的紀錄（之後又被別的更正改走的略過並回報 skipped）', () => {
+  const env = env36();
+  seedMix(env);
+  merged(env, 180);
+  const rows = env.records.rows;
+  rows[1][COL.product] = 'MANUAL-EDIT';
+  const out = env.ctx.revertCorrection(RID(180));
+  assert.equal(out.restored, 2);
+  assert.equal(out.skipped, 1);
+  assert.equal(rows[1][COL.product], 'MANUAL-EDIT');
+});

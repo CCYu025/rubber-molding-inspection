@@ -91,6 +91,21 @@ export class FakeSheet {
           sheet.cellFormats[r + ',' + c] = fmt;
         }
       },
+      // 3.6 期：RangeList.setValue（每格設同一個值）。sheet.rangeListWrites 記錄每次呼叫的格數
+      setValue(v) {
+        sheet.touch_('setValue', true);
+        sheet.writes++;
+        (sheet.rangeListWrites = sheet.rangeListWrites || []).push(a1s.length);
+        for (const a of a1s) {
+          const m = /^([A-Z])([0-9]+)$/.exec(a);
+          if (!m) throw new Error('不支援的 A1 標記：' + a);
+          const c = m[1].charCodeAt(0) - 64;
+          const r = Number(m[2]);
+          if (r > sheet.getMaxRows()) throw new Error('setValue 超出工作表範圍');
+          while (sheet.rows.length < r) sheet.rows.push([]);
+          sheet.rows[r - 1][c - 1] = coerce(v, sheet.cellFormats[r + ',' + c]);
+        }
+      },
     };
   }
   getRange(r, c, nr = 1, nc = 1) {
