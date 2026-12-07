@@ -468,6 +468,7 @@
       err('clientTime', '用戶端時間格式錯誤');
     }
 
+    if (!retryLater && errors.length === 0 && typeof value.product !== 'string') err('product', '品名無效'); // 不靠例外兜底
     var good = errors.length === 0 && !retryLater;
     return { ok: good, errors: errors, value: good ? value : null, retry: retryLater && errors.length === 0 };
   }
@@ -1328,9 +1329,18 @@
   }
 
   // 復原時，錯誤品名追加的一列（狀態空白＝使用中，帶原上下限）
-  function buildRevertSpecRow(c, serverTime, who) {
+  // 狀態與上下限沿用「更正前錯誤品名最新一列（非已併入）」：停用的品名復原後仍是停用。specRows 沒給或找不到時用更正紀錄存的規格、使用中
+  function buildRevertSpecRow(c, serverTime, who, specRows) {
+    var latest = null;
+    (Array.isArray(specRows) ? specRows : []).forEach(function (r, idx) {
+      var p = parseSpecRow(r, idx);
+      if (p.skip || p.key !== c.wrongKey || p.merged || p.ms > c.ms + SAME_MS_TOLERANCE) return;
+      if (latest === null || p.ms > latest.ms || (p.ms === latest.ms && p.idx > latest.idx)) latest = p;
+    });
     var w = c.wrongSpec;
-    return buildSpecRow({ product: c.wrongKey, lower: w.lower, upper: w.upper, registrant: who }, serverTime, '');
+    var lower = latest !== null ? latest.lower : w.lower;
+    var upper = latest !== null ? latest.upper : w.upper;
+    return buildSpecRow({ product: c.wrongKey, lower: lower, upper: upper, registrant: who }, serverTime, latest !== null && latest.disabled === true ? STATUS_DISABLED : '');
   }
 
   /**

@@ -824,8 +824,62 @@ test('L2 決定3 進行中窗口：fromQueue 舊名、目標還沒有規格列 �
   const r = post(env, goodInput({ product: W, fromQueue: true }));
   assert.equal(r.ok, false);
   assert.equal(r.errors, undefined);
-  assert.ok(typeof r.error === 'string' && r.error.length > 0);
+  assert.equal(r.error, '品名更正尚未完成，請稍後重試');
   assert.equal(env.records.rows.length, n);
   assert.equal(post(env, rbody(370)).ok, true); // 續跑完成
   assert.equal(post(env, goodInput({ product: W, fromQueue: true })).ok, true);
+});
+
+// ---------- L2 第二輪 ----------
+test('L2 P1 停用品名改名後復原：舊品名仍停用、不在 init；使用中品名復原後仍是使用中', () => {
+  const rows = [HEAD, [T1, 'OFF-OLD', 2, 3, '測試甲'], [T2, 'OFF-OLD', 2, 3, '測試甲', '停用'], [T1, R, 4.4, 4.8, '測試丙']];
+  const env = env36({ specRows: rows });
+  addRecords(env, [['OFF-OLD', 'H2']]);
+  const it = get(env, { action: 'specList' }).specs.find((s) => s.product === 'OFF-OLD');
+  assert.equal(post(env, cbody(400, { product: 'OFF-OLD', target: 'OFF-NEW', baseTimestamp: it.timestamp, targetBaseTimestamp: undefined })).ok, true);
+  env.ctx.revertCorrection(RID(400));
+  const last = specRows(env)[specRows(env).length - 1];
+  assert.deepEqual([last[1], last[2], last[3], last[5]], ['OFF-OLD', 2, 3, '停用']);
+  assert.ok(!initOf(env).specs.some((s) => s.product === 'OFF-OLD'));
+  assert.equal(get(env, { action: 'specList' }).specs.find((s) => s.product === 'OFF-OLD').disabled, true);
+  // 使用中：復原後仍是使用中（既有行為）
+  const env2 = env36();
+  seedMix(env2);
+  merged(env2, 401);
+  env2.ctx.revertCorrection(RID(401));
+  assert.ok(initOf(env2).specs.some((s) => s.product === W));
+  assert.equal(L.buildRevertSpecRow(L.parseCorrectionRow(corrRows(env2)[0], 0), new Date(), 'x')[5], ''); // 沒給規格列也能用
+});
+test('L2 T1 進行中窗口的佇列補送同時有其他欄位錯誤：回 errors（拒絕），不是可重試', () => {
+  const env = interrupted(410, (e) => throwOnce(e.specSheet, 'getRange', (r) => r > 4), (n) => rbody(n));
+  const r = post(env, goodInput({ product: W, fromQueue: true, machine: 'ZZ9' }));
+  assert.equal(r.ok, false);
+  assert.ok(Array.isArray(r.errors) && r.errors.some((e) => e.field === 'machine'), JSON.stringify(r));
+});
+test('L2 T3 fromQueue 換名後目標有規格列但最新是「已併入」：拒絕', () => {
+  const env = env36();
+  merged(env, 420); // W → R
+  // R 之後又被併入 C（A→B→C）：用別名表鏈解析，直接造「目標最新是已併入」的資料
+  specRows(env).push([new Date('2026-12-08T01:00:00Z'), R, 4.4, 4.8, '測試甲', '已併入']);
+  const r = post(env, goodInput({ product: W, fromQueue: true }));
+  assert.equal(r.ok, false);
+  assert.ok(Array.isArray(r.errors) && r.errors.some((e) => e.field === 'product'), JSON.stringify(r));
+});
+test('L2 T4 後續更正仍在「進行中」：revert 前面那筆也被擋', () => {
+  const env = env36({ specRows: [HEAD, [T1, W, 4.4, 4.9, '測試甲'], [T2, R, 4.4, 4.8, '測試丙']] });
+  addRecords(env, [[W, 'H2'], [R, 'H2']]);
+  assert.equal(post(env, cbody(430)).ok, true);
+  const rr = get(env, { action: 'specList' }).specs.find((s) => s.product === R);
+  const restore = throwOnce(env.records, 'getRangeList');
+  post(env, { ...rbody(431), product: R, target: 'TWG-NEW-C', baseTimestamp: rr.timestamp });
+  assert.ok(restore());
+  assert.equal(corrRows(env).find((x) => x[L.CORR.id] === RID(431))[L.CORR.status], '進行中');
+  const before = snap(env);
+  assert.throws(() => env.ctx.revertCorrection(RID(430)), (e) => e.message.includes('請先復原') && e.message.includes(RID(431)));
+  assert.equal(snap(env), before);
+});
+test('L2 T2 驗證層：沒有品名結果又沒有錯誤時補一則錯誤（不靠例外）', () => {
+  const r = L.validateSubmission(goodInput({ product: W }), { machines: new Set(['H2']), inspectors: new Set(['測試甲']), specs: {}, aliases: { map: {}, broken: {}, list: [] } });
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.some((e) => e.field === 'product'));
 });
