@@ -90,7 +90,7 @@ test('A-lint：config.js 含兩個不同的 /exec 網址，依 hostname 選擇�
 });
 test('A-lint：index.html 載入順序 config、logic、core、app；viewport 與 lang 設定', () => {
   const html = read('index.html');
-  const order = ['config.js', 'logic.js', 'core.js', 'app.js'].map((f) => html.indexOf('src="' + f + '"'));
+  const order = ['config.js', 'logic.js', 'core.js', 'app.js'].map((f) => html.indexOf('src="' + f + '?v='));
   assert.ok(order.every((i) => i >= 0));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
   assert.match(html, /name="viewport"/);
