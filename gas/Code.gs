@@ -73,12 +73,22 @@ function readMachines_() {
 }
 
 function readInspectors_() {
+  return readPeople_(true);
+}
+
+// 「人員」分頁的全部人員（不論啟用與否）。只用於佇列補送的驗證，init 仍只回傳啟用的人員。
+function readAllInspectors_() {
+  return readPeople_(false);
+}
+
+function readPeople_(activeOnly) {
   var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_PEOPLE);
   if (!sheet) throw new Error('找不到「人員」分頁，請先執行 setupSheets');
   var set = new Set();
   dataRows_(sheet).forEach(function (r) {
     var name = String(r[0] === null || r[0] === undefined ? '' : r[0]).trim();
-    if (name !== '' && InspectionLogic.normalizeText(String(r[1] === null || r[1] === undefined ? '' : r[1])) === 'Y') {
+    if (name === '') return;
+    if (!activeOnly || InspectionLogic.normalizeText(String(r[1] === null || r[1] === undefined ? '' : r[1])) === 'Y') {
       set.add(name);
     }
   });
@@ -317,6 +327,7 @@ function doPost(e) {
     var result = InspectionLogic.validateSubmission(body, {
       machines: machines,
       inspectors: inspectors,
+      allInspectors: body.fromQueue === true ? readAllInspectors_() : null,
       specs: specs
     });
     if (!result.ok) {

@@ -474,16 +474,17 @@ test('A8 flushQueue：結束後（含失敗）可再次執行', async () => {
   const r = await core.flushQueue(q, async () => ({ ok: true }));
   assert.equal(r.sent, 1);
 });
-test('A8 flushQueue：重送的 payload 與原始完全相同', async () => {
+test('A8 flushQueue：重送的 payload 與原始相同（3.3 期起只多一個 fromQueue:true，佇列內存的紀錄不變）', async () => {
   const s = fakeStorage();
   const q = core.createQueue(s);
   const original = payloadN(1);
-  const snapshot = JSON.stringify(original);
+  const snapshot = JSON.stringify({ ...original, fromQueue: true });
   q.add(original);
   const got = [];
   await core.flushQueue(core.createQueue(s), async (p) => { got.push(JSON.stringify(p)); return null; });
   await core.flushQueue(core.createQueue(s), async (p) => { got.push(JSON.stringify(p)); return { ok: true }; });
   assert.deepEqual(got, [snapshot, snapshot]);
+  assert.ok(!('fromQueue' in original));
 });
 test('A9 flushQueue：空佇列不呼叫 sendFn', async () => {
   let calls = 0;

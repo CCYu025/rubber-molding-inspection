@@ -13,9 +13,9 @@
   var store = window.localStorage;
 
   var $ = function (id) { return document.getElementById(id); };
-  var SCREENS = ['screen-loading', 'screen-machine-error', 'screen-load-failed', 'screen-form', 'screen-spec', 'screen-done'];
+  var SCREENS = ['screen-loading', 'screen-machine-error', 'screen-load-failed', 'screen-login', 'screen-form', 'screen-spec', 'screen-done'];
   var FOCUS_ID = {
-    inspector: 'f-inspector', product: 'f-product', mold: 'f-mold', tempUpper: 'f-tempUpper',
+    product: 'f-product', mold: 'f-mold', tempUpper: 'f-tempUpper',
     tempLower1: 'f-tempLower1', tempLower2: 'f-tempLower2', tempLower3: 'f-tempLower3',
     thicknessMin: 'f-thicknessMin', thicknessMax: 'f-thicknessMax', abnormal: 'f-abnormal', measure: 'f-measure'
   };
@@ -39,6 +39,13 @@
     spec: null, // 新增品名規格畫面的狀態（null ＝ 不在該畫面）
     formScrollY: 0,
     pendingToast: '',
+    session: { inspector: '' }, // 3.3 期：目前登入人員（每次開頁都要重新登入，不跨頁面保存）
+    formHist: false, // 歷史中是否有「填寫頁」那一層（返回鍵＝切換人員）
+    loginPending: false, // 已呼叫 history.back() 準備回登入頁
+    loginNotice: '',
+    switchOpen: false, // 「切換人員？」面板是否開著
+    draftUndecided: false, // 草稿屬於別人，使用者還沒選「清空」或「接著填」
+    firstRecent: null,
     draftTimer: null,
     toastTimer: null
   };
@@ -63,11 +70,23 @@
     S.screen = id;
     $('toast').classList.toggle('no-bar', id !== 'screen-form');
     SCREENS.forEach(function (s) { $(s).hidden = s !== id; });
-    $('bar').hidden = id !== 'screen-form';
+    $('bar').hidden = id !== 'screen-form' || S.switchOpen;
     $('spec-bar').hidden = id !== 'screen-spec';
-    $('hdr').hidden = !(id === 'screen-form' || id === 'screen-done' || id === 'screen-spec');
+    if (id !== 'screen-form') closeSwitchPanel();
+    $('hdr').hidden = !(id === 'screen-form' || id === 'screen-done' || id === 'screen-spec' || id === 'screen-login');
     if (id !== 'screen-form' && id !== 'screen-done') closeRejectedPanel();
+    renderUserRow();
     window.scrollTo(0, 0);
+  }
+
+  // 頁首的登入人員列（登入頁不顯示；「切換」只在填寫頁）
+  function renderUserRow() {
+    var name = S.session.inspector;
+    var on = name !== '' && (S.screen === 'screen-form' || S.screen === 'screen-spec' || S.screen === 'screen-done');
+    $('hdr-user').hidden = !on;
+    $('hdr-user-name').textContent = name;
+    $('btn-switch').hidden = S.screen !== 'screen-form';
+    $('btn-submit-sub').textContent = name !== '' ? '記在 ' + name + ' 名下' : '';
   }
 
   // ---------- 頁首 ----------
@@ -190,21 +209,6 @@
     });
   }
 
-  function renderInspectors() {
-    var sel = $('f-inspector');
-    var keep = S.form ? S.form.inspector : '';
-    sel.textContent = '';
-    var ph = el('option', '', '請選擇');
-    ph.value = '';
-    sel.appendChild(ph);
-    S.init.inspectors.forEach(function (n) {
-      var o = el('option', '', n);
-      o.value = n;
-      sel.appendChild(o);
-    });
-    if (S.ctx.inspectors.has(keep)) sel.value = keep; else { sel.value = ''; if (S.form) S.form.inspector = ''; }
-  }
-
   function renderTempPlaceholders() {
     var t = S.lastTemps;
     $('f-tempUpper').placeholder = t.tempUpper !== null ? '上一筆 ' + t.tempUpper : '°C';
@@ -251,7 +255,6 @@
     $('f-thicknessMax').value = f.thicknessMax;
     $('f-abnormal').value = f.abnormal;
     $('f-measure').value = f.measure;
-    $('f-inspector').value = f.inspector;
     renderToggles();
     renderSpec();
     renderProductButton();
@@ -319,6 +322,7 @@
   function saveDraftNow() {
     if (S.draftTimer !== null) { clearTimeout(S.draftTimer); S.draftTimer = null; }
     if (S.screen !== 'screen-form' || !S.form || !S.machine) return;
+    if (S.draftUndecided) return; // 別人的草稿還沒處理：不得覆寫
     Core.saveDraft(store, S.machine, S.form, Date.now());
   }
   function cancelDraftTimer() {
@@ -326,6 +330,7 @@
   }
   function scheduleDraft() {
     cancelDraftTimer();
+    if (S.draftUndecided) return;
     S.draftTimer = setTimeout(saveDraftNow, DRAFT_DEBOUNCE_MS);
   }
   function onFormChanged() {
@@ -519,11 +524,6 @@
 
   // ---------- 其他輸入綁定 ----------
   function bindInputs() {
-    $('f-inspector').addEventListener('change', function () {
-      S.form.inspector = $('f-inspector').value;
-      clearError('inspector');
-      onFormChanged();
-    });
     [['f-mold', 'mold'], ['f-tempUpper', 'tempUpper'], ['f-tempLower1', 'tempLower1'],
       ['f-tempLower2', 'tempLower2'], ['f-tempLower3', 'tempLower3'], ['f-thicknessMin', 'thicknessMin'],
       ['f-thicknessMax', 'thicknessMax'], ['f-abnormal', 'abnormal'], ['f-measure', 'measure']].forEach(function (p) {
@@ -556,6 +556,7 @@
     bindPicker();
     $('screen-form').addEventListener('submit', function (ev) { ev.preventDefault(); });
     $('btn-submit').addEventListener('click', onSubmit);
+    bindLogin();
     $('spec-add').addEventListener('click', function () { enterSpecAdd(); });
     bindSpecScreen();
     $('btn-retry').addEventListener('click', function () { start(); });
@@ -570,8 +571,12 @@
   // ---------- 送出 ----------
   function setSubmitting(on) {
     S.submitting = on;
-    $('btn-submit').disabled = on;
-    $('btn-submit').textContent = on ? '送出中…' : '送出';
+    updateSubmitState();
+    $('btn-submit-main').textContent = on ? '送出中…' : '送出';
+  }
+
+  function updateSubmitState() {
+    $('btn-submit').disabled = S.submitting || S.draftUndecided;
   }
 
   function sendPayload(payload) {
@@ -579,7 +584,13 @@
   }
 
   async function onSubmit() {
-    if (S.submitting) return;
+    if (S.submitting || S.draftUndecided || S.switchOpen) return;
+    if (S.session.inspector === '') { // 沒有登入人員：不送，回登入頁（內容保留）
+      S.loginNotice = '請先選擇檢查人員';
+      leaveToLogin();
+      return;
+    }
+    S.form.inspector = S.session.inspector; // 記在登入人員名下
     var errors = Core.formErrors(S.form, S.ctx, new Date());
     if (errors.length > 0) {
       showErrors(errors);
@@ -594,6 +605,7 @@
     var r = await Core.submitOrQueue(payload, sendPayload, S.queue);
     setSubmitting(false);
     if (r.kind === 'rejected') {
+      if (Core.classifySubmitRejection(r.errors) === 'relogin') { reloginAfterRejection(); return; }
       showErrors(r.errors);
       scheduleDraft();
       return;
@@ -616,6 +628,7 @@
 
   // 完成畫面：狀態章、摘要表、主訊息。之後補送成功只會更新頁首待送數字，這裡不再變動。
   function showDone(payload, queued, atMs) {
+    S.formHist = false; // 完成畫面不處理「填寫頁」那一層歷史（返回鍵不再被當成切換）
     var stamp = $('done-stamp');
     stamp.classList.toggle('queued', queued);
     $('done-mark').textContent = queued ? '…' : '✓';
@@ -657,20 +670,65 @@
     var d = Core.loadDraft(store, S.machine, Date.now(), S.ctx);
     if (!d) return;
     S.staleProduct = raw.product !== '' && d.product === '' ? raw.product : '';
-    if (d.inspector === '' && S.form) d.inspector = S.form.inspector;
+    d.inspector = S.session.inspector; // 接手的內容一律記在目前登入人員名下
     S.form = d;
-    renderInspectors();
     syncInputsFromForm();
     renderMissing();
     // 只剩保留欄位（人員、類別、模號）時靜默還原，不提示
     if (Core.draftHasContent(d)) showToast('已還原未送出的內容');
   }
 
-  function firstDisplay(serverRecent, online) {
+  // 草稿歸屬（3.3 期）：同人或草稿沒有人員 → 照常還原；不同人 → 先問，選擇前不得覆寫或刪除草稿
+  function setFormLocked(on) {
+    Array.prototype.forEach.call(document.querySelectorAll('#screen-form > .sec'), function (e) {
+      if (on) e.setAttribute('inert', ''); else e.removeAttribute('inert');
+    });
+    updateSubmitState();
+  }
+
+  function resolveDraft() {
+    S.draftUndecided = false;
+    $('draft-box').hidden = true;
+    setFormLocked(false);
+  }
+
+  function evaluateDraft() {
+    if (!S.draftUndecided) return;
+    if (!Core.loadDraft(store, S.machine, Date.now())) { resolveDraft(); return; } // 沒有、過期或壞掉
+    var owner = Core.draftInspector(store, S.machine);
+    if (Core.draftOwnership(owner, S.session.inspector) === 'same') {
+      resolveDraft();
+      restoreDraft();
+      return;
+    }
+    var at = Core.draftSavedAt(store, S.machine);
+    $('draft-title').textContent = '這份未送出的內容是 ' + owner + ' 填的' + (at !== null ? '（最後修改 ' + hhmm(at) + '）' : '');
+    $('draft-box').hidden = false;
+    setFormLocked(true);
+  }
+
+  function firstDisplay() {
     if (S.shown) return;
     S.shown = true;
-    restoreDraft();
-    renderRecent(serverRecent, online);
+    S.draftUndecided = true;
+    evaluateDraft();
+    var fr = S.firstRecent || { recent: null, online: false };
+    renderRecent(fr.recent, fr.online);
+  }
+
+  function bindDraftBox() {
+    $('btn-draft-clear').addEventListener('click', function () {
+      if (!S.draftUndecided) return;
+      Core.dropDraft(store, S.machine);
+      resolveDraft();
+      renderMissing();
+    });
+    $('btn-draft-keep').addEventListener('click', function () {
+      if (!S.draftUndecided) return;
+      resolveDraft();
+      restoreDraft();
+      scheduleDraft(); // 內容改記在目前人員名下，草稿一併更新
+    });
   }
 
   function onVisibilityChange() {
@@ -714,7 +772,7 @@
     keyword = fromForward === true || typeof keyword !== 'string' ? '' : keyword;
     S.formScrollY = window.scrollY || 0;
     S.spec = {
-      draft: Core.newSpecDraft(keyword, S.form.inspector),
+      draft: Core.newSpecDraft(keyword, S.session.inspector),
       initialProduct: keyword.trim(),
       offline: !isOnline(),
       sending: false,
@@ -758,6 +816,12 @@
 
   function onPopState(ev) {
     var st = ev && ev.state ? ev.state : null;
+    if (S.loginPending) { // 程式自己離開填寫頁（切換人員）
+      S.loginPending = false;
+      S.formHist = false;
+      showLogin();
+      return;
+    }
     if (S.pick) {
       var pa = Core.pickNavOnPop({ open: true, leavingByCode: S.pick.leavingByCode });
       if (pa.close) closePicker();
@@ -767,6 +831,13 @@
       // 前進鍵回到選單那一層：不重新開啟，清掉
       var fa = Core.pickNavOnPop({ open: false, target: st.screen });
       if (fa.clean) { try { history.replaceState(null, ''); } catch (e) { /* 不影響使用 */ } }
+      return;
+    }
+    if (S.screen === 'screen-form' && S.formHist && !(st && st.screen === 'specAdd')) {
+      // 返回鍵（或滑動返回）在填寫頁：等同按「切換」
+      S.formHist = false;
+      if (S.switchOpen) { closeSwitchPanel(); pushFormState(); return; } // 面板開著再按返回＝取消
+      requestSwitch();
       return;
     }
     if (S.screen !== 'screen-spec' || !S.spec) {
@@ -796,17 +867,9 @@
     $('s-product').value = d.product;
     $('s-lower').value = d.lower;
     $('s-upper').value = d.upper;
-    var sel = $('s-registrant');
-    sel.textContent = '';
-    var ph = el('option', '', '請選擇');
-    ph.value = '';
-    sel.appendChild(ph);
-    S.init.inspectors.forEach(function (n) {
-      var o = el('option', '', n);
-      o.value = n;
-      sel.appendChild(o);
-    });
-    if (S.ctx.inspectors.has(d.registrant)) sel.value = d.registrant; else { sel.value = ''; d.registrant = ''; }
+    // 3.3 期：登錄人員就是登入人員，不能改
+    d.registrant = S.session.inspector;
+    $('s-registrant').textContent = '登錄人員：' + S.session.inspector + '（登入人員）';
   }
 
   function renderSpecBar() {
@@ -899,7 +962,6 @@
     });
     $('s-lower').addEventListener('input', function () { S.spec.draft.lower = $('s-lower').value; onSpecEdited(); });
     $('s-upper').addEventListener('input', function () { S.spec.draft.upper = $('s-upper').value; onSpecEdited(); });
-    $('s-registrant').addEventListener('change', function () { S.spec.draft.registrant = $('s-registrant').value; onSpecEdited(); });
     $('s-confirm').addEventListener('click', function () {
       S.spec.draft.confirmUpdate = !S.spec.draft.confirmUpdate;
       onSpecEdited();
@@ -1002,6 +1064,175 @@
     $('spec-retry-msg').scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
+  // ---------- 3.3 期：登入頁、切換人員 ----------
+  function renderLoginOptions(selected) {
+    var sel = $('l-inspector');
+    sel.textContent = '';
+    var ph = el('option', '', '請選擇');
+    ph.value = '';
+    sel.appendChild(ph);
+    S.init.inspectors.forEach(function (n) {
+      var o = el('option', '', n);
+      o.value = n;
+      sel.appendChild(o);
+    });
+    sel.value = Core.loginDefault(selected, S.init.inspectors);
+  }
+
+  function showLogin() {
+    var rec = Core.loadInspectorRecord(store);
+    // 預設：切換前的這位；否則上次的人員（要在名單內）
+    var preset = S.session.inspector !== '' ? S.session.inspector : rec.name;
+    renderLoginOptions(preset);
+    var picked = $('l-inspector').value;
+    var last = $('l-last');
+    var when = picked !== '' && picked === rec.name ? Core.lastUsedText(rec.atMs, Date.now()) : '';
+    last.textContent = when !== '' ? '上次使用：' + when + '（不是你的話請改選）' : '';
+    last.hidden = when === '';
+    var empty = S.init.inspectors.length === 0;
+    $('btn-login').disabled = empty;
+    $('l-empty').hidden = !empty;
+    $('l-err').hidden = true;
+    $('l-err').textContent = '';
+    $('l-inspector').closest('.field').classList.remove('has-error');
+    var notice = $('login-notice');
+    notice.textContent = S.loginNotice;
+    notice.hidden = S.loginNotice === '';
+    S.loginNotice = '';
+    showScreen('screen-login');
+    $('l-inspector').focus({ preventScroll: true });
+  }
+
+  function showLoginError(msg) {
+    $('l-err').textContent = msg;
+    $('l-err').hidden = false;
+    $('l-inspector').closest('.field').classList.add('has-error');
+  }
+
+  function bindLogin() {
+    $('l-inspector').addEventListener('change', function () {
+      $('l-err').hidden = true;
+      $('l-inspector').closest('.field').classList.remove('has-error');
+      var rec = Core.loadInspectorRecord(store);
+      var v = $('l-inspector').value;
+      var when = v !== '' && v === rec.name ? Core.lastUsedText(rec.atMs, Date.now()) : '';
+      $('l-last').textContent = when !== '' ? '上次使用：' + when + '（不是你的話請改選）' : '';
+      $('l-last').hidden = when === '';
+    });
+    $('btn-login').addEventListener('click', onLogin);
+    $('btn-switch').addEventListener('click', function () {
+      if (S.screen !== 'screen-form' || S.pick || S.switchOpen || S.submitting) return;
+      requestSwitch();
+    });
+    $('btn-switch-cancel').addEventListener('click', function () { closeSwitchPanel(); });
+    $('btn-switch-clear').addEventListener('click', function () {
+      closeSwitchPanel();
+      cancelDraftTimer();
+      Core.dropDraft(store, S.machine);
+      S.form = Core.newForm(S.machine);
+      S.staleProduct = '';
+      leaveToLogin();
+    });
+    $('btn-switch-keep').addEventListener('click', function () {
+      closeSwitchPanel();
+      saveDraftNow();
+      leaveToLogin();
+    });
+    bindDraftBox();
+  }
+
+  function onLogin() {
+    var name = $('l-inspector').value;
+    if (name === '' || !S.ctx.inspectors.has(name)) {
+      showLoginError('請選擇檢查人員');
+      $('l-inspector').focus({ preventScroll: true });
+      return;
+    }
+    S.session.inspector = name;
+    Core.saveInspector(store, name, Date.now());
+    enterForm();
+  }
+
+  function pushFormState() {
+    if (S.formHist) return;
+    try { history.pushState({ screen: Core.FORM_SCREEN }, ''); S.formHist = true; } catch (e) { /* 不影響使用 */ }
+  }
+
+  function enterForm() {
+    S.form.inspector = S.session.inspector;
+    clearAllErrors();
+    firstDisplay();
+    evaluateDraft(); // 換人後重新判斷（仍未處理的草稿可能屬於這位）
+    syncInputsFromForm();
+    renderMissing();
+    pushFormState();
+    showScreen('screen-form');
+    // 保留內容給新人員：草稿改記在新人員名下
+    if (!S.draftUndecided && Core.filledCount(S.form) > 0) scheduleDraft();
+  }
+
+  // 按「切換」或返回鍵
+  function requestSwitch() {
+    var plan = Core.switchPlan(S.form);
+    if (S.draftUndecided || !plan.ask) { leaveToLogin(); return; }
+    pushFormState(); // 返回鍵進來時歷史已退一層，補回，面板開著時歷史才一致
+    openSwitchPanel(plan.count);
+  }
+
+  function openSwitchPanel(count) {
+    S.switchOpen = true;
+    $('switch-msg').textContent = '切換人員？目前是 ' + S.session.inspector + '，已填 ' + count + ' 項。換人後，這些內容要怎麼處理？';
+    $('switch-bar').hidden = false;
+    $('bar').hidden = true;
+    $('main-wrap').setAttribute('inert', '');
+    $('switch-msg').focus({ preventScroll: true }); // 不預設任何按鈕
+  }
+
+  function closeSwitchPanel() {
+    if (!S.switchOpen && $('switch-bar').hidden) return;
+    S.switchOpen = false;
+    $('switch-bar').hidden = true;
+    $('main-wrap').removeAttribute('inert');
+    $('bar').hidden = S.screen !== 'screen-form';
+  }
+
+  // 回登入頁：歷史裡有填寫頁那一層就退一層（popstate 再顯示登入頁），否則直接顯示
+  function leaveToLogin() {
+    if (S.formHist) {
+      S.loginPending = true;
+      try { history.back(); } catch (e) { /* 由下面的保險處理 */ }
+      setTimeout(function () {
+        if (S.loginPending) { S.loginPending = false; S.formHist = false; showLogin(); }
+      }, LEAVE_FALLBACK_MS);
+    } else {
+      showLogin();
+    }
+  }
+
+  // 送出時人員已不在名單：回登入頁、內容保留；同時重新取名單（取不到就用現有的）
+  async function reloginAfterRejection() {
+    saveDraftNow();
+    S.session.inspector = '';
+    S.loginNotice = '你的名字已不在人員名單，請重新選擇';
+    $('main-wrap').setAttribute('inert', ''); // 等待名單期間畫面不可操作
+    $('btn-submit').disabled = true;
+    $('btn-switch').disabled = true;
+    try {
+      if (isOnline()) {
+        var res = await Core.fetchInit(window.fetch.bind(window), cfg.apiUrl, S.machine, TIMEOUT);
+        if (Core.classifyInit(res) === 'ok') {
+          Core.saveCache(store, S.machine, res, Date.now());
+          applyInit(res, false, Date.now());
+        }
+      }
+    } finally {
+      $('main-wrap').removeAttribute('inert');
+      $('btn-switch').disabled = false;
+      updateSubmitState();
+    }
+    leaveToLogin();
+  }
+
   // ---------- 補送 ----------
   var flushTimer = null;
   async function flush() {
@@ -1031,12 +1262,7 @@
     S.fromCache = fromCache;
     S.savedAt = savedAt;
     S.lastTemps = Core.lastTemps(store, S.machine);
-    if (firstTime) {
-      S.form = Core.newForm(S.machine);
-      var saved = Core.loadInspector(store);
-      if (S.ctx.inspectors.has(saved)) S.form.inspector = saved;
-    }
-    renderInspectors();
+    if (firstTime) S.form = Core.newForm(S.machine);
     renderTempPlaceholders();
     if (firstTime) syncInputsFromForm(); else renderSpec();
     renderMissing();
@@ -1051,6 +1277,7 @@
     if (kind === 'ok') {
       Core.saveCache(store, S.machine, res, Date.now());
       applyInit(res, false, Date.now());
+      if (S.screen === 'screen-login') { renderLoginOptions($('l-inspector').value); $('btn-login').disabled = S.init.inspectors.length === 0; $('l-empty').hidden = S.init.inspectors.length > 0; }
       var rc = Core.reconcileProduct(S.form.product, S.staleProduct, S.init.specs);
       S.form.product = rc.product;
       S.staleProduct = rc.stale;
@@ -1091,14 +1318,14 @@
       var now = Date.now();
       Core.saveCache(store, S.machine, res, now);
       applyInit(res, false, now);
-      firstDisplay(res.recent, true);
-      showScreen('screen-form');
+      S.firstRecent = { recent: res.recent, online: true };
+      showLogin();
     } else {
       var cached = Core.loadCache(store, S.machine);
       if (cached) {
         applyInit(cached.init, true, cached.savedAt);
-        firstDisplay(null, false);
-        showScreen('screen-form');
+        S.firstRecent = { recent: null, online: false };
+        showLogin();
       } else {
         showScreen('screen-load-failed');
         return;

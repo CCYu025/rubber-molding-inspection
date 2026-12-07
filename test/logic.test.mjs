@@ -770,3 +770,17 @@ test('3.2 COL 與 textColumns 完全由標題推導', () => {
   assert.deepEqual(L.textColumns().map((c) => L.RECORD_HEADERS[c - 1]), L.TEXT_COLUMN_NAMES);
   assert.deepEqual(L.TEXT_COLUMN_NAMES, ['紀錄ID', '機台', '檢查人員', '檢驗類別', '模號', '品名', '外觀檢查', '判定', '異常內容', '改善處置措施', '用戶端時間']);
 });
+
+// 3.3 期：邏輯層驗證自己的 fromQueue 閘（與 Code.gs 的閘各自獨立）
+test('3.3 validateSubmission：allInspectors 含停用人員時，只有布林 true 放行', () => {
+  const c = { ...ctx(), allInspectors: new Set(['測試甲', '測試乙']) };
+  const base = input({ inspector: '測試乙' });
+  assert.equal(L.validateSubmission({ ...base, fromQueue: true }, c).ok, true);
+  for (const v of [undefined, false, 'true', 1, '1', {}, [true], null]) {
+    const r = L.validateSubmission({ ...base, fromQueue: v }, c);
+    assert.equal(r.ok, false, JSON.stringify(v));
+    assert.ok(r.errors.some((e) => e.field === 'inspector'));
+  }
+  // 不在全部名單的人，即使旗標為 true 也拒絕
+  assert.equal(L.validateSubmission({ ...base, inspector: '路人', fromQueue: true }, c).ok, false);
+});
