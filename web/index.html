@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#3A3E43">
 <title>橡膠成型檢查紀錄表</title>
-<link rel="stylesheet" href="style.css?v=719bfe9957">
+<link rel="stylesheet" href="style.css?v=f09efc6083">
 </head>
 <body>
 <header id="hdr" class="hdr" hidden>
@@ -24,6 +24,19 @@
     <button type="button" class="hdr-switch" id="btn-switch">切換</button>
   </div>
   <div class="hdr-status" id="hdr-status" role="status"></div>
+</header>
+
+<header id="nav" class="nav" hidden>
+  <div class="nav-main">
+    <button type="button" class="nav-back" id="nav-back"><span id="nav-back-text">‹ 回填寫</span></button>
+    <h1 class="nav-title" id="nav-title"></h1>
+    <div class="nav-id" aria-label="機台與人員">
+      <span class="nav-machine" id="nav-machine"></span>
+      <span class="nav-user" id="nav-user"></span>
+    </div>
+  </div>
+  <div class="nav-offline" id="nav-offline-mgr" role="status" hidden>離線・需要連線才能管理品名規格</div>
+  <div class="nav-offline" id="nav-offline-spec" role="status" hidden>離線・需要連線才能新增品名規格</div>
 </header>
 
 <section id="rejected-panel" class="rejected-panel" hidden aria-label="被退回的紀錄">
@@ -217,19 +230,17 @@
     <p class="form-err" id="form-err" role="alert" hidden></p>
   </form>
 
-  <section id="screen-spec" class="screen" hidden aria-labelledby="spec-title">
+  <section id="screen-spec" class="screen" hidden aria-labelledby="nav-title">
     <div id="spec-offline" hidden>
       <section class="sec">
-        <h1 class="big-title">新增品名規格</h1>
-        <p class="big-msg">需要連線才能新增品名規格</p>
-        <button type="button" class="btn" id="btn-spec-offline-back">返回填寫</button>
+        <p class="big-msg">目前沒有網路</p>
+        <p class="hint">恢復連線後再進來。填寫頁可以照常離線填寫，用左上角返回。</p>
       </section>
     </div>
 
     <div id="spec-main">
       <p class="form-err" id="spec-retry-msg" role="alert" hidden>不確定是否已儲存，請按重試（不會重複新增）</p>
       <section class="sec">
-        <h1 class="spec-h1" id="spec-title">新增品名規格</h1>
         <p class="hint spec-lead">儲存後立即可選。品名儲存前自動轉大寫、全形轉半形。</p>
 
         <div class="field" data-sfield="product">
@@ -276,19 +287,16 @@
     </div>
   </section>
 
-  <section id="screen-mgr" class="screen" hidden aria-labelledby="mgr-title">
+  <section id="screen-mgr" class="screen" hidden aria-labelledby="nav-title">
     <div id="mgr-offline" hidden>
       <section class="sec">
-        <h1 class="big-title">品名規格管理</h1>
-        <p class="big-msg">需要連線才能管理品名規格</p>
-        <button type="button" class="btn" id="btn-mgr-offline-back">返回填寫</button>
+        <p class="big-msg">目前沒有網路</p>
+        <p class="hint">恢復連線後再進來。填寫頁可以照常離線填寫，用左上角返回。</p>
       </section>
     </div>
 
     <div id="mgr-list-view" hidden>
       <section class="sec">
-        <h1 class="spec-h1" id="mgr-title">品名規格管理</h1>
-        <p class="hint spec-lead">點品名可修改規格或停用。</p>
         <input id="mgr-q" class="ctl mgr-q" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off"
                autocapitalize="off" spellcheck="false" aria-label="搜尋品名" placeholder="輸入文字縮小範圍">
         <p class="mgr-status" id="mgr-loading" role="status" hidden>讀取中…</p>
@@ -311,9 +319,8 @@
       <p class="mgr-banner" id="md-banner" role="status" hidden></p>
       <p class="form-err" id="md-retry-msg" role="alert" hidden>不確定是否已儲存，請按重試（不會重複）</p>
       <section class="sec">
-        <h1 class="spec-h1 mono" id="md-title"></h1>
         <h2 class="sec-title" id="md-current-title">目前規格</h2>
-        <div class="md-current mono" id="md-current"></div>
+        <div class="md-cur-box" id="md-cur-box"><div class="md-current mono" id="md-current"></div></div>
         <p class="hint" id="md-meta"></p>
       </section>
       <section class="sec">
@@ -368,9 +375,11 @@
   </div>
   <div class="pp-list" id="pp-list" role="listbox" aria-label="品名清單"></div>
   <div class="pp-foot">
-    <span class="pp-foot-text">找不到？</span>
-    <button type="button" class="spec-add pp-add" id="pp-add">＋新增品名規格</button>
-    <button type="button" class="spec-add pp-manage" id="pp-manage">管理品名規格</button>
+    <div class="pp-foot-row">
+      <span class="pp-foot-text">找不到？</span>
+      <button type="button" class="spec-add pp-add" id="pp-add">＋新增品名規格</button>
+    </div>
+    <button type="button" class="pp-manage" id="pp-manage"><span>管理品名規格（修改／停用）</span><span aria-hidden="true">›</span></button>
   </div>
 </section>
 
@@ -399,19 +408,18 @@
 
 <div id="spec-bar" class="bar" hidden>
   <div class="bar-in spec-bar-in" id="spec-bar-main">
-    <button type="button" class="bar-cancel" id="btn-spec-cancel">取消</button>
     <button type="button" class="bar-send bar-save" id="btn-spec-save">儲存品名規格</button>
   </div>
   <div class="bar-in spec-discard" id="spec-discard" role="alertdialog" aria-labelledby="spec-discard-msg" hidden>
-    <p class="spec-discard-msg" id="spec-discard-msg">已有內容，確定放棄？</p>
-    <button type="button" class="bar-cancel" id="btn-spec-discard">放棄</button>
+    <p class="spec-discard-msg" id="spec-discard-msg">放棄修改？</p>
+    <button type="button" class="bar-cancel" id="btn-spec-discard">放棄，回填寫</button>
     <button type="button" class="bar-send bar-save" id="btn-spec-keep">繼續編輯</button>
   </div>
 </div>
 
 <div id="mgr-bar" class="bar" hidden>
+  <p class="bar-hint" id="mgr-save-hint" role="status" hidden>尚未修改任何值</p>
   <div class="bar-in spec-bar-in">
-    <button type="button" class="bar-cancel" id="btn-mgr-cancel">取消</button>
     <button type="button" class="bar-send bar-save" id="btn-mgr-save">儲存修改</button>
   </div>
 </div>
@@ -429,7 +437,7 @@
 
 <script src="config.js?v=dfa4c1fb3d"></script>
 <script src="logic.js?v=89e1232ad6"></script>
-<script src="core.js?v=3e1ddba2a3"></script>
-<script src="app.js?v=7a4146f971"></script>
+<script src="core.js?v=6299b3b987"></script>
+<script src="app.js?v=b25e8afba8"></script>
 </body>
 </html>

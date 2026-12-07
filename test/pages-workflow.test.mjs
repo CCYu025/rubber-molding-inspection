@@ -31,3 +31,13 @@ test('pages.yml：upload 在 build、deploy-pages 在 deploy', () => {
   assert.match(jobBlock('deploy'), /actions\/deploy-pages@/);
   assert.doesNotMatch(jobBlock('deploy'), /actions\/upload-pages-artifact@/);
 });
+
+test('pages.yml：deploy 後有 verify job，網址取自 Pages 的 page_url 輸出，只用 node（腳本內用 curl），不新增套件', () => {
+  assert.match(jobBlock('verify'), /^    needs: deploy$/m);
+  assert.match(jobBlock('deploy'), /page_url: \$\{\{ steps\.deployment\.outputs\.page_url \}\}/);
+  assert.match(jobBlock('verify'), /PAGE_URL: \$\{\{ needs\.deploy\.outputs\.page_url \}\}/);
+  assert.match(jobBlock('verify'), /run: node scripts\/check-deploy\.mjs "\$PAGE_URL"/);
+  assert.match(jobBlock('verify'), /actions\/checkout@/);
+  assert.doesNotMatch(jobBlock('verify'), /npm (i|ci|install)\b|npx |setup-node|pip |apt/);
+  assert.doesNotMatch(text, /https?:\/\/[a-z0-9-]+\.github\.io/i);
+});

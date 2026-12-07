@@ -18,7 +18,7 @@ test('3.4 app.js 用到的 md-／mgr-／btn-mgr-／pp-manage／s-confirm-text �
   for (const id of ids) assert.match(html, new RegExp('id="' + id + '"'), id);
 });
 test('3.4 入口：品名選單底部有獨立的「管理品名規格」按鈕（站內 button，不是連結），並已綁定', () => {
-  assert.match(html, /<button type="button" class="spec-add pp-manage" id="pp-manage">管理品名規格<\/button>/);
+  assert.match(html, /<button type="button" class="pp-manage" id="pp-manage"><span>管理品名規格（修改／停用）<\/span>/);
   assert.match(app, /\$\('pp-manage'\)\.addEventListener\('click', onPickManage\)/);
   assert.match(app, /function onPickManage[\s\S]*closePicker\(\{ focus: false \}\);[\s\S]*enterMgr\(\)/);
 });
@@ -34,7 +34,7 @@ test('3.4 觸控區至少 44px：管理入口、清單列、已停用收合鈕�
 test('3.4 管理畫面各層：離線、清單、詳細頁、確認面板、底部列的元件都存在', () => {
   for (const id of ['screen-mgr', 'mgr-offline', 'mgr-list-view', 'mgr-detail-view', 'mgr-q', 'mgr-loading', 'mgr-fail', 'btn-mgr-retry',
     'mgr-active', 'mgr-disabled', 'mgr-dis-toggle', 'mgr-add', 'md-banner', 'md-current', 'md-lower', 'md-upper', 'md-registrant', 'md-hist',
-    'md-disable', 'mgr-bar', 'btn-mgr-cancel', 'btn-mgr-save', 'mgr-panel', 'btn-mgr-panel-ok', 'btn-mgr-panel-back']) {
+    'md-disable', 'mgr-bar', 'btn-mgr-save', 'mgr-panel', 'btn-mgr-panel-ok', 'btn-mgr-panel-back']) {
     assert.match(html, new RegExp('id="' + id + '"'), id);
   }
   assert.match(html, /需要連線才能管理品名規格/);
@@ -61,7 +61,7 @@ test('3.4 歷史：程式退一層走 backThen（mgrNavLeave 防重入）；返�
   assert.ok(!/function enterMgr[\s\S]*?history\.pushState[\s\S]*?function exitMgr/.test(mgrSrc));
 });
 test('3.4 結果處理：成功先更新填表規格再離開；stale 重新讀取並停在同一品名；網路錯誤沿用同一個 requestId', () => {
-  assert.match(mgrSrc, /kind === 'ok'[\s\S]*applyActionResult\(op, payload, res\)[\s\S]*closePanelByCode\(leaveDetailByCode\)/);
+  assert.match(mgrSrc, /kind === 'ok'[\s\S]*applyActionResult\(op, payload, res\)[\s\S]*closePanelByCode\(function \(\) \{ showDetailAfterSuccess/);
   assert.match(mgrSrc, /kind === 'stale'[\s\S]*handleStale/);
   assert.match(mgrSrc, /async function handleStale[\s\S]*loadMgrData\(\)[\s\S]*openMgrDetail\(product, false\)/);
   assert.match(mgrSrc, /規格已被更新，請重新確認/);
@@ -89,7 +89,8 @@ test('3.4 改過的格子：3px 灰框（不用藍）與「已修改」；停用
   assert.ok(!/.chg.*(1F4F8A|--select)/i.test(css));
   assert.match(css, /\.md-danger \{[^}]*dashed var\(--ng\)/);
   assert.match(html, /class="chg-mark" hidden>已修改</);
-  assert.match(mgrSrc, /save\.disabled = m\.sending \|\| !ch\.any/);
+  assert.match(mgrSrc, /save\.disabled = m\.sending;/);
+  assert.ok(!/save\.disabled = [^;]*!ch\.any/.test(mgrSrc)); // 3.5：沒有修改不變灰，改為提示
 });
 test('3.4 來自後端的文字一律用 textContent（管理畫面沒有 innerHTML）', () => {
   assert.ok(!/innerHTML|insertAdjacentHTML/.test(mgrSrc));

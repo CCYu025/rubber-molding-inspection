@@ -1384,6 +1384,102 @@
     return online === false ? 'offline' : 'loading';
   }
 
+  // ---------- 3.5 期：管理與新增畫面的導覽列 ----------
+  // 導覽表（純資料）：每個檢視的返回鈕文字、返回目標、是否需要確認。返回鈕一律呼叫 history.back()，
+  // 結果由 mgrNavOnPop／specNavOnPop 決定；pop 欄位記錄兩者對該檢視應有的結果，測試會交叉比對。
+  var NAV_TABLE = {
+    'mgr-list': { backText: '\u2039 回填寫', title: '品名規格管理', backTo: 'form', confirm: false, pop: 'exit', discardText: '' },
+    'mgr-offline': { backText: '\u2039 回填寫', title: '品名規格管理', backTo: 'form', confirm: false, pop: 'exit', discardText: '' },
+    'mgr-detail': { backText: '\u2039 清單', title: '', backTo: 'mgr-list', confirm: 'dirty', pop: 'toList', discardText: '放棄，回清單' },
+    'spec-form': { backText: '\u2039 回填寫', title: '', backTo: 'form', confirm: 'content', pop: 'leave', discardText: '放棄，回填寫' },
+    'spec-mgr': { backText: '\u2039 清單', title: '', backTo: 'mgr-list', confirm: 'content', pop: 'leave', discardText: '放棄，回清單' }
+  };
+
+  // s：{ screen: 'mgr'|'spec', mode: 'offline'|'ready', view: 'list'|'detail', origin: 'form'|'mgr' }
+  function navKey(s) {
+    var st = isObject(s) ? s : {};
+    if (st.screen === 'spec') return st.origin === 'mgr' ? 'spec-mgr' : 'spec-form';
+    if (st.screen === 'mgr') {
+      if (st.mode === 'offline') return 'mgr-offline';
+      return st.view === 'detail' ? 'mgr-detail' : 'mgr-list';
+    }
+    return null;
+  }
+
+  function navInfo(key) {
+    return Object.prototype.hasOwnProperty.call(NAV_TABLE, key) ? Object.assign({}, NAV_TABLE[key]) : null;
+  }
+
+  // 新增畫面的返回文字依來源：'mgr' → 清單；其他 → 填寫
+  function specBackText(origin) {
+    return NAV_TABLE[origin === 'mgr' ? 'spec-mgr' : 'spec-form'].backText;
+  }
+
+  // 剛從管理／新增畫面退回填寫頁後的短時間內，再來一次返回不當成「切換人員」（避免連按一路退到登入頁）
+  var BACK_GUARD_MS = 700;
+  function navBackGuarded(nowMs, untilMs) {
+    return typeof nowMs === 'number' && typeof untilMs === 'number' && nowMs < untilMs;
+  }
+
+  var NO_CHANGE_HINT = '尚未修改任何值';
+  // 按「儲存修改」時沒有任何修改 → 回提示字（按鈕不變灰）；其他情況回空字串
+  function saveBlockHint(op, item, draft) {
+    if (op !== 'update' || !isObject(item)) return '';
+    return specFieldChanges(item, draft).any ? '' : NO_CHANGE_HINT;
+  }
+
+  // 放棄修改面板的說明：列出未存的變更，例如「上限 2.00 → 2.05 還沒儲存」
+  function discardSummaryText(item, draft) {
+    var lines = specDiffLines(item, draft).filter(function (l) { return l.changed; });
+    if (lines.length === 0) return '';
+    return lines.map(function (l) { return l.text; }).join('、') + ' 還沒儲存';
+  }
+
+  // 成功後留在詳細頁的浮動提示
+  function mgrSuccessToast(op, name, lower, upper) {
+    if (op === 'disable') return '已停用 ' + name;
+    if (op === 'enable') return '已重新啟用 ' + name + '：' + fmtMm(lower) + '–' + fmtMm(upper) + ' mm';
+    return '已儲存 ' + name + '：' + fmtMm(lower) + '–' + fmtMm(upper) + ' mm';
+  }
+
+  // 儲存、停用、重新啟用成功後，詳細頁的新狀態（留在原頁）：
+  // item 換成新值並在變更紀錄最前面加一筆；draft 重設（沒有未存修改）；layout 依是否已停用。
+  // provisional：回應沒帶時間戳記（還不能當 baseTimestamp，要等重新讀取）
+  function mgrDetailAfterSuccess(item, op, res, payload, uuidFn) {
+    var rs = isObject(res) && isObject(res.spec) ? res.spec : {};
+    var disable = op === 'disable';
+    var lower = disable ? item.lower : finiteOrNull(Logic.parseNumber(rs.lower !== undefined ? rs.lower : payload.lower));
+    var upper = disable ? item.upper : finiteOrNull(Logic.parseNumber(rs.upper !== undefined ? rs.upper : payload.upper));
+    if (lower === null) lower = item.lower;
+    if (upper === null) upper = item.upper;
+    var ts = str(rs.timestamp);
+    var who = str(rs.registrant) !== '' ? str(rs.registrant) : str(payload.registrant);
+    var next = Object.assign({}, item, {
+      lower: lower, upper: upper, timestamp: ts, registrant: who, disabled: disable, invalid: lower >= upper,
+      history: [{ timestamp: ts, lower: lower, upper: upper, registrant: who, status: disable ? '停用' : '' }].concat(item.history || [])
+    });
+    var draft = newActionDraft(next, uuidFn);
+    return {
+      item: next,
+      draft: draft,
+      layout: next.disabled ? 'disabled' : 'active',
+      dirty: specFieldChanges(next, draft).any,
+      provisional: ts === '',
+      toast: mgrSuccessToast(op, item.product, lower, upper)
+    };
+  }
+
+  // 回到填寫頁時：表單目前選的品名在管理畫面裡被改了規格 → 提示「○○ 規格已更新為 下限–上限」；沒變或看不出來回空字串
+  // before／after：{ lower, upper } 或 null
+  function specChangeNotice(product, before, after) {
+    if (typeof product !== 'string' || product === '' || !isObject(before) || !isObject(after)) return '';
+    var bl = Logic.parseNumber(before.lower), bu = Logic.parseNumber(before.upper);
+    var al = Logic.parseNumber(after.lower), au = Logic.parseNumber(after.upper);
+    if (al === null || au === null || al >= au) return '';
+    if (bl === al && bu === au) return '';
+    return product + ' 規格已更新為 ' + fmtMm(al) + '–' + fmtMm(au);
+  }
+
   // 從別處修改（停用）後，新增畫面也要知道品名是否已停用：合併 init.specs 與完整清單（清單優先）
   function specsWithCatalog(initSpecs, catalog) {
     var map = specsMap(initSpecs);
@@ -1511,6 +1607,18 @@
     mgrLayerDepth: mgrLayerDepth,
     mgrPopKind: mgrPopKind,
     mgrEntryState: mgrEntryState,
-    specsWithCatalog: specsWithCatalog
+    specsWithCatalog: specsWithCatalog,
+    NAV_TABLE: NAV_TABLE,
+    navKey: navKey,
+    navInfo: navInfo,
+    specBackText: specBackText,
+    BACK_GUARD_MS: BACK_GUARD_MS,
+    navBackGuarded: navBackGuarded,
+    NO_CHANGE_HINT: NO_CHANGE_HINT,
+    saveBlockHint: saveBlockHint,
+    discardSummaryText: discardSummaryText,
+    mgrSuccessToast: mgrSuccessToast,
+    mgrDetailAfterSuccess: mgrDetailAfterSuccess,
+    specChangeNotice: specChangeNotice
   };
 });

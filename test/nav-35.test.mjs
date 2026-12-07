@@ -1,0 +1,313 @@
+// 3.5 期：管理與新增畫面的導覽列。C1 每個按鈕都有處理程式；C2 導覽表；C3 每層都有返回鈕；C4 純函式；部署後檢查。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join, dirname } from 'node:path';
+import { uid } from './fakes/env.mjs';
+import { extractRefs, swVersion, compareDeploy, sha10, fetchDeployed } from '../scripts/check-deploy.mjs';
+
+const require = createRequire(import.meta.url);
+const C = require('../web/core.js');
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const read = (f) => readFileSync(join(root, f), 'utf8').replace(/\r\n/g, '\n');
+const html = read('web/index.html');
+const app = read('web/app.js');
+const css = read('web/style.css');
+
+// ---------- C1：每個有 id 的 <button> 都有綁定 ----------
+// 白名單：type=submit 或事件委派處理的按鈕（目前沒有）。新增例外要在這裡寫明理由
+const C1_WHITELIST = [];
+export function unboundButtons(htmlText, jsText, whitelist = C1_WHITELIST) {
+  const ids = [...htmlText.matchAll(/<button\b[^>]*\bid="([^"]+)"/g)].map((m) => m[1]);
+  return ids.filter((id) => !whitelist.includes(id) && !new RegExp("\\$\\('" + id + "'\\)\\s*\\.addEventListener\\(").test(jsText));
+}
+
+test('C1 index.html 每個帶 id 的 <button> 在 app.js 都有 addEventListener 綁定（白名單除外）', () => {
+  const ids = [...html.matchAll(/<button\b[^>]*\bid="([^"]+)"/g)];
+  assert.ok(ids.length >= 25, String(ids.length));
+  assert.deepEqual(unboundButtons(html, app), []);
+});
+test('C1 突變：拿掉任一綁定，檢查會抓到', () => {
+  for (const id of ['nav-back', 'btn-mgr-save', 'pp-manage', 'mgr-add', 'btn-spec-save', 'btn-spec-discard', 'btn-mgr-panel-ok']) {
+    const re = new RegExp("\\$\\('" + id + "'\\)\\.addEventListener\\(");
+    assert.match(app, re, id);
+    const mutated = app.replace(re, "$('" + id + "').onclick = (");
+    assert.deepEqual(unboundButtons(html, mutated), [id], id);
+  }
+});
+test('C1 白名單的按鈕必須真的存在於 index.html', () => {
+  for (const id of C1_WHITELIST) assert.match(html, new RegExp('id="' + id + '"'), id);
+});
+
+// ---------- C2：導覽表與 popstate 處理交叉比對 ----------
+test('C2 導覽表：每個檢視都有返回文字、返回目標與確認規則', () => {
+  assert.deepEqual(Object.keys(C.NAV_TABLE).sort(), ['mgr-detail', 'mgr-list', 'mgr-offline', 'spec-form', 'spec-mgr']);
+  const t = C.NAV_TABLE;
+  assert.equal(t['mgr-list'].backText, '‹ 回填寫');
+  assert.equal(t['mgr-offline'].backText, '‹ 回填寫');
+  assert.equal(t['mgr-detail'].backText, '‹ 清單');
+  assert.equal(t['spec-form'].backText, '‹ 回填寫');
+  assert.equal(t['spec-mgr'].backText, '‹ 清單');
+  assert.deepEqual(['mgr-list', 'mgr-offline', 'spec-form'].map((k) => t[k].backTo), ['form', 'form', 'form']);
+  assert.deepEqual(['mgr-detail', 'spec-mgr'].map((k) => t[k].backTo), ['mgr-list', 'mgr-list']);
+  assert.equal(t['mgr-detail'].confirm, 'dirty');
+  assert.equal(t['spec-form'].confirm, 'content');
+  assert.equal(t['mgr-list'].confirm, false);
+  for (const k of Object.keys(t)) assert.ok(t[k].backText.startsWith('‹ '), k);
+});
+test('C2 導覽表與 mgrNavOnPop／specNavOnPop 的結果一致', () => {
+  for (const [k, e] of Object.entries(C.NAV_TABLE)) {
+    if (k.startsWith('mgr-') && k !== 'mgr-detail') {
+      assert.equal(C.mgrNavOnPop({ view: 'list', panel: false, dirty: false }).action, e.pop, k);
+      assert.equal(e.confirm, false, k);
+    } else if (k === 'mgr-detail') {
+      assert.equal(C.mgrNavOnPop({ view: 'detail', panel: false, dirty: false }).action, e.pop, k);
+      assert.equal(C.mgrNavOnPop({ view: 'detail', panel: false, dirty: true }).action === 'confirmDiscard', e.confirm === 'dirty', k);
+    } else {
+      const noContent = C.specNavOnPop({ leavingByCode: false, hasContent: false });
+      const content = C.specNavOnPop({ leavingByCode: false, hasContent: true });
+      assert.equal(noContent.show, 'form', k); // 「離開新增畫面」，落點由來源決定（回填寫或回清單）
+      assert.equal(e.pop, 'leave', k);
+      assert.equal(content.confirm === true, e.confirm === 'content', k);
+    }
+    // 有確認的檢視都要有〔放棄…〕文字
+    assert.equal(e.confirm !== false, e.discardText.startsWith('放棄，'), k);
+  }
+});
+test('C2 navKey：由畫面狀態找到導覽表項目', () => {
+  assert.equal(C.navKey({ screen: 'mgr', mode: 'ready', view: 'list' }), 'mgr-list');
+  assert.equal(C.navKey({ screen: 'mgr', mode: 'offline', view: 'list' }), 'mgr-offline');
+  assert.equal(C.navKey({ screen: 'mgr', mode: 'ready', view: 'detail' }), 'mgr-detail');
+  assert.equal(C.navKey({ screen: 'spec', origin: 'form' }), 'spec-form');
+  assert.equal(C.navKey({ screen: 'spec', origin: 'mgr' }), 'spec-mgr');
+  assert.equal(C.navKey({ screen: 'form' }), null);
+  assert.equal(C.navInfo('nope'), null);
+  const copy = C.navInfo('mgr-list');
+  copy.backText = 'x';
+  assert.equal(C.NAV_TABLE['mgr-list'].backText, '‹ 回填寫'); // 回傳的是複本
+});
+test('C2 app.js 用導覽表顯示返回文字與放棄文字，不寫死', () => {
+  assert.match(app, /Core\.navInfo\(Core\.navKey\(st\)\)/);
+  assert.match(app, /\$\('nav-back-text'\)\.textContent = info\.backText/);
+  assert.match(app, /Core\.navInfo\('mgr-detail'\)\.discardText/);
+  assert.match(app, /Core\.navInfo\(Core\.navKey\(\{ screen: 'spec', origin: sp\.origin \}\)\)\.discardText/);
+  assert.ok(!/['"]‹ (回填寫|清單)['"]/.test(app), 'app.js 不應寫死返回文字');
+});
+
+// ---------- C3：每層都有返回鈕，且走 history.back() ----------
+test('C3 導覽列：管理清單、詳細頁、離線提示、新增畫面共用同一個導覽列，返回鈕是 <button>', () => {
+  assert.match(html, /<header id="nav" class="nav" hidden>/);
+  assert.match(html, /<button type="button" class="nav-back" id="nav-back">/);
+  // 導覽列在 <main> 之外，不被畫面的 hidden 帶走
+  assert.ok(html.indexOf('id="nav"') < html.indexOf('<main'));
+  for (const k of ['mgr-list', 'mgr-offline', 'mgr-detail', 'spec-form', 'spec-mgr']) assert.ok(C.navInfo(k).backText.length > 2, k);
+  // 離線提示：導覽列下方固定一條狀態列
+  assert.match(html, /id="nav-offline-mgr"[^>]*>離線・需要連線才能管理品名規格</);
+  assert.match(html, /id="nav-offline-spec"[^>]*>離線・需要連線才能新增品名規格</);
+  // 管理與新增畫面不顯示填寫頁頁首
+  assert.match(app, /\$\('hdr'\)\.hidden = !\(id === 'screen-form' \|\| id === 'screen-done' \|\| id === 'screen-login'\);/);
+  assert.match(app, /nav\.hidden = st === null;/);
+});
+test('C3 返回鈕只呼叫 history.back()：不直接 showScreen、不另寫放棄確認', () => {
+  assert.match(app, /\$\('nav-back'\)\.addEventListener\('click', onNavBack\);/);
+  const fn = app.slice(app.indexOf('function onNavBack()'), app.indexOf('function navState()'));
+  assert.match(fn, /history\.back\(\);/);
+  assert.ok(!/showScreen|exitMgr|exitSpecScreen|showMgrList|openPanel|confirm/.test(fn));
+  assert.equal((fn.match(/history\.back\(\)/g) || []).length, 1);
+  // 沒有任何其他「取消」按鈕還留在畫面上
+  for (const id of ['btn-mgr-cancel', 'btn-spec-cancel', 'btn-mgr-offline-back', 'btn-spec-offline-back']) {
+    assert.ok(!html.includes('id="' + id + '"'), id);
+    assert.ok(!app.includes(id), id);
+  }
+});
+test('C3 返回鈕防連點：0.6 秒內再按不處理；導覽列有尺寸與面板開著時變暗', () => {
+  assert.match(app, /if \(now < S\.nav\.backLockUntil\) return;/);
+  assert.match(css, /\.nav-back \{[^}]*min-width: 96px; height: 56px/);
+  assert.match(css, /\.nav\[inert\] \{ opacity: \.5; \}/);
+  assert.match(css, /\.nav-title \{[^}]*text-overflow: ellipsis/);
+  assert.match(css, /\.nav-main \{[^}]*gap: 12px/);
+  assert.match(app, /if \(panelOpen\) nav\.setAttribute\('inert', ''\)/);
+  // 面板（確認、放棄、停用）與新增畫面的放棄確認，都會重畫導覽列
+  assert.match(app, /function renderMgrPanel[\s\S]*renderNav\(\);[\s\S]*function onMgrPanelOk/);
+  assert.match(app, /function renderSpecBar[\s\S]*renderNav\(\);/);
+});
+test('C3 底部只放主要動作；沒有修改時提示、不變灰', () => {
+  assert.match(html, /id="btn-mgr-save"/);
+  assert.match(html, /id="mgr-save-hint"[^>]*>尚未修改任何值</);
+  assert.ok(!/<button[^>]*>取消<\/button>/.test(html.slice(html.indexOf('id="spec-bar"'), html.indexOf('id="mgr-panel"'))));
+  assert.match(app, /Core\.saveBlockHint\(op, m\.item, m\.draft\) !== ''[\s\S]*m\.hint = true/);
+});
+test('C3 錯誤處理保險：返回鈕被取消或連按時，歷史防護只有一套（onMgrPop／specNavOnPop）', () => {
+  assert.match(app, /if \(S\.screen === 'screen-mgr' && S\.mgr\) \{ onMgrPop\(ev\); return; \}/);
+  assert.match(app, /Core\.specNavOnPop\(/);
+  assert.match(app, /Core\.navBackGuarded\(Date\.now\(\), S\.nav\.formGuardUntil\)/);
+  assert.match(app, /function exitMgr[\s\S]*S\.nav\.formGuardUntil = /);
+  assert.match(app, /function exitSpecScreen[\s\S]*S\.nav\.formGuardUntil = /);
+});
+test('C3 品名選單底部入口：兩行，管理入口是次要外框、高 56、兩行間距 ≥ 8px', () => {
+  assert.match(html, /class="pp-foot-row"[\s\S]*id="pp-add"[\s\S]*id="pp-manage"/);
+  assert.match(css, /\.pp-foot \{[^}]*flex-direction: column;[^}]*gap: 8px/);
+  assert.match(css, /\.pp-manage \{[^}]*min-height: 56px[^}]*border: 2px solid/);
+});
+
+// ---------- C4：純函式 ----------
+const item = (extra = {}) => ({
+  product: 'TEST-A100', lower: 1.8, upper: 2, timestamp: '2026-12-05T02:40:00.000Z', registrant: '測試員A',
+  disabled: false, invalid: false, history: [{ timestamp: '2026-12-05T02:40:00.000Z', lower: 1.8, upper: 2, registrant: '測試員A', status: '' }], ...extra,
+});
+const FIXED = uid('30000001');
+const fixedUuid = () => FIXED;
+
+test('C4 沒有修改按「儲存修改」→ 提示「尚未修改任何值」；有修改或重新啟用則不提示', () => {
+  const it = item();
+  assert.equal(C.saveBlockHint('update', it, { lower: '1.80', upper: '2.00' }), '尚未修改任何值');
+  assert.equal(C.saveBlockHint('update', it, { lower: '1.8', upper: '2' }), '尚未修改任何值');
+  assert.equal(C.saveBlockHint('update', it, { lower: '1.80', upper: '2.05' }), '');
+  assert.equal(C.saveBlockHint('update', it, { lower: '', upper: '2' }), ''); // 清空算改過，由驗證擋
+  assert.equal(C.saveBlockHint('enable', item({ disabled: true }), { lower: '1.80', upper: '2.00' }), '');
+  assert.equal(C.NO_CHANGE_HINT, '尚未修改任何值');
+});
+test('C4 儲存成功後狀態重設：新值、未存修改歸零、改過欄位清空、變更紀錄多一筆', () => {
+  const it = item();
+  const payload = { op: 'update', product: 'TEST-A100', registrant: '測試員B', lower: 1.8, upper: 2.05 };
+  const res = { ok: true, spec: { product: 'TEST-A100', lower: 1.8, upper: 2.05, timestamp: '2026-12-08T06:02:00.000Z', registrant: '測試員B' } };
+  const r = C.mgrDetailAfterSuccess(it, 'update', res, payload, fixedUuid);
+  assert.equal(r.layout, 'active');
+  assert.equal(r.item.upper, 2.05);
+  assert.equal(r.item.timestamp, '2026-12-08T06:02:00.000Z');
+  assert.deepEqual([r.draft.lower, r.draft.upper], ['1.80', '2.05']);
+  assert.equal(r.draft.requestId, fixedUuid());
+  assert.equal(r.dirty, false);
+  assert.deepEqual(C.specFieldChanges(r.item, r.draft), { lower: false, upper: false, any: false });
+  assert.equal(C.discardSummaryText(r.item, r.draft), '');
+  assert.equal(r.item.history.length, 2);
+  assert.equal(r.item.history[0].upper, 2.05);
+  assert.equal(r.item.history[0].registrant, '測試員B');
+  assert.equal(r.provisional, false);
+  assert.equal(r.toast, '已儲存 TEST-A100：1.80–2.05 mm');
+  assert.equal(it.upper, 2); // 不改原物件
+  assert.equal(it.history.length, 1);
+  // 回應沒帶 spec：用送出的值，但標為暫時（沒有時間戳記不能當 base）
+  const r2 = C.mgrDetailAfterSuccess(it, 'update', { ok: true }, payload, fixedUuid);
+  assert.equal(r2.item.upper, 2.05);
+  assert.equal(r2.provisional, true);
+  assert.equal(r2.dirty, false);
+});
+test('C4 停用／重新啟用成功後的版面狀態：原地換版面，規格不變、紀錄多一筆「停用」', () => {
+  const it = item();
+  const off = C.mgrDetailAfterSuccess(it, 'disable', { ok: true, spec: { product: 'TEST-A100', lower: 1.8, upper: 2, timestamp: '2026-12-08T06:05:00.000Z', registrant: '測試員B' } },
+    { op: 'disable', product: 'TEST-A100', registrant: '測試員B' }, fixedUuid);
+  assert.equal(off.layout, 'disabled');
+  assert.equal(off.item.disabled, true);
+  assert.deepEqual([off.item.lower, off.item.upper], [1.8, 2]);
+  assert.equal(off.item.history[0].status, '停用');
+  assert.equal(off.dirty, false);
+  assert.equal(off.toast, '已停用 TEST-A100');
+  const offNoSpec = C.mgrDetailAfterSuccess(it, 'disable', { ok: true }, { op: 'disable', product: 'TEST-A100', registrant: '測試員B' }, fixedUuid);
+  assert.deepEqual([offNoSpec.item.lower, offNoSpec.item.upper, offNoSpec.layout], [1.8, 2, 'disabled']);
+  const on = C.mgrDetailAfterSuccess(off.item, 'enable', { ok: true, spec: { product: 'TEST-A100', lower: 1.8, upper: 2, timestamp: '2026-12-08T06:10:00.000Z', registrant: '測試員B' } },
+    { op: 'enable', product: 'TEST-A100', registrant: '測試員B', lower: 1.8, upper: 2 }, fixedUuid);
+  assert.equal(on.layout, 'active');
+  assert.equal(on.item.disabled, false);
+  assert.equal(on.item.history.length, 3);
+  assert.equal(on.item.history[0].status, '');
+  assert.equal(on.toast, '已重新啟用 TEST-A100：1.80–2.00 mm');
+});
+test('C4 放棄修改面板列出未存的變更', () => {
+  const it = item();
+  assert.equal(C.discardSummaryText(it, { lower: '1.80', upper: '2.05' }), '上限 2.00 → 2.05 還沒儲存');
+  assert.equal(C.discardSummaryText(it, { lower: '1.70', upper: '2.05' }), '下限 1.80 → 1.70、上限 2.00 → 2.05 還沒儲存');
+  assert.equal(C.discardSummaryText(it, { lower: '1.80', upper: '2.00' }), '');
+});
+test('C4 新增畫面返回文字依來源：從品名選單進來「回填寫」、從管理清單進來「清單」', () => {
+  assert.equal(C.specBackText('form'), '‹ 回填寫');
+  assert.equal(C.specBackText('mgr'), '‹ 清單');
+  assert.equal(C.specBackText(undefined), '‹ 回填寫');
+  assert.equal(C.navInfo(C.navKey({ screen: 'spec', origin: 'mgr' })).backText, '‹ 清單');
+  assert.equal(C.navInfo(C.navKey({ screen: 'spec', origin: 'form' })).discardText, '放棄，回填寫');
+  assert.equal(C.navInfo(C.navKey({ screen: 'spec', origin: 'mgr' })).discardText, '放棄，回清單');
+  // app.js 進入新增畫面時記錄來源，導覽列依來源取表
+  assert.match(app, /origin: origin, \/\/ 'form'/);
+  assert.match(app, /if \(S\.screen === 'screen-spec' && S\.spec\) return \{ screen: 'spec', origin: S\.spec\.origin \};/);
+});
+test('C4 表單已選品名在管理畫面被修改 → 回填寫頁提示「○○ 規格已更新為 下限–上限」', () => {
+  assert.equal(C.specChangeNotice('TEST-A100', { lower: 1.8, upper: 2 }, { lower: 1.8, upper: 2.05 }), 'TEST-A100 規格已更新為 1.80–2.05');
+  assert.equal(C.specChangeNotice('TEST-A100', { lower: 1.8, upper: 2 }, { lower: 1.8, upper: 2 }), ''); // 沒變不提示
+  assert.equal(C.specChangeNotice('TEST-A100', null, { lower: 1.8, upper: 2.05 }), ''); // 進管理時沒選品名
+  assert.equal(C.specChangeNotice('TEST-A100', { lower: 1.8, upper: 2 }, null), ''); // 被停用：沿用 3.4 的提示
+  assert.equal(C.specChangeNotice('', { lower: 1.8, upper: 2 }, { lower: 1, upper: 3 }), '');
+  assert.equal(C.specChangeNotice('TEST-A100', { lower: 1.8, upper: 2 }, { lower: 2, upper: 1 }), ''); // 規格有誤不當成更新
+  assert.match(app, /Core\.specChangeNotice\(/);
+  assert.match(app, /function enterMgr[\s\S]*formSpecBefore/);
+});
+test('C4 連按返回保護：剛退回填寫頁的 0.7 秒內不算切換人員', () => {
+  assert.equal(C.BACK_GUARD_MS, 700);
+  assert.equal(C.navBackGuarded(1000, 1500), true);
+  assert.equal(C.navBackGuarded(1500, 1500), false);
+  assert.equal(C.navBackGuarded(2000, 1500), false);
+  assert.equal(C.navBackGuarded(1000, 0), false);
+  assert.equal(C.navBackGuarded('x', 1), false);
+});
+test('C4 成功後留在詳細頁：app.js 不再於成功後回清單；stale 留在原頁套用新值', () => {
+  assert.match(app, /closePanelByCode\(function \(\) \{ showDetailAfterSuccess\(m, op, payload, res, formToast\); \}\)/);
+  assert.ok(!/kind === 'ok'[\s\S]{0,900}closePanelByCode\(leaveDetailByCode\)/.test(app));
+  assert.match(app, /closePanelByCode\(function \(\) \{ handleStale\(m, payload\.product\); \}\)/);
+  assert.match(app, /function showDetailAfterSuccess[\s\S]*m\.fresh = true;[\s\S]*renderMgr\(\)/);
+  assert.match(css, /\.md-cur-box\.fresh \{ border: 4px solid #3A3E43/);
+  assert.match(css, /\.mgr-row\.fresh \{ box-shadow: inset 0 0 0 4px #3A3E43/);
+});
+
+// ---------- 部署後檢查（scripts/check-deploy.mjs） ----------
+const goodFetched = (over = {}) => {
+  const assets = { 'style.css': 'a{}', 'config.js': 'x=1', 'logic.js': 'l', 'core.js': 'c', 'app.js': 'p' };
+  const html = ['style.css', 'config.js', 'logic.js', 'core.js', 'app.js'].map((f) => `<x src="${f}?v=${sha10(assets[f])}">`).join('\n');
+  return { html, assets, sw: "var VERSION = 'abc123';\n", ...over };
+};
+const expectedOf = (fetched) => ({
+  hashes: Object.fromEntries(extractRefs(fetched.html).map((r) => [r.file, r.v])), version: 'abc123',
+});
+test('部署後檢查：extractRefs、swVersion', () => {
+  assert.deepEqual(extractRefs('<link href="style.css?v=0123abcd45"><script src="app.js?v=ff"></script><a href="x.html">'),
+    [{ file: 'style.css', v: '0123abcd45' }, { file: 'app.js', v: 'ff' }]);
+  assert.equal(swVersion("// c\nvar VERSION = 'v9';\r\n"), 'v9');
+  assert.equal(swVersion('nothing'), null);
+});
+test('部署後檢查：內容、hash、sw.js 版本都一致才通過', () => {
+  const f = goodFetched();
+  assert.deepEqual(compareDeploy(f, expectedOf(f)), []);
+  assert.deepEqual(compareDeploy({ ...f, assets: { ...f.assets, 'app.js': 'p\r\n'.replace('\r\n', '') } }, expectedOf(f)), []); // 換行差異不算
+});
+test('部署後檢查：資源內容被換掉、?v= 與 repo 不同、缺引用、sw.js 版本不同、下載不到，都會失敗', () => {
+  const f = goodFetched();
+  const exp = expectedOf(f);
+  assert.match(compareDeploy({ ...f, assets: { ...f.assets, 'core.js': 'OLD' } }, exp).join(), /core\.js 的內容 hash/);
+  assert.match(compareDeploy(f, { ...exp, hashes: { ...exp.hashes, 'app.js': '0000000000' } }).join(), /app\.js 的 \?v=.*與 repo/);
+  assert.match(compareDeploy({ ...f, html: f.html.replace(/.*core\.js.*\n/, '') }, exp).join(), /缺少 core\.js/);
+  assert.match(compareDeploy({ ...f, sw: "var VERSION = 'old';" }, exp).join(), /sw\.js VERSION/);
+  assert.match(compareDeploy({ ...f, sw: undefined }, exp).join(), /sw\.js 沒有下載到/);
+  const noAsset = { ...f, assets: { ...f.assets } };
+  delete noAsset.assets['logic.js'];
+  assert.match(compareDeploy(noAsset, exp).join(), /logic\.js 沒有下載到/);
+  assert.match(compareDeploy({ ...f, html: '' }, exp).join(), /沒有任何 \?v=/);
+});
+test('部署後檢查：fetchDeployed 以 index.html 的引用逐一下載（注入假的下載函式）', () => {
+  const calls = [];
+  const get = (u) => {
+    calls.push(u);
+    if (u.includes('index.html')) return '<script src="app.js?v=abc"></script>';
+    return 'body';
+  };
+  const r = fetchDeployed('https://example.invalid/site', get);
+  assert.equal(calls.length, 3);
+  assert.match(calls[0], /^https:\/\/example\.invalid\/site\/index\.html\?cb=\d+$/);
+  assert.match(calls[1], /^https:\/\/example\.invalid\/site\/app\.js\?v=abc&cb=\d+$/);
+  assert.match(calls[2], /sw\.js\?cb=/);
+  assert.equal(r.assets['app.js'], 'body');
+});
+test('部署後檢查：腳本只用 curl 與 node，沒有寫死網址', () => {
+  const src = read('scripts/check-deploy.mjs');
+  assert.match(src, /execFileSync\('curl'/);
+  assert.ok(!/https?:\/\/[a-z0-9.-]+\.(github\.io|com)/i.test(src));
+});
