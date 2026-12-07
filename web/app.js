@@ -2210,6 +2210,7 @@
     if (block !== '') {
       Object.assign(m, Core.correctErrorState(m.corr, block));
       renderCorrectConfirm();
+      $('mcf-err').scrollIntoView({ block: 'center', behavior: 'smooth' });
       return;
     }
     var payload = Core.buildCorrectPayload(m.corr, m.item, S.session.inspector);
@@ -2238,6 +2239,7 @@
     }
     Object.assign(m, Core.correctFailState(m.corr, kind, res));
     renderMgr();
+    $(m.corr.uncertain === true ? 'mcf-retry' : 'mcf-err').scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
   // 更正完成：退回清單、重新讀取，進入正確品名的詳細頁
