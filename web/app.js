@@ -38,7 +38,7 @@
     shown: false,
     spec: null, // 新增品名規格畫面的狀態（null ＝ 不在該畫面）
     mgr: null, // 3.4 期：品名規格管理畫面的狀態（null ＝ 不在該畫面；新增畫面從管理清單進入時仍保留）
-    nav: { pending: null, swallow: false, formGuardUntil: 0, backBusy: false }, // 程式自己退歷史後要接著做的事；前進鍵被退回時要吞掉的 popstate；退回填寫頁後的短時間內（高解析時間戳記）不把返回當成切換人員；返回鈕正在退一層
+    nav: { pending: null, swallow: false, formGuardUntil: 0, backBusy: false, backTimer: null }, // 程式自己退歷史後要接著做的事；前進鍵被退回時要吞掉的 popstate；退回填寫頁後的短時間內（高解析時間戳記）不把返回當成切換人員；返回鈕正在退一層
     formScrollY: 0,
     pendingToast: '',
     session: { inspector: '' }, // 3.3 期：目前登入人員（每次開頁都要重新登入，不跨頁面保存）
@@ -101,7 +101,8 @@
     var sending = (S.spec && S.screen === 'screen-spec' && S.spec.sending === true) || (S.mgr && S.screen === 'screen-mgr' && S.mgr.sending === true);
     if (Core.navBackBlocked({ busy: S.nav.backBusy, pending: S.nav.pending !== null, sending: sending })) return;
     S.nav.backBusy = true;
-    setTimeout(function () { S.nav.backBusy = false; }, LEAVE_FALLBACK_MS);
+    if (S.nav.backTimer !== null) clearTimeout(S.nav.backTimer); // 舊計時器不能提前清掉這一次的旗標
+    S.nav.backTimer = setTimeout(function () { S.nav.backBusy = false; S.nav.backTimer = null; }, LEAVE_FALLBACK_MS);
     history.back();
   }
 
@@ -130,9 +131,9 @@
     t.title = title;
     $('nav-machine').textContent = S.machine || '';
     $('nav-user').textContent = S.session.inspector;
-    var strip = Core.navOfflineStrip({ screen: st.screen, mode: st.mode, offline: st.screen === 'spec' && S.spec.offline });
-    $('nav-offline-mgr').hidden = strip !== 'mgr';
-    $('nav-offline-spec').hidden = strip !== 'spec';
+    var strip = Core.offlineStripState({ screen: st.screen, mode: st.mode, offline: st.screen === 'spec' && S.spec.offline });
+    $('nav-offline-mgr').hidden = strip.mgrHidden;
+    $('nav-offline-spec').hidden = strip.specHidden;
     var cur = st.screen === 'spec' ? S.spec : S.mgr;
     $('nav-back').disabled = Core.navBackDisabled({ sending: cur.sending });
     if (Core.navPanelInert({ screen: st.screen, confirming: cur.confirming, panel: cur.panel === undefined ? null : cur.panel })) nav.setAttribute('inert', '');
@@ -850,7 +851,7 @@
     S.spec = null;
     armFormGuard();
     if (origin === 'mgr' && S.mgr) {
-      S.mgr.highlight = saved;
+      Object.assign(S.mgr, Core.specExitMgrState(saved));
       showScreen('screen-mgr');
       renderMgr();
       loadMgrData(); // 可能剛新增或重新啟用了品名
@@ -915,7 +916,7 @@
       // 返回鍵（或滑動返回）在填寫頁：等同按「切換」
       S.formHist = false;
       if (S.switchOpen) { closeSwitchPanel(); pushFormState(); return; } // 面板開著再按返回＝取消
-      if (Core.navBackGuarded(typeof ev.timeStamp === 'number' && ev.timeStamp > 0 ? ev.timeStamp : navNow(), S.nav.formGuardUntil)) { pushFormState(); return; } // 剛從管理／新增畫面退回：連按返回不一路退到登入頁
+      if (Core.navBackGuarded(Core.eventTime(ev.timeStamp, navNow()), S.nav.formGuardUntil)) { pushFormState(); return; } // 剛從管理／新增畫面退回：連按返回不一路退到登入頁
       requestSwitch();
       return;
     }
@@ -1515,12 +1516,7 @@
   function showMgrList() {
     var m = S.mgr;
     if (!m) return;
-    m.view = 'list';
-    m.item = null;
-    m.draft = null;
-    m.panel = null;
-    m.sending = false;
-    m.uncertain = false;
+    Object.assign(m, Core.listViewState());
     m.actionToken++;
     renderMgr();
     window.scrollTo(0, m.listScrollY || 0);
@@ -1538,18 +1534,7 @@
       m.listScrollY = window.scrollY || 0;
       try { history.pushState({ screen: Core.MGR_DETAIL_SCREEN }, ''); } catch (e) { /* 不影響使用 */ }
     }
-    m.view = 'detail';
-    m.item = it;
-    m.draft = Core.newActionDraft(it);
-    m.serverErrors = {};
-    m.notice = '';
-    m.showAll = false;
-    m.uncertain = false;
-    m.sending = false;
-    m.panel = null;
-    m.hint = false;
-    m.fresh = false;
-    m.pendingSync = false;
+    Object.assign(m, Core.openDetailState(it));
     m.actionToken++;
     renderMgr();
     window.scrollTo(0, 0);
@@ -1702,7 +1687,7 @@
     var m = S.mgr;
     if (!m) return;
     m.panel = null;
-    if (m.pendingSync && !m.sending) applyFreshItem(m);
+    settlePendingSync(m);
     renderMgrPanel();
     applyMgrChrome();
     renderMgrDetailState();
@@ -1829,6 +1814,7 @@
       return;
     }
     m.uncertain = true; // 網路錯誤、逾時、伺服器錯誤：同一個 requestId 重送不會重複
+    settlePendingSync(m); // 儲存結束，沒有面板可關時在這裡套用延後的重讀結果
     renderMgrPanel();
     renderMgrDetailState();
     if (m.panel === null) $('md-retry-msg').scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -1838,9 +1824,9 @@
   function showDetailAfterSuccess(m, op, payload, res, formToast) {
     if (S.mgr !== m || m.view !== 'detail' || !m.item) return;
     var r = Core.mgrDetailAfterSuccess(m.item, op, res, payload);
-    var st = Core.detailStateAfterSuccess(r);
-    Object.assign(m, { item: st.item, draft: st.draft, serverErrors: st.serverErrors, notice: st.notice, showAll: st.showAll,
-      uncertain: st.uncertain, hint: st.hint, fresh: st.fresh });
+    Object.assign(m, Core.detailStateAfterSuccess(r));
+    var reload = m.reload === true;
+    m.reload = false;
     renderMgr();
     $('md-cur-box').scrollIntoView({ block: 'nearest' });
     showToast(op === 'disable' ? formToast : r.toast);
@@ -1849,30 +1835,27 @@
       m.fresh = false;
       $('md-cur-box').classList.remove('fresh');
     }, 2500);
-    if (st.reload) refreshDetailAfterLoad(m);
+    if (reload) refreshDetailAfterLoad(m);
   }
 
   // 重新讀取清單，把詳細頁的目前規格與變更紀錄換成後端的正式內容（使用者已輸入的內容保留）
   async function refreshDetailAfterLoad(m) {
     var ok = await loadMgrData();
     if (S.mgr !== m) return;
-    m.notice = Core.refreshNotice(m.notice, ok);
-    var act = Core.refreshApplyAction({ ok: ok, view: m.view, hasItem: !!m.item, panel: m.panel, sending: m.sending });
-    if (act === 'apply') applyFreshItem(m);
-    else if (act === 'defer') m.pendingSync = true; // 面板開著：不替換 m.item，關閉後再套用
-    else if (m.view === 'detail') renderMgrDetailState();
+    var fresh = ok && m.item && m.data !== null ? Core.findCatalogItem(m.data, m.item.product) : null;
+    var step = Core.refreshDetailStep(m, ok, fresh);
+    Object.assign(m, step);
+    if (m.view !== 'detail') return;
+    if (step.applied) renderMgrDetail(); else renderMgrDetailState();
   }
 
-  function applyFreshItem(m) {
-    m.pendingSync = false;
-    if (S.mgr !== m || m.view !== 'detail' || !m.item || m.data === null) return;
-    var it = Core.findCatalogItem(m.data, m.item.product);
-    if (!it) return;
-    var keepDraft = Core.specFieldChanges(m.item, m.draft).any;
-    m.item = it;
-    if (!keepDraft) m.draft = Core.newActionDraft(it);
-    m.notice = Core.refreshNotice(m.notice, true);
-    renderMgrDetail();
+  // 延後的套用到期（面板關了、儲存結束）：以目前清單的內容換上
+  function settlePendingSync(m) {
+    if (!Core.pendingSyncDue(m)) return;
+    var fresh = m.item && m.data !== null ? Core.findCatalogItem(m.data, m.item.product) : null;
+    var r = Core.applyFreshItemState(m, fresh);
+    Object.assign(m, r);
+    if (r.applied) renderMgrDetail();
   }
 
   // 規格已被別人更新：重新讀取，停在同一品名的詳細頁（用新值）

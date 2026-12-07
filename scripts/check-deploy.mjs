@@ -81,10 +81,17 @@ export async function run(url, opts = {}) {
   return 1;
 }
 
-async function main() {
-  const [url, intervalSec = '15', maxTries = '12'] = process.argv.slice(2);
-  if (!url) { console.error('用法：node scripts/check-deploy.mjs <正式網址>'); process.exit(2); }
-  process.exit(await run(url, { retries: Number(maxTries), intervalSec: Number(intervalSec) }));
+// 解析命令列：<網址> [重試間隔秒數] [最多重試次數]
+export function parseArgs(argv) {
+  const [url, intervalSec = '15', maxTries = '12'] = argv;
+  return { url, intervalSec: Number(intervalSec), retries: Number(maxTries) };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+// 回傳結果碼（0 通過、1 失敗、2 用法錯誤）。runFn 可注入（測試用）
+export async function main(argv, runFn = run) {
+  const a = parseArgs(argv);
+  if (!a.url) { console.error('用法：node scripts/check-deploy.mjs <正式網址>'); return 2; }
+  return runFn(a.url, { retries: a.retries, intervalSec: a.intervalSec });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exit(await main(process.argv.slice(2)));

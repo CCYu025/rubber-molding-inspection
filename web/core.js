@@ -1536,6 +1536,69 @@
     return origin === 'mgr' && typeof product === 'string' ? Logic.normalizeText(product) : '';
   }
 
+  // ---------- 3.5 期（L2 第二輪）：重讀、開詳細頁、離線列、時基，決策都在這裡，app 只套用回傳值 ----------
+  // 事件時間：popstate 的 ev.timeStamp 若和 performance.now 同基準（小於 1e11 ms）才採用，否則用 nowPerf
+  function eventTime(evTs, nowPerf) {
+    return typeof evTs === 'number' && evTs > 0 && evTs < 1e11 ? evTs : nowPerf;
+  }
+
+  // 把詳細頁換成後端的正式內容。m：{ item, draft, notice }；fresh：重讀後的項目（找不到為 null）。
+  // 使用者已輸入的內容（draft 與 item 不同）保留；回傳要套到管理狀態的欄位
+  function applyFreshItemState(m, fresh, uuidFn) {
+    if (!isObject(m) || !isObject(fresh) || !isObject(m.item)) return { pendingSync: false, applied: false };
+    var keep = specFieldChanges(m.item, m.draft).any;
+    return {
+      item: fresh,
+      draft: keep ? m.draft : newActionDraft(fresh, uuidFn),
+      notice: refreshNotice(typeof m.notice === 'string' ? m.notice : '', true),
+      pendingSync: false,
+      applied: true
+    };
+  }
+
+  // 重讀完成後的下一步。m：{ view, item, draft, panel, sending, notice, pendingSync }。
+  // 回傳要套到管理狀態的欄位 { notice, pendingSync, item?, draft?, applied }
+  function refreshDetailStep(m, ok, fresh, uuidFn) {
+    var st = isObject(m) ? m : {};
+    var notice = refreshNotice(typeof st.notice === 'string' ? st.notice : '', ok);
+    var act = refreshApplyAction({ ok: ok, view: st.view, hasItem: isObject(st.item), panel: st.panel, sending: st.sending });
+    if (act === 'apply') {
+      var r = applyFreshItemState(Object.assign({}, st, { notice: notice }), fresh, uuidFn);
+      return Object.assign({ notice: notice }, r);
+    }
+    return { notice: notice, pendingSync: act === 'defer' ? true : st.pendingSync === true, applied: false };
+  }
+
+  // 延後的套用到期了嗎：旗標已設、沒有面板開著、沒有儲存中
+  function pendingSyncDue(m) {
+    var st = isObject(m) ? m : {};
+    return st.pendingSync === true && st.sending !== true && (st.panel === null || st.panel === undefined || st.panel === false);
+  }
+
+  // 開詳細頁（點清單一列、stale 重新讀取）時的狀態：全部重設，包含延後套用的旗標
+  function openDetailState(item, uuidFn) {
+    return {
+      view: 'detail', item: item, draft: newActionDraft(item, uuidFn), serverErrors: {}, notice: '', showAll: false,
+      uncertain: false, sending: false, panel: null, hint: false, fresh: false, pendingSync: false
+    };
+  }
+
+  // 回清單時的狀態重設
+  function listViewState() {
+    return { view: 'list', item: null, draft: null, panel: null, sending: false, uncertain: false, hint: false, fresh: false, pendingSync: false };
+  }
+
+  // 導覽列下方兩條離線狀態列的 hidden 值
+  function offlineStripState(s) {
+    var strip = navOfflineStrip(s);
+    return { mgrHidden: strip !== 'mgr', specHidden: strip !== 'spec' };
+  }
+
+  // 新增畫面離開、回到管理清單時要套上的狀態
+  function specExitMgrState(saved) {
+    return { highlight: typeof saved === 'string' ? saved : '' };
+  }
+
   // 從別處修改（停用）後，新增畫面也要知道品名是否已停用：合併 init.specs 與完整清單（清單優先）
   function specsWithCatalog(initSpecs, catalog) {
     var map = specsMap(initSpecs);
@@ -1686,6 +1749,14 @@
     refreshNotice: refreshNotice,
     refreshApplyAction: refreshApplyAction,
     detailStateAfterSuccess: detailStateAfterSuccess,
-    highlightAfterSpecSave: highlightAfterSpecSave
+    highlightAfterSpecSave: highlightAfterSpecSave,
+    eventTime: eventTime,
+    applyFreshItemState: applyFreshItemState,
+    refreshDetailStep: refreshDetailStep,
+    pendingSyncDue: pendingSyncDue,
+    openDetailState: openDetailState,
+    listViewState: listViewState,
+    offlineStripState: offlineStripState,
+    specExitMgrState: specExitMgrState
   };
 });
