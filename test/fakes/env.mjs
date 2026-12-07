@@ -8,6 +8,14 @@ import { FakeSheet, FakeSpreadsheet, createFakeGlobals } from './google.mjs';
 
 const gasDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../gas');
 
+// 3.2 期之後的「檢查紀錄」標題（21 欄）；舊版 18 欄標題供搬移測試用
+export const NEW_HEADERS = ['紀錄ID', '伺服器時間', '機台', '檢查人員', '檢驗類別', '模號', '品名',
+  '上模溫度', '下模溫度1', '下模溫度2', '下模溫度3', '厚度最小值', '厚度最大值',
+  '厚度下限', '厚度上限', '規格時間戳記', '外觀檢查', '判定', '異常內容', '改善處置措施', '用戶端時間'];
+export const OLD_HEADERS = ['紀錄ID', '伺服器時間', '機台', '檢查人員', '檢驗類別', '模號', '品名',
+  '上模溫度', '下模溫度', '產品厚度', '厚度下限', '厚度上限', '規格時間戳記',
+  '外觀檢查', '判定', '異常內容', '改善處置措施', '用戶端時間'];
+
 export const TEST_SPEC_ID = 'TEST_SPEC_SHEET';
 export const uid = (a = '123e4567', v = '42d3') => [a, 'e89b', v, 'a456', '426614174000'].join('-');
 export const GOOD_ID = uid();
@@ -21,7 +29,7 @@ export function loadGas(globals) {
 
 // 建立完整測試環境（機台 H2、G1；人員甲／乙（乙停用）；兩個品名）
 export function makeEnv(overrides = {}) {
-  const records = new FakeSheet('檢查紀錄', [overrides.recordHeaders || ['紀錄ID']]);
+  const records = new FakeSheet('檢查紀錄', [overrides.recordHeaders || NEW_HEADERS]);
   const machines = new FakeSheet('機台清單', [['機台號碼', '區域'], ['H2', ''], ['G1', ''], [61, '']]);
   const people = new FakeSheet('人員', [['姓名', '啟用'], ['測試甲', 'Y'], ['測試乙', 'N'], ['測試丙', 'y']]);
   const active = new FakeSpreadsheet([records, machines, people]);
@@ -55,8 +63,11 @@ export function goodInput(extra = {}) {
     product: 'abc-1',
     mold: 'twg-10g5by11-6',
     tempUpper: '150',
-    tempLower: '148.5',
-    thickness: '1.80',
+    tempLower1: '148.5',
+    tempLower2: '149',
+    tempLower3: '150.5',
+    thicknessMin: '1.80',
+    thicknessMax: '1.90',
     defects: ['塞孔', '針孔拉傷'],
     judgment: 'OK',
     abnormal: '',

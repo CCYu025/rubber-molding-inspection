@@ -12,15 +12,20 @@ const ctx = () => ({
 });
 const input = (extra = {}) => ({
   recordId: UUID, machine: 'H2', inspector: '測試甲', category: '巡檢', product: 'ABC-1',
-  mold: 'M1', tempUpper: '150', tempLower: '148', thickness: '1.8', defects: [], judgment: 'OK',
+  mold: 'M1', tempUpper: '150', tempLower1: '148', tempLower2: '149', tempLower3: '150.5',
+  thicknessMin: '1.8', thicknessMax: '1.9', defects: [], judgment: 'OK',
   clientTime: '2026-12-04T09:30:00+08:00', ...extra,
 });
 const fieldsOf = (r) => r.errors.map((e) => e.field);
 
-test('常數：21 項外觀、18 欄標題', () => {
+test('常數：21 項外觀、21 欄標題', () => {
   assert.equal(L.DEFECTS.length, 21);
   assert.equal(new Set(L.DEFECTS).size, 21);
-  assert.equal(L.RECORD_HEADERS.length, 18);
+  assert.equal(L.RECORD_HEADERS.length, 21);
+  assert.deepEqual(L.RECORD_HEADERS.slice(7, 15), ['上模溫度', '下模溫度1', '下模溫度2', '下模溫度3', '厚度最小值', '厚度最大值', '厚度下限', '厚度上限']);
+  assert.equal(L.COL.judgment, 17);
+  assert.equal(L.COL.serverTime, 1);
+  assert.deepEqual(L.textColumns(), [1, 3, 4, 5, 6, 7, 17, 18, 19, 20, 21]);
   assert.deepEqual(L.CATEGORIES, ['首模', '巡檢']);
   assert.deepEqual(L.JUDGMENTS, ['OK', 'NG']);
   assert.equal(L.MAX_TEXT, 500);
@@ -153,7 +158,9 @@ test('validateSubmission：完整合法輸入', () => {
   assert.equal(r.ok, true);
   assert.deepEqual(r.errors, []);
   assert.equal(r.value.product, 'ABC-1');
-  assert.equal(r.value.thickness, 1.8);
+  assert.equal(r.value.thicknessMin, 1.8);
+  assert.equal(r.value.thicknessMax, 1.9);
+  assert.equal(r.value.tempLower2, 149);
   assert.deepEqual(r.value.defects, ['針孔拉傷', '塞孔']); // 依 DEFECTS 順序
 });
 test('A4：品名不在規格 → 拒絕', () => {
@@ -179,22 +186,22 @@ test('A4：品名為 constructor / __proto__ 不可繞過', () => {
 test('A5：必填未填 → 錯誤指出欄位', () => {
   const r = L.validateSubmission({}, ctx());
   assert.equal(r.ok, false);
-  for (const f of ['recordId', 'machine', 'inspector', 'category', 'product', 'mold', 'tempUpper', 'tempLower', 'thickness', 'judgment', 'clientTime']) {
+  for (const f of ['recordId', 'machine', 'inspector', 'category', 'product', 'mold', 'tempUpper', 'tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax', 'judgment', 'clientTime']) {
     assert.ok(fieldsOf(r).includes(f), f);
   }
   assert.ok(r.errors.every((e) => /[一-鿿]/.test(e.message)));
 });
 test('A5：數字欄非數字 → 錯誤', () => {
-  for (const f of ['tempUpper', 'tempLower', 'thickness']) {
+  for (const f of ['tempUpper', 'tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax']) {
     for (const bad of ['abc', '', '1e3', NaN, null]) {
       assert.deepEqual(fieldsOf(L.validateSubmission(input({ [f]: bad }), ctx())), [f], f + String(bad));
     }
   }
 });
 test('A5：厚度須 > 0；溫度可為 0 或負', () => {
-  assert.deepEqual(fieldsOf(L.validateSubmission(input({ thickness: 0 }), ctx())), ['thickness']);
-  assert.deepEqual(fieldsOf(L.validateSubmission(input({ thickness: '-1' }), ctx())), ['thickness']);
-  assert.equal(L.validateSubmission(input({ tempUpper: 0, tempLower: '-3' }), ctx()).ok, true);
+  assert.deepEqual(fieldsOf(L.validateSubmission(input({ thicknessMin: 0 }), ctx())), ['thicknessMin']);
+  assert.deepEqual(fieldsOf(L.validateSubmission(input({ thicknessMax: '-1' }), ctx())), ['thicknessMax']);
+  assert.equal(L.validateSubmission(input({ tempUpper: 0, tempLower1: '-3', tempLower2: 0, tempLower3: '-0.5' }), ctx()).ok, true);
 });
 test('A5：各必填檢查獨立（recordId、category、judgment、mold、clientTime）', () => {
   assert.deepEqual(fieldsOf(L.validateSubmission(input({ recordId: 'abc' }), ctx())), ['recordId']);
@@ -245,26 +252,26 @@ test('A7/A10：buildRecordRow 欄位順序、外觀以「、」連接、含規�
   const t = new Date('2026-12-04T02:00:00Z');
   const row = L.buildRecordRow(v, spec, t);
   assert.equal(row.length, L.RECORD_HEADERS.length);
-  assert.deepEqual(row, [UUID, t, 'H2', '測試甲', '巡檢', 'M1', 'ABC-1', 150, 148, 1.8, 1.5, 2,
+  assert.deepEqual(row, [UUID, t, 'H2', '測試甲', '巡檢', 'M1', 'ABC-1', 150, 148, 149, 150.5, 1.8, 1.9, 1.5, 2,
     new Date('2026-12-01T00:00:00.000Z'), '針孔拉傷、塞孔', 'OK', '有', '無', '2026-12-04 09:30:00']);
 });
 test('A7：buildRecordRow 無外觀 → 空字串', () => {
   const v = L.validateSubmission(input(), ctx()).value;
-  assert.equal(L.buildRecordRow(v, spec, new Date())[13], '');
+  assert.equal(L.buildRecordRow(v, spec, new Date())[16], '');
 });
 test('公式注入：以 = + - @ 開頭的字串加 \'', () => {
   const v = L.validateSubmission(input({ mold: '=HYPERLINK("http://x")', abnormal: '+1', measure: '-2', }), ctx()).value;
   const row = L.buildRecordRow(v, spec, new Date());
   assert.equal(row[5], "'=HYPERLINK(\"HTTP://X\")"); // 模號已正規化為大寫
-  assert.equal(row[15], "'+1");
-  assert.equal(row[16], "'-2");
+  assert.equal(row[18], "'+1");
+  assert.equal(row[19], "'-2");
   const v2 = L.validateSubmission(input({ abnormal: '@SUM(1)' }), ctx()).value;
-  assert.equal(L.buildRecordRow(v2, spec, new Date())[15], "'@SUM(1)");
+  assert.equal(L.buildRecordRow(v2, spec, new Date())[18], "'@SUM(1)");
 });
 test('公式注入：一般文字與數字不加 \'，負數保持數字', () => {
-  const v = L.validateSubmission(input({ abnormal: 'a=b', tempLower: '-5' }), ctx()).value;
+  const v = L.validateSubmission(input({ abnormal: 'a=b', tempLower1: '-5' }), ctx()).value;
   const row = L.buildRecordRow(v, spec, new Date());
-  assert.equal(row[15], 'a=b');
+  assert.equal(row[18], 'a=b');
   assert.equal(row[8], -5);
 });
 
@@ -325,8 +332,8 @@ test('A3：模號中間的全形空白轉半形空白', () => {
 test('buildRecordRow：規格時間戳記 ISO 字串轉為 Date', () => {
   const v = L.validateSubmission(input(), ctx()).value;
   const row = L.buildRecordRow(v, { lower: 1, upper: 2, timestamp: '2026-12-03T01:00:00.000Z' }, new Date());
-  assert.equal(Object.prototype.toString.call(row[12]), '[object Date]');
-  assert.equal(row[12].toISOString(), '2026-12-03T01:00:00.000Z');
+  assert.equal(Object.prototype.toString.call(row[15]), '[object Date]');
+  assert.equal(row[15].toISOString(), '2026-12-03T01:00:00.000Z');
 });
 
 test('latestSpecs：zh-TW 日期與上午／下午之間接受任何空白（含 U+00A0、U+202F）與前後空白', () => {
@@ -343,9 +350,9 @@ test('latestSpecs：zh-TW 日期與上午／下午之間接受任何空白（含
 const NOW_MS = Date.parse('2026-12-05T02:00:00Z');
 const recRow = (over = {}) => {
   const o = { ageMs: 3 * 60000, machine: 'H2', inspector: '測試甲', category: '巡檢', mold: 'M1', product: 'ABC-1', judgment: 'OK', time: undefined, ...over };
-  const row = new Array(18).fill('');
+  const row = new Array(21).fill('');
   row[1] = o.time !== undefined ? o.time : new Date(NOW_MS - o.ageMs);
-  row[2] = o.machine; row[3] = o.inspector; row[4] = o.category; row[5] = o.mold; row[6] = o.product; row[14] = o.judgment;
+  row[2] = o.machine; row[3] = o.inspector; row[4] = o.category; row[5] = o.mold; row[6] = o.product; row[17] = o.judgment;
   return row;
 };
 const FR = (rows, m = 'H2') => L.findRecent(rows, m, NOW_MS, L.RECENT_MINUTES);
@@ -434,8 +441,8 @@ test('clientTimeText：無法解析或非字串回原值', () => {
 test('buildRecordRow：最後一欄是台灣時間文字，不是 ISO', () => {
   const v = L.validateSubmission(input({ clientTime: '2026-12-05T01:42:22.118Z' }), ctx()).value;
   const row = L.buildRecordRow(v, spec, new Date());
-  assert.equal(row[17], '2026-12-05 09:42:22');
-  assert.ok(!/Z$/.test(row[17]));
+  assert.equal(row[20], '2026-12-05 09:42:22');
+  assert.ok(!/Z$/.test(row[20]));
 });
 test('validateSubmission：clientTime 仍要求 ISO 8601', () => {
   assert.deepEqual(fieldsOf(L.validateSubmission(input({ clientTime: '2026-12-05 09:42:22' }), ctx())), ['clientTime']);
@@ -602,7 +609,7 @@ test('naturalCompare：前導 0、全形數字、多段數字、非字串', () =
 });
 
 function rpRow(over = {}) {
-  const row = new Array(18).fill('');
+  const row = new Array(21).fill('');
   row[1] = over.time === undefined ? new Date('2026-12-05T01:00:00Z') : over.time;
   row[2] = over.machine === undefined ? 'H2' : over.machine;
   row[6] = over.product === undefined ? 'ABC-1' : over.product;
@@ -637,4 +644,129 @@ test('recentProducts：空資料、壞列、無效時間、空品名、無效機
   assert.deepEqual(L.recentProducts([rpRow()], '???', 3), []);
   assert.deepEqual(L.recentProducts([rpRow()], 'H2', 0), []);
   assert.deepEqual(L.recentProducts([rpRow({ product: "'=1+1" })], 'H2', 3).map((x) => x.product), ['=1+1']);
+});
+
+// ---------- 3.2 期：下模溫度 3 點、厚度最小值／最大值 ----------
+const V = (extra) => L.validateSubmission(input(extra), ctx());
+const msgOf = (r, f) => (r.errors.find((e) => e.field === f) || {}).message;
+
+test('3.2 下模溫度 1/2/3：各自必填，錯誤鍵為各自欄位名（缺任何一點都不能通過）', () => {
+  for (const f of ['tempLower1', 'tempLower2', 'tempLower3']) {
+    for (const bad of [undefined, '', null, 'abc']) {
+      const r = V({ [f]: bad });
+      assert.equal(r.ok, false, f + String(bad));
+      assert.deepEqual(fieldsOf(r), [f]);
+    }
+  }
+  assert.deepEqual(fieldsOf(V({ tempLower1: '', tempLower2: '', tempLower3: '' })), ['tempLower1', 'tempLower2', 'tempLower3']);
+});
+test('3.2 下模溫度：數字規則同上模（0、負數、全形、小數可）', () => {
+  const r = V({ tempLower1: '０', tempLower2: '-3', tempLower3: '150.25' });
+  assert.equal(r.ok, true);
+  assert.deepEqual([r.value.tempLower1, r.value.tempLower2, r.value.tempLower3], [0, -3, 150.25]);
+});
+test('3.2 厚度：邊界 0、負數、50、50.001', () => {
+  assert.deepEqual(fieldsOf(V({ thicknessMin: 0 })), ['thicknessMin']);
+  assert.deepEqual(fieldsOf(V({ thicknessMin: '-1' })), ['thicknessMin']);
+  assert.deepEqual(fieldsOf(V({ thicknessMax: 0 })), ['thicknessMax']);
+  assert.equal(V({ thicknessMin: 50, thicknessMax: 50 }).ok, true);
+  const over = V({ thicknessMin: 1, thicknessMax: '50.001' });
+  assert.deepEqual(fieldsOf(over), ['thicknessMax']);
+  assert.equal(msgOf(over, 'thicknessMax'), '厚度不得超過 50 mm，請確認小數點');
+  const overMin = V({ thicknessMin: '60', thicknessMax: '61' });
+  assert.deepEqual(fieldsOf(overMin).sort(), ['thicknessMax', 'thicknessMin']);
+  assert.equal(msgOf(overMin, 'thicknessMin'), '厚度不得超過 50 mm，請確認小數點');
+});
+test('3.2 厚度：小數位數最多 3 位（最小值與最大值都檢查）', () => {
+  assert.equal(V({ thicknessMin: '1.234', thicknessMax: '1.235' }).ok, true);
+  assert.deepEqual(fieldsOf(V({ thicknessMin: '1.2345' })), ['thicknessMin']);
+  assert.deepEqual(fieldsOf(V({ thicknessMax: '1.9999' })), ['thicknessMax']);
+});
+test('3.2 厚度：最小值 ≤ 最大值（相等可；大於時錯誤鍵為 thicknessMax）', () => {
+  assert.equal(V({ thicknessMin: '1.8', thicknessMax: '1.8' }).ok, true);
+  const r = V({ thicknessMin: '2.0', thicknessMax: '1.9' });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.errors, [{ field: 'thicknessMax', message: '最小值不能大於最大值' }]);
+  assert.equal(L.MIN_GT_MAX_MESSAGE, '最小值不能大於最大值');
+});
+test('3.2 厚度：min、max 任一缺少只報缺的那一格，不另報大小關係', () => {
+  assert.deepEqual(fieldsOf(V({ thicknessMin: '' })), ['thicknessMin']);
+  assert.deepEqual(fieldsOf(V({ thicknessMax: undefined })), ['thicknessMax']);
+});
+test('3.2 新格式 payload 的 value 與 buildRecordRow：長度 21、順序正確、不含舊鍵', () => {
+  const r = V();
+  assert.equal(r.value.tempLower, undefined);
+  assert.equal(r.value.thickness, undefined);
+  const row = L.buildRecordRow(r.value, spec, new Date('2026-12-04T02:00:00Z'));
+  assert.equal(row.length, 21);
+  assert.deepEqual(row.slice(7, 15), [150, 148, 149, 150.5, 1.8, 1.9, 1.5, 2]);
+});
+
+// 舊格式相容
+const legacyInput = (extra = {}) => {
+  const o = input({ tempLower: '148', thickness: '1.8', ...extra });
+  for (const k of ['tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax']) delete o[k];
+  return o;
+};
+test('3.2 舊格式（5 個新鍵都不存在）：tempLower → 下模溫度1、thickness → 厚度最小值，其餘留空，不捏造最大值', () => {
+  const r = L.validateSubmission(legacyInput(), ctx());
+  assert.equal(r.ok, true);
+  assert.equal(r.value.tempLower1, 148);
+  assert.equal(r.value.thicknessMin, 1.8);
+  assert.equal(r.value.thicknessMax, undefined);
+  assert.equal(r.value.tempLower2, undefined);
+  const row = L.buildRecordRow(r.value, spec, new Date());
+  assert.equal(row.length, 21);
+  assert.deepEqual(row.slice(7, 15), [150, 148, '', '', 1.8, '', 1.5, 2]);
+});
+test('3.2 舊格式只有 tempLower 或只有 thickness 也算舊格式（缺的那個報舊鍵錯誤）', () => {
+  const a = legacyInput(); delete a.thickness;
+  assert.deepEqual(fieldsOf(L.validateSubmission(a, ctx())), ['thickness']);
+  const b = legacyInput(); delete b.tempLower;
+  assert.deepEqual(fieldsOf(L.validateSubmission(b, ctx())), ['tempLower']);
+});
+test('3.2 舊格式仍驗證原規則：數字、厚度 > 0；不套用 ≤50、小數位數、min/max', () => {
+  assert.deepEqual(fieldsOf(L.validateSubmission(legacyInput({ tempLower: 'x' }), ctx())), ['tempLower']);
+  assert.deepEqual(fieldsOf(L.validateSubmission(legacyInput({ thickness: 0 }), ctx())), ['thickness']);
+  assert.deepEqual(fieldsOf(L.validateSubmission(legacyInput({ thickness: '-2' }), ctx())), ['thickness']);
+  assert.equal(L.validateSubmission(legacyInput({ thickness: '60.12345' }), ctx()).ok, true);
+});
+test('3.2 新舊混雜（有任何新欄位）：以新格式驗證，舊鍵忽略', () => {
+  for (const k of ['tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax']) {
+    const o = legacyInput();
+    o[k] = k.startsWith('temp') ? '150' : '1.8';
+    const r = L.validateSubmission(o, ctx());
+    assert.equal(r.ok, false, k);
+    assert.ok(!fieldsOf(r).includes('tempLower') && !fieldsOf(r).includes('thickness'), k);
+    assert.ok(fieldsOf(r).length >= 4, k); // 其餘新欄位都缺
+  }
+  const full = input({ tempLower: 'abc', thickness: '-9' }); // 新欄位齊全、舊鍵是垃圾 → 忽略
+  assert.equal(L.validateSubmission(full, ctx()).ok, true);
+});
+test('3.2 完全沒有新舊任一欄位 → 以新格式驗證（5 個欄位都報缺）', () => {
+  const o = input();
+  for (const k of ['tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax']) delete o[k];
+  assert.deepEqual(fieldsOf(L.validateSubmission(o, ctx())), ['tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax']);
+});
+
+// 欄位索引由標題推導
+test('3.2 findRecent／recentProducts：用新版列資料，判定等欄位讀對（不依賴寫死欄號）', () => {
+  const row = new Array(21).fill('');
+  row[1] = new Date(NOW_MS - 60000);
+  row[2] = 'H2'; row[3] = '測試甲'; row[4] = '首模'; row[5] = 'M9'; row[6] = 'ABC-1';
+  row[13] = 1.5; row[14] = 2.1; // 厚度下限／上限：舊版 r[14] 是判定，不可誤讀
+  row[17] = 'NG';
+  const r = FR([row]);
+  assert.equal(r.length, 1);
+  assert.deepEqual(r[0], { minutesAgo: 1, category: '首模', inspector: '測試甲', mold: 'M9', product: 'ABC-1', judgment: 'NG' });
+  const rp = L.recentProducts([row], 'H2', 3);
+  assert.equal(rp[0].product, 'ABC-1');
+});
+test('3.2 COL 與 textColumns 完全由標題推導', () => {
+  for (const [k, name] of [['recordId', '紀錄ID'], ['serverTime', '伺服器時間'], ['machine', '機台'], ['inspector', '檢查人員'],
+    ['category', '檢驗類別'], ['mold', '模號'], ['product', '品名'], ['judgment', '判定']]) {
+    assert.equal(L.RECORD_HEADERS[L.COL[k]], name);
+  }
+  assert.deepEqual(L.textColumns().map((c) => L.RECORD_HEADERS[c - 1]), L.TEXT_COLUMN_NAMES);
+  assert.deepEqual(L.TEXT_COLUMN_NAMES, ['紀錄ID', '機台', '檢查人員', '檢驗類別', '模號', '品名', '外觀檢查', '判定', '異常內容', '改善處置措施', '用戶端時間']);
 });

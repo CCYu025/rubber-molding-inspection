@@ -40,6 +40,21 @@ export class FakeSheet {
   insertColumnsAfter(pos, n) {
     this.touch_('insertColumnsAfter', true);
     this.maxCols += n;
+    this.insertedColumns = (this.insertedColumns || []).concat([[pos, n]]); // 記錄插欄動作，供測試檢查
+    // 和真實行為一致：pos 之後的資料往右位移，新欄為空白；欄格式跟著位移
+    for (const r of this.rows) {
+      if (r.length > pos) r.splice(pos, 0, ...new Array(n).fill(''));
+    }
+    const shift = (map, keyOf, build) => {
+      const out = {};
+      for (const k of Object.keys(map)) {
+        const [row, col] = keyOf(k);
+        out[build(row, col > pos ? col + n : col)] = map[k];
+      }
+      return out;
+    };
+    this.numberFormats = shift(this.numberFormats, (k) => [null, Number(k)], (_r, c) => String(c));
+    this.cellFormats = shift(this.cellFormats, (k) => k.split(',').map(Number), (r, c) => r + ',' + c);
   }
   hideSheet() { this.touch_('hideSheet', true); this.hidden = true; }
   isSheetHidden() { return this.hidden; }

@@ -101,7 +101,21 @@ a { color: var(--text); text-decoration: underline; }
 select.ctl { appearance: auto; }
 .ctl-area { height: auto; min-height: 96px; padding: 10px 12px; resize: vertical; line-height: 1.4; }
 .ctl-temp { height: 64px; text-align: center; font-size: 26px; min-width: 0; }
-.ctl-thick { height: 80px; font-size: 44px; text-align: center; }
+.ctl-thick { height: 80px; font-size: 36px; text-align: center; min-width: 0; }
+.field-group { margin: 0 0 18px; min-width: 0; }
+.field-group:last-child { margin-bottom: 0; }
+.field-group > .lbl { margin: 0 0 6px; }
+.lbl-note { font-size: 13px; color: var(--text2); }
+.lbl-sm { font-size: 14px; color: var(--text2); }
+.temp-pt { margin: 0 0 6px; }
+.temp-row { display: flex; align-items: stretch; gap: 6px; }
+.temp-row .step { flex: 1 1 auto; min-width: 0; }
+.pt {
+  flex: 0 0 26px; width: 26px; display: flex; align-items: center; justify-content: center;
+  background: var(--bar, #3A3E43); color: #fff; border-radius: 4px; font-size: 16px; font-weight: 700;
+}
+.thick-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.thick-pair .field { margin: 0; }
 
 /* 錯誤 */
 .err { color: var(--ng); font-size: 14px; font-weight: 700; margin: 6px 0 0; overflow-wrap: anywhere; }

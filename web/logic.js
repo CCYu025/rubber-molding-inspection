@@ -24,9 +24,41 @@
   ];
   var RECORD_HEADERS = [
     '紀錄ID', '伺服器時間', '機台', '檢查人員', '檢驗類別', '模號', '品名',
+    '上模溫度', '下模溫度1', '下模溫度2', '下模溫度3', '厚度最小值', '厚度最大值',
+    '厚度下限', '厚度上限', '規格時間戳記',
+    '外觀檢查', '判定', '異常內容', '改善處置措施', '用戶端時間'
+  ];
+  // 3.1 期以前的舊版標題（18 欄）。只供 migrateRecords32 辨識舊版試算表。
+  var LEGACY_RECORD_HEADERS_32 = [
+    '紀錄ID', '伺服器時間', '機台', '檢查人員', '檢驗類別', '模號', '品名',
     '上模溫度', '下模溫度', '產品厚度', '厚度下限', '厚度上限', '規格時間戳記',
     '外觀檢查', '判定', '異常內容', '改善處置措施', '用戶端時間'
   ];
+  // 欄位索引（0 起算）一律由標題名稱推導，不寫死欄號
+  var COL = {
+    recordId: RECORD_HEADERS.indexOf('紀錄ID'),
+    serverTime: RECORD_HEADERS.indexOf('伺服器時間'),
+    machine: RECORD_HEADERS.indexOf('機台'),
+    inspector: RECORD_HEADERS.indexOf('檢查人員'),
+    category: RECORD_HEADERS.indexOf('檢驗類別'),
+    mold: RECORD_HEADERS.indexOf('模號'),
+    product: RECORD_HEADERS.indexOf('品名'),
+    judgment: RECORD_HEADERS.indexOf('判定')
+  };
+  // 文字欄（純文字格式）的標題
+  var TEXT_COLUMN_NAMES = [
+    '紀錄ID', '機台', '檢查人員', '檢驗類別', '模號', '品名', '外觀檢查', '判定',
+    '異常內容', '改善處置措施', '用戶端時間'
+  ];
+  // 文字欄的欄號（1 起算），由標題推導
+  function textColumns() {
+    return TEXT_COLUMN_NAMES.map(function (n) { return RECORD_HEADERS.indexOf(n) + 1; });
+  }
+  function sameHeaders(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
   var MAX_TEXT = 500;
   var MAX_MOLD = 50;
   var RECENT_MINUTES = 5;
@@ -153,6 +185,23 @@
     return re.test(s);
   }
 
+  var MIN_GT_MAX_MESSAGE = '最小值不能大於最大值';
+  var NEW_MEASURE_KEYS = ['tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax'];
+
+  function decimalsOk(n) {
+    return Math.round(n * Math.pow(10, SPEC_MAX_DECIMALS)) / Math.pow(10, SPEC_MAX_DECIMALS) === n;
+  }
+
+  // 單一厚度值（最小值或最大值）：必填、數字、> 0、≤ SPEC_MAX_UPPER、小數位數。通過回數字，否則記錯誤並回 null。
+  function checkThickness(raw, field, label, err) {
+    var n = parseNumber(raw);
+    if (n === null) { err(field, label + '必須為數字'); return null; }
+    if (!(n > 0)) { err(field, label + '必須大於 0'); return null; }
+    if (n > SPEC_MAX_UPPER) { err(field, '厚度不得超過 ' + SPEC_MAX_UPPER + ' mm，請確認小數點'); return null; }
+    if (!decimalsOk(n)) { err(field, label + '最多 ' + SPEC_MAX_DECIMALS + ' 位小數'); return null; }
+    return n;
+  }
+
   function validateSubmission(input, ctx) {
     var errors = [];
     var value = {};
@@ -214,14 +263,30 @@
     // 溫度
     var tu = parseNumber(input.tempUpper);
     if (tu === null) err('tempUpper', '上模溫度必須為數字'); else value.tempUpper = tu;
-    var tl = parseNumber(input.tempLower);
-    if (tl === null) err('tempLower', '下模溫度必須為數字'); else value.tempLower = tl;
 
-    // 厚度
-    var th = parseNumber(input.thickness);
-    if (th === null) err('thickness', '產品厚度必須為數字');
-    else if (!(th > 0)) err('thickness', '產品厚度必須大於 0');
-    else value.thickness = th;
+    // 舊格式（3.2 期以前、存在手機裡尚未送出的紀錄）：5 個新欄位的鍵都不存在，且有 tempLower 或 thickness。
+    // 舊格式：tempLower → 下模溫度1、thickness → 厚度最小值，其餘留空（不捏造數值）。
+    var legacy = NEW_MEASURE_KEYS.every(function (k) { return !hasOwn(input, k); }) &&
+      (hasOwn(input, 'tempLower') || hasOwn(input, 'thickness'));
+    if (legacy) {
+      var tl = parseNumber(input.tempLower);
+      if (tl === null) err('tempLower', '下模溫度必須為數字'); else value.tempLower1 = tl;
+      var th = parseNumber(input.thickness);
+      if (th === null) err('thickness', '產品厚度必須為數字');
+      else if (!(th > 0)) err('thickness', '產品厚度必須大於 0');
+      else value.thicknessMin = th;
+    } else {
+      [['tempLower1', '下模溫度1'], ['tempLower2', '下模溫度2'], ['tempLower3', '下模溫度3']].forEach(function (p) {
+        var t = parseNumber(input[p[0]]);
+        if (t === null) err(p[0], p[1] + '必須為數字'); else value[p[0]] = t;
+      });
+      var thMin = checkThickness(input.thicknessMin, 'thicknessMin', '厚度最小值', err);
+      var thMax = checkThickness(input.thicknessMax, 'thicknessMax', '厚度最大值', err);
+      if (thMin !== null && thMax !== null) {
+        if (thMin > thMax) err('thicknessMax', MIN_GT_MAX_MESSAGE);
+        else { value.thicknessMin = thMin; value.thicknessMax = thMax; }
+      }
+    }
 
     // 外觀檢查
     var defects = input.defects == null ? [] : input.defects;
@@ -310,10 +375,6 @@
   function specChangeExceeds(existing, lower, upper) {
     if (!existing || typeof existing !== 'object') return false;
     return ratioExceeds(existing.lower, lower) || ratioExceeds(existing.upper, upper);
-  }
-
-  function decimalsOk(n) {
-    return Math.round(n * Math.pow(10, SPEC_MAX_DECIMALS)) / Math.pow(10, SPEC_MAX_DECIMALS) === n;
   }
 
   /**
@@ -408,10 +469,14 @@
     return [serverTime, value.product, value.lower, value.upper, value.registrant].map(escapeCell);
   }
 
+  function blank(v) { return v === undefined || v === null ? '' : v; }
+
   function buildRecordRow(value, spec, serverTime) {
     var row = [
       value.recordId, serverTime, value.machine, value.inspector, value.category,
-      value.mold, value.product, value.tempUpper, value.tempLower, value.thickness,
+      value.mold, value.product, value.tempUpper,
+      blank(value.tempLower1), blank(value.tempLower2), blank(value.tempLower3),
+      blank(value.thicknessMin), blank(value.thicknessMax),
       spec.lower, spec.upper, specTime(spec.timestamp),
       value.defects.join('、'), value.judgment, value.abnormal, value.measure, clientTimeText(value.clientTime)
     ];
@@ -439,12 +504,12 @@
     var limit = minutes * 60000;
     var found = [];
     (Array.isArray(rows) ? rows : []).forEach(function (r, idx) {
-      if (!Array.isArray(r) || !isDate(r[1])) return;
-      var t = r[1].getTime();
+      if (!Array.isArray(r) || !isDate(r[COL.serverTime])) return;
+      var t = r[COL.serverTime].getTime();
       if (!isFinite(t)) return;
       var age = nowMs - t;
       if (age < -FUTURE_TOLERANCE_MS || age > limit) return;
-      if (normalizeMachine(cellText(r[2])) !== machine) return;
+      if (normalizeMachine(cellText(r[COL.machine])) !== machine) return;
       found.push({ age: age, idx: idx, row: r });
     });
     // 新到舊；同一時間以較後的列為新
@@ -453,17 +518,17 @@
     var out = [];
     for (var i = 0; i < found.length && out.length < RECENT_MAX_ITEMS; i++) {
       var r = found[i].row;
-      var mold = cellText(r[5]);
+      var mold = cellText(r[COL.mold]);
       var key = normalizeText(mold);
       if (hasOwn(seen, key)) continue;
       seen[key] = true;
       out.push({
         minutesAgo: Math.max(0, Math.floor(found[i].age / 60000)),
-        category: cellText(r[4]),
-        inspector: cellText(r[3]),
+        category: cellText(r[COL.category]),
+        inspector: cellText(r[COL.inspector]),
         mold: mold,
-        product: cellText(r[6]),
-        judgment: cellText(r[14])
+        product: cellText(r[COL.product]),
+        judgment: cellText(r[COL.judgment])
       });
     }
     return out;
@@ -511,11 +576,11 @@
     if (m === null || max === 0) return [];
     var found = [];
     (Array.isArray(rows) ? rows : []).forEach(function (r, idx) {
-      if (!Array.isArray(r) || !isDate(r[1])) return;
-      var t = r[1].getTime();
+      if (!Array.isArray(r) || !isDate(r[COL.serverTime])) return;
+      var t = r[COL.serverTime].getTime();
       if (!isFinite(t)) return;
-      if (normalizeMachine(cellText(r[2])) !== m) return;
-      var product = cellText(r[6]);
+      if (normalizeMachine(cellText(r[COL.machine])) !== m) return;
+      var product = cellText(r[COL.product]);
       if (normalizeText(product) === '') return;
       found.push({ t: t, idx: idx, product: product });
     });
@@ -538,6 +603,15 @@
     JUDGMENTS: JUDGMENTS,
     DEFECTS: DEFECTS,
     RECORD_HEADERS: RECORD_HEADERS,
+    LEGACY_RECORD_HEADERS_32: LEGACY_RECORD_HEADERS_32,
+    COL: COL,
+    TEXT_COLUMN_NAMES: TEXT_COLUMN_NAMES,
+    textColumns: textColumns,
+    sameHeaders: sameHeaders,
+    MIN_GT_MAX_MESSAGE: MIN_GT_MAX_MESSAGE,
+    SPEC_MAX_UPPER: SPEC_MAX_UPPER,
+    SPEC_MAX_DECIMALS: SPEC_MAX_DECIMALS,
+    decimalsOk: decimalsOk,
     MAX_TEXT: MAX_TEXT,
     RECENT_MINUTES: RECENT_MINUTES,
     findRecent: findRecent,

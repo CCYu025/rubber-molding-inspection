@@ -22,7 +22,7 @@
   // 畫面順序（規格 §4）
   var FIELD_ORDER = [
     'machine', 'inspector', 'category', 'product', 'mold',
-    'tempUpper', 'tempLower', 'thickness', 'defects', 'judgment', 'abnormal', 'measure'
+    'tempUpper', 'tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax', 'defects', 'judgment', 'abnormal', 'measure'
   ];
   var IGNORED_FIELDS = { recordId: true, clientTime: true };
 
@@ -110,8 +110,11 @@
       product: form.product,
       mold: Logic.normalizeText(form.mold),
       tempUpper: numOrRaw(form.tempUpper),
-      tempLower: numOrRaw(form.tempLower),
-      thickness: numOrRaw(form.thickness),
+      tempLower1: numOrRaw(form.tempLower1),
+      tempLower2: numOrRaw(form.tempLower2),
+      tempLower3: numOrRaw(form.tempLower3),
+      thicknessMin: numOrRaw(form.thicknessMin),
+      thicknessMax: numOrRaw(form.thicknessMax),
       defects: Array.isArray(form.defects) ? form.defects.slice() : [],
       judgment: form.judgment,
       abnormal: typeof form.abnormal === 'string' ? form.abnormal : '',
@@ -125,6 +128,17 @@
     var payload = buildPayload(form, now || new Date(), function () { return DUMMY_ID; });
     var r = Logic.validateSubmission(payload, ctx);
     return r.errors.filter(function (e) { return !IGNORED_FIELDS[e.field]; });
+  }
+
+  // 「最小值不能大於最大值」後端錯誤鍵固定為 thicknessMax；畫面上改標在使用者最後編輯的那一格
+  function remapThicknessErrors(errors, lastEdited) {
+    var target = lastEdited === 'thicknessMin' ? 'thicknessMin' : 'thicknessMax';
+    return (Array.isArray(errors) ? errors : []).map(function (e) {
+      if (isObject(e) && e.field === 'thicknessMax' && e.message === Logic.MIN_GT_MAX_MESSAGE) {
+        return { field: target, message: e.message };
+      }
+      return e;
+    });
   }
 
   function missingFields(form, ctx) {
@@ -144,8 +158,11 @@
       product: '',
       mold: '',
       tempUpper: '',
-      tempLower: '',
-      thickness: '',
+      tempLower1: '',
+      tempLower2: '',
+      tempLower3: '',
+      thicknessMin: '',
+      thicknessMax: '',
       defects: [],
       judgment: '',
       abnormal: '',
@@ -249,17 +266,35 @@
   // ---------- 上一筆溫度、上次人員 ----------
   function tempsKey(machine) { return PREFIX + 'temps:' + machine; }
 
+  // 讀上一筆溫度。新格式 { tempUpper, tempLower1, tempLower2, tempLower3 }；
+  // 舊格式 { tempUpper, tempLower }：3 點都以舊 tempLower 當「上一筆」提示。
   function lastTemps(storage, machine) {
+    var empty = { tempUpper: null, tempLower1: null, tempLower2: null, tempLower3: null };
     var t = readJson(storage, tempsKey(machine));
-    if (!isObject(t)) return { tempUpper: null, tempLower: null };
-    return { tempUpper: Logic.parseNumber(t.tempUpper), tempLower: Logic.parseNumber(t.tempLower) };
+    if (!isObject(t)) return empty;
+    var out = { tempUpper: Logic.parseNumber(t.tempUpper), tempLower1: null, tempLower2: null, tempLower3: null };
+    var legacy = ['tempLower1', 'tempLower2', 'tempLower3'].every(function (k) { return !(k in t); });
+    if (legacy) {
+      var old = Logic.parseNumber(t.tempLower);
+      out.tempLower1 = old;
+      out.tempLower2 = old;
+      out.tempLower3 = old;
+    } else {
+      out.tempLower1 = Logic.parseNumber(t.tempLower1);
+      out.tempLower2 = Logic.parseNumber(t.tempLower2);
+      out.tempLower3 = Logic.parseNumber(t.tempLower3);
+    }
+    return out;
   }
 
-  function saveLastTemps(storage, machine, tempUpper, tempLower) {
-    var u = Logic.parseNumber(tempUpper);
-    var l = Logic.parseNumber(tempLower);
-    if (u === null || l === null) return false;
-    return writeJson(storage, tempsKey(machine), { tempUpper: u, tempLower: l });
+  function saveLastTemps(storage, machine, form) {
+    form = form || {};
+    var u = Logic.parseNumber(form.tempUpper);
+    var l1 = Logic.parseNumber(form.tempLower1);
+    var l2 = Logic.parseNumber(form.tempLower2);
+    var l3 = Logic.parseNumber(form.tempLower3);
+    if (u === null || l1 === null || l2 === null || l3 === null) return false;
+    return writeJson(storage, tempsKey(machine), { tempUpper: u, tempLower1: l1, tempLower2: l2, tempLower3: l3 });
   }
 
   function loadInspector(storage) {
@@ -392,7 +427,7 @@
 
   // 成功（或已進佇列）後：記住上一筆溫度與人員、記下本機最近紀錄、刪草稿，回傳送出後的新表單
   function afterSuccess(form, storage, machine, uuidFn, nowMs) {
-    saveLastTemps(storage, machine, form.tempUpper, form.tempLower);
+    saveLastTemps(storage, machine, form);
     saveInspector(storage, form.inspector);
     saveLocalRecent(storage, machine, {
       recordId: form.recordId,
@@ -499,10 +534,25 @@
   }
 
   // ---------- 完成畫面 ----------
+  function hasVal(v) { return v !== undefined && v !== null && v !== ''; }
+
+  // 完成畫面的厚度：「最小 – 最大 mm」；兩者相等只顯示一個值。
+  // 舊格式佇列內容（只有 thickness）顯示單一值；都沒有則空白。
+  function thicknessText(p) {
+    var lo = hasVal(p.thicknessMin) ? p.thicknessMin : (hasVal(p.thicknessMax) ? null : p.thickness);
+    var hi = p.thicknessMax;
+    if (hasVal(lo) && hasVal(hi)) {
+      return (String(lo) === String(hi) ? String(lo) : String(lo) + ' – ' + String(hi)) + ' mm';
+    }
+    if (hasVal(lo)) return String(lo) + ' mm';
+    if (hasVal(hi)) return String(hi) + ' mm';
+    return '';
+  }
+
   // 摘要表：依畫面順序；判定為 NG 的那格 ng = true
   function buildSummary(payload) {
     var p = isObject(payload) ? payload : {};
-    var thick = p.thickness === undefined || p.thickness === null || p.thickness === '' ? '' : String(p.thickness) + ' mm';
+    var thick = thicknessText(p);
     return [
       { label: '檢查人員', value: str(p.inspector), ng: false },
       { label: '類別', value: str(p.category), ng: false },
@@ -563,8 +613,19 @@
     f.product = textField(src.product);
     f.mold = textField(src.mold);
     f.tempUpper = textField(src.tempUpper);
-    f.tempLower = textField(src.tempLower);
-    f.thickness = textField(src.thickness);
+    // 舊草稿（3.2 期以前）：tempLower → tempLower1、thickness → thicknessMin；其他新欄位空白
+    var legacyDraft = ['tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax']
+      .every(function (k) { return !(k in src); });
+    if (legacyDraft) {
+      f.tempLower1 = textField(src.tempLower);
+      f.thicknessMin = textField(src.thickness);
+    } else {
+      f.tempLower1 = textField(src.tempLower1);
+      f.tempLower2 = textField(src.tempLower2);
+      f.tempLower3 = textField(src.tempLower3);
+      f.thicknessMin = textField(src.thicknessMin);
+      f.thicknessMax = textField(src.thicknessMax);
+    }
     f.judgment = Logic.JUDGMENTS.indexOf(src.judgment) >= 0 ? src.judgment : '';
     f.abnormal = textField(src.abnormal);
     f.measure = textField(src.measure);
@@ -585,7 +646,7 @@
   // 草稿是否有使用者新填的內容。人員、類別、模號是送出後保留下來的，不算（只剩這些時靜默還原）
   function draftHasContent(form) {
     if (!isObject(form)) return false;
-    return ['product', 'tempUpper', 'tempLower', 'thickness', 'judgment', 'abnormal', 'measure']
+    return ['product', 'tempUpper', 'tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax', 'judgment', 'abnormal', 'measure']
       .some(function (k) { return typeof form[k] === 'string' && form[k] !== ''; }) ||
       (Array.isArray(form.defects) && form.defects.length > 0);
   }
@@ -942,6 +1003,7 @@
     saveCache: saveCache,
     dropCache: dropCache,
     lastTemps: lastTemps,
+    remapThicknessErrors: remapThicknessErrors,
     saveLastTemps: saveLastTemps,
     loadInspector: loadInspector,
     saveInspector: saveInspector,
