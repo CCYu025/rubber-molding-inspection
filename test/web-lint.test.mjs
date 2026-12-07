@@ -485,3 +485,13 @@ test('3.3 app.js：不用 localStorage 記住「已登入」（每次開頁都�
   assert.match(js, /applyInit\(cached\.init, true, cached\.savedAt\);\s*S\.firstRecent = \{ recent: null, online: false \};\s*showLogin\(\);/);
   assert.ok(!/showScreen\('screen-form'\);\s*\}\s*else \{\s*var cached/.test(js));
 });
+
+test('3.3 L2 修正：完成畫面清 formHist；等待名單期間 inert；沒有登入人員不送；名單空停用進入', () => {
+  const js = read('app.js');
+  assert.match(js, /function showDone\(payload, queued, atMs\) \{\s*S\.formHist = false;/);
+  const re = js.slice(js.indexOf('async function reloginAfterRejection'));
+  assert.match(re, /setAttribute\('inert', ''\)[\s\S]*await Core\.fetchInit[\s\S]*finally[\s\S]*removeAttribute\('inert'\)/);
+  assert.match(js, /if \(S\.session\.inspector === ''\) \{[^}]*leaveToLogin\(\);\s*return;/);
+  assert.match(js, /\$\('btn-login'\)\.disabled = empty;/);
+  assert.match(read('index.html'), /id="l-empty"[^>]*>人員名單是空的，請通知管理者</);
+});

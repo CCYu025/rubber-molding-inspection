@@ -585,6 +585,11 @@
 
   async function onSubmit() {
     if (S.submitting || S.draftUndecided || S.switchOpen) return;
+    if (S.session.inspector === '') { // 沒有登入人員：不送，回登入頁（內容保留）
+      S.loginNotice = '請先選擇檢查人員';
+      leaveToLogin();
+      return;
+    }
     S.form.inspector = S.session.inspector; // 記在登入人員名下
     var errors = Core.formErrors(S.form, S.ctx, new Date());
     if (errors.length > 0) {
@@ -623,6 +628,7 @@
 
   // 完成畫面：狀態章、摘要表、主訊息。之後補送成功只會更新頁首待送數字，這裡不再變動。
   function showDone(payload, queued, atMs) {
+    S.formHist = false; // 完成畫面不處理「填寫頁」那一層歷史（返回鍵不再被當成切換）
     var stamp = $('done-stamp');
     stamp.classList.toggle('queued', queued);
     $('done-mark').textContent = queued ? '…' : '✓';
@@ -1083,6 +1089,9 @@
     var when = picked !== '' && picked === rec.name ? Core.lastUsedText(rec.atMs, Date.now()) : '';
     last.textContent = when !== '' ? '上次使用：' + when + '（不是你的話請改選）' : '';
     last.hidden = when === '';
+    var empty = S.init.inspectors.length === 0;
+    $('btn-login').disabled = empty;
+    $('l-empty').hidden = !empty;
     $('l-err').hidden = true;
     $('l-err').textContent = '';
     $('l-inspector').closest('.field').classList.remove('has-error');
@@ -1205,12 +1214,21 @@
     saveDraftNow();
     S.session.inspector = '';
     S.loginNotice = '你的名字已不在人員名單，請重新選擇';
-    if (isOnline()) {
-      var res = await Core.fetchInit(window.fetch.bind(window), cfg.apiUrl, S.machine, TIMEOUT);
-      if (Core.classifyInit(res) === 'ok') {
-        Core.saveCache(store, S.machine, res, Date.now());
-        applyInit(res, false, Date.now());
+    $('main-wrap').setAttribute('inert', ''); // 等待名單期間畫面不可操作
+    $('btn-submit').disabled = true;
+    $('btn-switch').disabled = true;
+    try {
+      if (isOnline()) {
+        var res = await Core.fetchInit(window.fetch.bind(window), cfg.apiUrl, S.machine, TIMEOUT);
+        if (Core.classifyInit(res) === 'ok') {
+          Core.saveCache(store, S.machine, res, Date.now());
+          applyInit(res, false, Date.now());
+        }
       }
+    } finally {
+      $('main-wrap').removeAttribute('inert');
+      $('btn-switch').disabled = false;
+      updateSubmitState();
     }
     leaveToLogin();
   }
@@ -1259,7 +1277,7 @@
     if (kind === 'ok') {
       Core.saveCache(store, S.machine, res, Date.now());
       applyInit(res, false, Date.now());
-      if (S.screen === 'screen-login') renderLoginOptions($('l-inspector').value);
+      if (S.screen === 'screen-login') { renderLoginOptions($('l-inspector').value); $('btn-login').disabled = S.init.inspectors.length === 0; $('l-empty').hidden = S.init.inspectors.length > 0; }
       var rc = Core.reconcileProduct(S.form.product, S.staleProduct, S.init.specs);
       S.form.product = rc.product;
       S.staleProduct = rc.stale;

@@ -1127,3 +1127,15 @@ test('3.3 addSpec：registrant 仍須在啟用名單，fromQueue 不影響', () 
   const r = post(env, { action: 'addSpec', requestId: uid('323e4567'), product: 'NEW-1', lower: 1, upper: 2, registrant: '測試乙', fromQueue: true });
   assert.equal(r.ok, false);
 });
+
+test('3.3 Code.gs 閘：fromQueue 不是布林 true 時不讀取全部人員；true 才讀', () => {
+  const env = makeEnv();
+  let reads = 0;
+  const orig = env.ctx.readAllInspectors_;
+  assert.equal(typeof orig, 'function');
+  env.ctx.readAllInspectors_ = (...a) => { reads++; return orig(...a); };
+  for (const v of [undefined, false, 'true', 1, {}]) post(env, goodInput({ recordId: uid('423e4567'), fromQueue: v }));
+  assert.equal(reads, 0);
+  post(env, goodInput({ recordId: uid('523e4567'), fromQueue: true }));
+  assert.equal(reads, 1);
+});
