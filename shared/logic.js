@@ -1326,6 +1326,16 @@
     return plan;
   }
 
+  // 寫入前核對：這一批每一列的紀錄ID 仍是原來那筆（沒有因為排序等位移）。回傳 { ok, bad: [列號] }
+  function verifyRowIds(current, batch) {
+    var bad = [];
+    batch.forEach(function (p) {
+      var r = Array.isArray(current) ? current[p.row - 2] : null;
+      if (!Array.isArray(r) || cellText(r[COL.recordId]) !== p.id) bad.push(p.row);
+    });
+    return { ok: bad.length === 0, bad: bad };
+  }
+
   // 寫入後核對：每一列的紀錄ID 仍是原來那筆（沒有因為排序等位移），且品名已是 toKey。回傳 { ok, bad: [列號] }
   function verifyRewrite(after, plan, toKey) {
     var bad = [];
@@ -1406,6 +1416,7 @@
     planCorrectionSpecRows: planCorrectionSpecRows,
     buildRevertSpecRow: buildRevertSpecRow,
     planRewrite: planRewrite,
-    verifyRewrite: verifyRewrite
+    verifyRewrite: verifyRewrite,
+    verifyRowIds: verifyRowIds
   };
 });

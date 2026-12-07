@@ -529,6 +529,9 @@ function rewriteProducts_(sheet, plan, toName, toKey) {
   var col = String.fromCharCode(64 + InspectionLogic.COL.product + 1);
   for (var i = 0; i < plan.length; i += REWRITE_BATCH) {
     var batch = plan.slice(i, i + REWRITE_BATCH);
+    // 每一批寫入前重讀紀錄ID：列順序變了就在寫入前中止（已寫的批次都已記在明細）
+    var pre = InspectionLogic.verifyRowIds(readRecordBlock_(sheet), batch);
+    if (!pre.ok) return { ok: false, bad: pre.bad, before: true };
     sheet.getRangeList(batch.map(function (p) { return col + p.row; })).setValue(toName);
   }
   SpreadsheetApp.flush();
@@ -611,6 +614,9 @@ function runCorrection_(ss, c, row) {
   var plan = InspectionLogic.planRewrite(rows, c.wrongKey, null);
   var ids = appendDetail_(sheets.det, c.id, plan.map(function (p) { return p.id; }));
   var verify = rewriteProducts_(chk.sheet, plan, c.targetKey, c.targetKey);
+  if (!verify.ok && verify.before) {
+    return fail_('更正中止：檢查紀錄的列順序有變動（可能被排序過），這一批尚未寫入，狀態保持「進行中」。請確認紀錄表沒有人在排序後重試（可從清單按「繼續完成」）');
+  }
   if (!verify.ok) {
     return fail_('更正中止：寫入後核對不符（檢查紀錄的列可能被排序過），狀態保持「進行中」，請通知管理者');
   }

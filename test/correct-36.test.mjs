@@ -422,6 +422,45 @@ test('E5 寫入後核對：紀錄列被排序（位移）→ 中止、保持進�
   assert.equal(corrRows(env)[0][L.CORR.status], '進行中');
   assert.equal(corrRows(env)[0][L.CORR.count], '');
 });
+test('E5 每批寫入前核對：第 1 批寫完後列順序被改動 → 第 2 批沒有寫入、已寫的列都在明細、保持進行中、resume 可完成', () => {
+  const env = env36();
+  env.ctx.REWRITE_BATCH = 2;
+  seedMix(env);
+  addRecords(env, [[W, 'H2'], [W, 'G1']]); // 共 5 筆錯名：批次 2+2+1
+  const orig = env.records.getRangeList.bind(env.records);
+  let calls = 0, writes = 0, shuffled = false;
+  env.records.getRangeList = (a1s) => {
+    calls++;
+    const rl = orig(a1s);
+    return {
+      setNumberFormat: rl.setNumberFormat,
+      setValue(v) {
+        writes++;
+        rl.setValue(v);
+        if (calls === 1 && !shuffled) { // 第 1 批寫完後有人手動排序（反轉）
+          shuffled = true;
+          const body = env.records.rows.slice(1).reverse();
+          env.records.rows.splice(1, body.length, ...body);
+        }
+      },
+    };
+  };
+  const r = post(env, cbody(95));
+  assert.equal(r.ok, false);
+  assert.ok(r.error.includes('列順序'));
+  assert.equal(writes, 1, '第 2 批不得寫入');
+  assert.equal(corrRows(env)[0][L.CORR.status], '進行中');
+  assert.equal(detailRows(env).length, 5, '明細要有全部 5 筆（含第 1 批已寫的）');
+  const rewritten = env.records.rows.slice(1).filter((x) => x[COL.product] === R && detailRows(env).some((d) => d[1] === x[COL.recordId]));
+  assert.ok(rewritten.length >= 2);
+  // 還原：恢復排序後 resume 可完成
+  env.records.getRangeList = orig;
+  const r2 = post(env, { action: 'specAction', op: 'correct', resume: true, requestId: RID(96), product: W, target: R, registrant: '測試甲' });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.count, 5);
+  assert.ok(products(env).every((p) => p !== W));
+  assert.equal(corrRows(env)[0][L.CORR.status], '完成');
+});
 test('E5 鎖：更正在鎖內執行；鎖逾時回系統忙碌且不寫入', () => {
   const env = env36({ lockFails: true });
   const before = snap(env);
