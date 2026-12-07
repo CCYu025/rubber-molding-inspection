@@ -472,10 +472,10 @@ test('E9 app.js：送出流程——先擋、先鎖再送、ok 先換別名、st
   const go = fnBody('onCorrectGo');
   assert.match(go, /var block = Core\.correctSendBlock\(m\.corr, m\.item\);\n\s*if \(block !== ''\) \{/);
   assert.match(go, /var payload = Core\.buildCorrectPayload\(m\.corr, m\.item, S\.session\.inspector\);/);
-  assert.ok(go.indexOf('m.sending = true;') < go.indexOf('await Core.postSpec('), '先鎖住再送出');
+  assert.ok(go.indexOf('m.sending = true;') >= 0 && go.indexOf('m.sending = true;') < go.indexOf('await Core.postSpec('), '先鎖住再送出');
   assert.match(go, /var kind = Core\.classifyCorrectResponse\(res\);/);
   assert.match(go, /if \(kind === 'ok'\) \{\n\s*var toast = applyCorrectionToApp\(payload, res\);/);
-  assert.ok(go.indexOf('applyCorrectionToApp(payload, res)') < go.indexOf('if (!here) { showToast(toast); return; }'), '離開畫面也要換別名');
+  assert.ok(go.indexOf('applyCorrectionToApp(payload, res)') >= 0 && go.indexOf('applyCorrectionToApp(payload, res)') < go.indexOf('if (!here) { showToast(toast); return; }'), '離開畫面也要換別名');
   assert.match(go, /if \(kind === 'stale'\) \{[\s\S]*unwindMgr\(2, function \(\) \{\n\s*Object\.assign\(m, Core\.detailViewState\(\)\);[\s\S]*handleStale\(m, payload\.product\);/);
   assert.match(go, /Object\.assign\(m, Core\.correctFailState\(m\.corr, kind, res\)\);/);
   assert.match(fnBody('finishCorrect'), /unwindMgr\(3, async function \(\) \{[\s\S]*Object\.assign\(m, Core\.correctDoneState\(\)\);[\s\S]*await loadMgrData\(\);[\s\S]*openMgrDetail\(name, true\)/);
@@ -483,7 +483,7 @@ test('E9 app.js：送出流程——先擋、先鎖再送、ok 先換別名、st
   const next = fnBody('onCorrectNext');
   assert.match(next, /if \(Core\.correctPreviewOutdated\(m\.corr, res\)\) \{/);
   assert.match(next, /Object\.assign\(m, Core\.correctPreviewLoadedState\(m\.corr, res\)\);/);
-  assert.ok(next.indexOf("history.pushState({ screen: Core.MGR_CONFIRM_SCREEN }") < next.indexOf('Core.correctPreviewLoadedState'));
+  assert.ok(next.indexOf("history.pushState({ screen: Core.MGR_CONFIRM_SCREEN }") >= 0 && next.indexOf("history.pushState({ screen: Core.MGR_CONFIRM_SCREEN }") < next.indexOf('Core.correctPreviewLoadedState'));
   assert.match(fnBody('onResume'), /var payload = Core\.buildResumePayload\(entry, S\.session\.inspector\);/);
   assert.match(fnBody('onResume'), /Object\.assign\(m, Core\.resumeDoneState\(kind, res, entry\)\);/);
 });
