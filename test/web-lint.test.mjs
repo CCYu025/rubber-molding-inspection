@@ -238,7 +238,7 @@ test('2.2 app.js：popstate、pushState、旗標流程與不用 confirm()', () =
 });
 test('2.2 app.js：儲存成功用程式離開（leaveSpecByCode），不是直接 history.back 或確認列', () => {
   const js = read('app.js');
-  const save = js.slice(js.indexOf('async function onSpecSave'));
+  const save = js.slice(js.indexOf('async function onSpecSave'), js.indexOf('// ---------- 3.3 期'));
   assert.match(save, /kind === 'ok'[\s\S]*leaveSpecByCode\(\)/);
   assert.ok(!/history\.back/.test(save));
 });
@@ -434,4 +434,54 @@ test('3.2 index.html 的 data-field 都在 core 的 FIELD_ORDER（錯誤、尚�
   for (const m of html.matchAll(/class="field[^"]*" data-field="([A-Za-z0-9]+)"/g)) {
     assert.match(order, new RegExp("'" + m[1] + "'"), m[1]);
   }
+});
+
+// ---------- 3.3 期：選人員登入 ----------
+test('3.3 index.html：登入頁、切換、草稿提示、切換面板的元件都存在；填寫頁沒有「檢查人員」下拉', () => {
+  const html = read('index.html');
+  for (const id of ['screen-login', 'l-inspector', 'l-last', 'l-err', 'btn-login', 'hdr-user', 'hdr-user-name', 'btn-switch',
+    'draft-box', 'draft-title', 'btn-draft-clear', 'btn-draft-keep', 'switch-bar', 'switch-msg', 'btn-switch-clear',
+    'btn-switch-keep', 'btn-switch-cancel', 'btn-submit-main', 'btn-submit-sub']) {
+    assert.ok(html.includes('id="' + id + '"'), id);
+  }
+  assert.ok(!html.includes('f-inspector'));
+  assert.ok(!html.includes('<select id="s-registrant"'));
+  assert.match(html, /請選擇檢查人員/);
+  assert.match(html, /<select id="l-inspector"/);
+  assert.match(html, />進入填寫</);
+  assert.match(html, />切換</);
+  for (const t of ['清空，重新填', '保留給新人員', '取消，不切換', '接著填']) assert.ok(html.includes(t), t);
+});
+test('3.3 切換面板：沒有任何按鈕帶 autofocus；app.js 不對三個按鈕呼叫 focus()', () => {
+  const html = read('index.html');
+  assert.ok(!/autofocus/.test(html));
+  const js = read('app.js');
+  assert.ok(!/btn-switch-(clear|keep|cancel)'\)\.focus/.test(js));
+});
+test('3.3 style.css：切換、進入填寫、面板按鈕的觸控區至少 44px；人員名稱至少 20px 粗體', () => {
+  const css = read('style.css');
+  assert.match(css, /\.hdr-switch\s*\{[^}]*min-height:\s*(4[4-9]|[5-9]\d)px/);
+  assert.match(css, /\.switch-btn\s*\{[^}]*min-height:\s*(4[4-9]|[5-9]\d)px/);
+  assert.match(css, /\.btn-login\s*\{[^}]*min-height:\s*(4[4-9]|[5-9]\d|\d{3})px/);
+  assert.match(css, /\.ctl-login\s*\{[^}]*height:\s*(4[4-9]|[5-9]\d)px/);
+  assert.match(css, /\.hdr-user-name\s*\{[^}]*font-size:\s*(2\d|[3-9]\d)px;\s*font-weight:\s*700/);
+});
+test('3.3 app.js：送出前把 inspector 設為登入人員；新增品名規格取登入人員；被退回走 relogin；返回鍵走切換', () => {
+  const js = read('app.js');
+  assert.match(js, /S\.form\.inspector = S\.session\.inspector;\s*\/\/ 記在登入人員名下/);
+  assert.match(js, /Core\.newSpecDraft\(keyword, S\.session\.inspector\)/);
+  assert.match(js, /d\.registrant = S\.session\.inspector/);
+  assert.match(js, /Core\.classifySubmitRejection\(r\.errors\) === 'relogin'/);
+  assert.match(js, /pushState\(\{ screen: Core\.FORM_SCREEN \}/);
+  assert.match(js, /Core\.switchPlan\(S\.form\)/);
+  assert.match(js, /Core\.draftOwnership\(owner, S\.session\.inspector\)/);
+  assert.match(js, /if \(S\.draftUndecided\) return;/);
+  assert.ok(!js.includes("$('f-inspector')"));
+  assert.ok(!js.includes("$('s-registrant').value"));
+});
+test('3.3 app.js：不用 localStorage 記住「已登入」（每次開頁都先出現登入頁）', () => {
+  const js = read('app.js');
+  assert.match(js, /S\.firstRecent = \{ recent: res\.recent, online: true \};\s*showLogin\(\);/);
+  assert.match(js, /applyInit\(cached\.init, true, cached\.savedAt\);\s*S\.firstRecent = \{ recent: null, online: false \};\s*showLogin\(\);/);
+  assert.ok(!/showScreen\('screen-form'\);\s*\}\s*else \{\s*var cached/.test(js));
 });

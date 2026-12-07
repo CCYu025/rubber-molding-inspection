@@ -1072,3 +1072,58 @@ test('3.2 第 22 欄以後有內容（管理者自加備註欄）：submit 照�
   assert.equal(post(bad, goodInput()).error, '試算表欄位版本不符，請通知管理者');
   assert.throws(() => runMigrate(bad));
 });
+
+// 3.3 期 A7：佇列補送時，已停用但仍在「人員」分頁的人可寫入
+test('3.3 A7：啟用人員（不帶旗標）照常通過', () => {
+  const env = makeEnv();
+  assert.equal(post(env, goodInput()).ok, true);
+  assert.equal(env.records.rows.length, 2);
+});
+test('3.3 A7：停用人員＋fromQueue:true 通過並寫入', () => {
+  const env = makeEnv();
+  const r = post(env, goodInput({ inspector: '測試乙', fromQueue: true }));
+  assert.equal(r.ok, true);
+  assert.equal(env.records.rows.length, 2);
+  assert.ok(env.records.rows[1].includes('測試乙'));
+});
+test('3.3 A7：停用人員不帶旗標或 fromQueue:false 被拒（field: inspector），不寫入', () => {
+  const env = makeEnv();
+  for (const extra of [{}, { fromQueue: false }]) {
+    const r = post(env, goodInput({ inspector: '測試乙', ...extra }));
+    assert.equal(r.ok, false);
+    assert.equal(r.errors[0].field, 'inspector');
+  }
+  assert.equal(env.records.rows.length, 1);
+});
+test('3.3 A7：不存在的人＋fromQueue:true 仍被拒', () => {
+  const env = makeEnv();
+  const r = post(env, goodInput({ inspector: '路人', fromQueue: true }));
+  assert.equal(r.ok, false);
+  assert.equal(r.errors[0].field, 'inspector');
+  assert.equal(env.records.rows.length, 1);
+});
+test('3.3 A7：fromQueue 只認布林 true（字串 "true"、1、"1"、物件都不放寬）', () => {
+  const env = makeEnv();
+  for (const v of ['true', 1, '1', {}, [true], 'TRUE']) {
+    const r = post(env, goodInput({ inspector: '測試乙', fromQueue: v }));
+    assert.equal(r.ok, false, JSON.stringify(v));
+    assert.equal(r.errors[0].field, 'inspector');
+  }
+  assert.equal(env.records.rows.length, 1);
+});
+test('3.3 A7：init 回傳的 inspectors 仍只有啟用的人員', () => {
+  const env = makeEnv();
+  const r = get(env, { action: 'init', m: 'H2' });
+  assert.ok(!r.inspectors.includes('測試乙'));
+});
+test('3.3 A7：fromQueue 放行時其他驗證照舊（品名錯仍被拒）', () => {
+  const env = makeEnv();
+  const r = post(env, goodInput({ inspector: '測試乙', fromQueue: true, product: '不存在' }));
+  assert.equal(r.ok, false);
+  assert.equal(r.errors[0].field, 'product');
+});
+test('3.3 addSpec：registrant 仍須在啟用名單，fromQueue 不影響', () => {
+  const env = makeEnv();
+  const r = post(env, { action: 'addSpec', requestId: uid('323e4567'), product: 'NEW-1', lower: 1, upper: 2, registrant: '測試乙', fromQueue: true });
+  assert.equal(r.ok, false);
+});

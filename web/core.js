@@ -297,13 +297,105 @@
     return writeJson(storage, tempsKey(machine), { tempUpper: u, tempLower1: l1, tempLower2: l2, tempLower3: l3 });
   }
 
-  function loadInspector(storage) {
-    var v = readJson(storage, INSPECTOR_KEY);
-    return typeof v === 'string' ? v : '';
+  // 上次登入的人員。3.3 期起存 { name, atMs }；仍讀得懂舊格式（純字串，沒有時間）。壞資料回 { name: '', atMs: null }
+  function parseInspectorRecord(v) {
+    if (typeof v === 'string') return { name: v, atMs: null };
+    if (isObject(v) && typeof v.name === 'string') {
+      return { name: v.name, atMs: typeof v.atMs === 'number' && isFinite(v.atMs) ? v.atMs : null };
+    }
+    return { name: '', atMs: null };
   }
 
-  function saveInspector(storage, name) {
-    return writeJson(storage, INSPECTOR_KEY, name);
+  function loadInspectorRecord(storage) {
+    return parseInspectorRecord(readJson(storage, INSPECTOR_KEY));
+  }
+
+  function loadInspector(storage) {
+    return loadInspectorRecord(storage).name;
+  }
+
+  function saveInspector(storage, name, atMs) {
+    return writeJson(storage, INSPECTOR_KEY, {
+      name: name,
+      atMs: typeof atMs === 'number' && isFinite(atMs) ? atMs : Date.now()
+    });
+  }
+
+  // ---------- 3.3 期：選人員登入 ----------
+  // 登入頁下拉選單的預設值：上次的人員在名單內才用，否則空字串（請選擇）
+  function loginDefault(lastName, names) {
+    return typeof lastName === 'string' && lastName !== '' && Array.isArray(names) && names.indexOf(lastName) >= 0 ? lastName : '';
+  }
+
+  // 「上次使用」的時間文字：今天 → 今天 HH:mm；其他 → M/D HH:mm；沒有時間 → 空字串（不顯示）
+  function lastUsedText(atMs, nowMs) {
+    if (typeof atMs !== 'number' || !isFinite(atMs)) return '';
+    var d = new Date(atMs);
+    var n = new Date(typeof nowMs === 'number' ? nowMs : Date.now());
+    function p2(x) { return (x < 10 ? '0' : '') + x; }
+    var hm = p2(d.getHours()) + ':' + p2(d.getMinutes());
+    var same = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+    return same ? '今天 ' + hm : (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm;
+  }
+
+  // 使用者已填的項目數（機台、人員、recordId 等系統欄位不算）；空白字串不算
+  var FILLED_TEXT_FIELDS = ['category', 'product', 'mold', 'tempUpper', 'tempLower1', 'tempLower2', 'tempLower3',
+    'thicknessMin', 'thicknessMax', 'judgment', 'abnormal', 'measure'];
+  function filledCount(form) {
+    if (!isObject(form)) return 0;
+    var n = 0;
+    FILLED_TEXT_FIELDS.forEach(function (k) {
+      var v = form[k];
+      if (typeof v === 'number' ? isFinite(v) : (typeof v === 'string' && v.trim() !== '')) n++;
+    });
+    if (Array.isArray(form.defects) && form.defects.length > 0) n++;
+    return n;
+  }
+
+  // 草稿歸屬：草稿沒有 inspector 或與登入人員相同 → 'same'（照常還原）；不同 → 'other'（要先問）
+  function draftOwnership(draftInspector, loginInspector) {
+    if (typeof draftInspector !== 'string' || draftInspector === '') return 'same';
+    return draftInspector === loginInspector ? 'same' : 'other';
+  }
+
+  // 草稿存檔時間（毫秒）；沒有或壞資料回 null。不刪除任何東西。
+  function draftSavedAt(storage, machine) {
+    var d = readJson(storage, draftKey(machine));
+    return isObject(d) && typeof d.savedAtMs === 'number' && isFinite(d.savedAtMs) ? d.savedAtMs : null;
+  }
+
+  // 讀草稿原樣的 inspector（不套名單，人員被停用也看得到）；沒有回 ''
+  function draftInspector(storage, machine) {
+    var d = readJson(storage, draftKey(machine));
+    return isObject(d) && isObject(d.form) && typeof d.form.inspector === 'string' ? d.form.inspector : '';
+  }
+
+  // 送出被退回時怎麼處理：錯誤含 inspector 欄位 → 'relogin'（回登入頁、保留內容）；其他 → 'inline'（照常在表單標錯）
+  function classifySubmitRejection(errors) {
+    var list = Array.isArray(errors) ? errors : [];
+    return list.some(function (e) { return isObject(e) && e.field === 'inspector'; }) ? 'relogin' : 'inline';
+  }
+
+  // 登入：把表單的檢查人員設為登入人員（回傳新物件，不改原表單）
+  function applyLogin(form, inspector) {
+    var f = {};
+    Object.keys(form).forEach(function (k) { f[k] = form[k]; });
+    f.inspector = inspector;
+    return f;
+  }
+
+  // 佇列補送的 payload：複製後加 fromQueue:true（不改佇列內存的紀錄）
+  function withFromQueue(payload) {
+    var p = {};
+    Object.keys(payload).forEach(function (k) { p[k] = payload[k]; });
+    p.fromQueue = true;
+    return p;
+  }
+
+  // 按「切換」：沒有任何已填內容 → 直接回登入頁；有 → 先問
+  function switchPlan(form) {
+    var n = filledCount(form);
+    return { ask: n > 0, count: n };
   }
 
   // ± 計算。current 空白時以 last 為起點；都空白回 null
@@ -369,7 +461,7 @@
         var entry = entries[i];
         var res;
         try {
-          res = await sendFn(entry.payload);
+          res = await sendFn(withFromQueue(entry.payload));
         } catch (e) {
           res = null;
         }
@@ -428,7 +520,7 @@
   // 成功（或已進佇列）後：記住上一筆溫度與人員、記下本機最近紀錄、刪草稿，回傳送出後的新表單
   function afterSuccess(form, storage, machine, uuidFn, nowMs) {
     saveLastTemps(storage, machine, form);
-    saveInspector(storage, form.inspector);
+    saveInspector(storage, form.inspector, nowMs);
     saveLocalRecent(storage, machine, {
       recordId: form.recordId,
       atMs: typeof nowMs === 'number' ? nowMs : Date.now(),
@@ -832,6 +924,7 @@
   // ---------- 2.3 期：品名全螢幕選單 ----------
   var RECENT_PRODUCTS_LIMIT = 3;
   var PICK_SCREEN = 'productPick';
+  var FORM_SCREEN = 'formMain'; // 3.3 期：進入填寫頁時推一層歷史，返回鍵＝切換人員
   var PICK_RECENT_TITLE = '這台機台最近用過';
 
   function specText(s) {
@@ -965,7 +1058,7 @@
 
   // 重新整理後 history.state 可能殘留 productPick／specAdd，啟動時要清掉
   function isStaleNavState(state) {
-    return isObject(state) && (state.screen === PICK_SCREEN || state.screen === 'specAdd');
+    return isObject(state) && (state.screen === PICK_SCREEN || state.screen === 'specAdd' || state.screen === FORM_SCREEN);
   }
 
   // ---------- 品名搜尋 ----------
@@ -1007,6 +1100,19 @@
     saveLastTemps: saveLastTemps,
     loadInspector: loadInspector,
     saveInspector: saveInspector,
+    parseInspectorRecord: parseInspectorRecord,
+    loadInspectorRecord: loadInspectorRecord,
+    loginDefault: loginDefault,
+    lastUsedText: lastUsedText,
+    filledCount: filledCount,
+    draftOwnership: draftOwnership,
+    draftSavedAt: draftSavedAt,
+    draftInspector: draftInspector,
+    classifySubmitRejection: classifySubmitRejection,
+    applyLogin: applyLogin,
+    withFromQueue: withFromQueue,
+    switchPlan: switchPlan,
+    FORM_SCREEN: FORM_SCREEN,
     stepValue: stepValue,
     createQueue: createQueue,
     flushQueue: flushQueue,

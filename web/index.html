@@ -19,6 +19,10 @@
       <button type="button" class="badge badge-btn" id="hdr-rejected" aria-expanded="false" aria-controls="rejected-panel" hidden></button>
     </div>
   </div>
+  <div class="hdr-user" id="hdr-user" hidden>
+    <span class="hdr-user-name" id="hdr-user-name"></span>
+    <button type="button" class="hdr-switch" id="btn-switch">切換</button>
+  </div>
   <div class="hdr-status" id="hdr-status" role="status"></div>
 </header>
 
@@ -45,7 +49,29 @@
     <button type="button" class="btn" id="btn-retry">重試</button>
   </section>
 
+  <section id="screen-login" class="screen" hidden aria-labelledby="login-title">
+    <section class="sec login">
+      <h1 class="big-title login-title" id="login-title">請選擇檢查人員</h1>
+      <p class="form-err" id="login-notice" role="alert" hidden></p>
+      <div class="field" data-lfield="inspector">
+        <label class="lbl" for="l-inspector">檢查人員</label>
+        <select id="l-inspector" class="ctl ctl-login"></select>
+        <p class="hint" id="l-last" hidden></p>
+        <p class="err" id="l-err" role="alert" hidden></p>
+      </div>
+      <button type="button" class="btn btn-login" id="btn-login">進入填寫</button>
+    </section>
+  </section>
+
   <form id="screen-form" class="screen" hidden novalidate autocomplete="off">
+    <section id="draft-box" class="recent draft-box" role="alert" hidden>
+      <h2 class="recent-title" id="draft-title"></h2>
+      <div class="draft-actions">
+        <button type="button" class="btn btn-sm" id="btn-draft-clear">清空，重新填</button>
+        <button type="button" class="btn btn-sm" id="btn-draft-keep">接著填</button>
+      </div>
+    </section>
+
     <section id="recent-box" class="recent" role="status" hidden>
       <h2 class="recent-title" id="recent-title"></h2>
       <ul class="recent-list" id="recent-list"></ul>
@@ -53,12 +79,6 @@
 
     <section class="sec" aria-labelledby="t1">
       <h2 class="sec-title" id="t1">作業資訊</h2>
-
-      <div class="field" data-field="inspector">
-        <label class="lbl" for="f-inspector">檢查人員</label>
-        <select id="f-inspector" class="ctl"></select>
-        <p class="err" role="alert" hidden></p>
-      </div>
 
       <div class="field" data-field="category">
         <span class="lbl" id="lbl-category">檢驗類別</span>
@@ -246,8 +266,7 @@
         </div>
 
         <div class="field" data-sfield="registrant">
-          <label class="lbl" for="s-registrant">登錄人員</label>
-          <select id="s-registrant" class="ctl"></select>
+          <p class="registrant-line" id="s-registrant"></p>
           <p class="err" role="alert" hidden></p>
         </div>
 
@@ -295,7 +314,19 @@
 <div id="bar" class="bar" hidden>
   <div class="bar-in">
     <div class="bar-missing" id="bar-missing" aria-live="polite"></div>
-    <button type="button" class="bar-send" id="btn-submit">送出</button>
+    <button type="button" class="bar-send" id="btn-submit">
+      <span class="bar-send-main" id="btn-submit-main">送出</span>
+      <span class="bar-send-sub" id="btn-submit-sub"></span>
+    </button>
+  </div>
+</div>
+
+<div id="switch-bar" class="bar switch-bar" role="alertdialog" aria-labelledby="switch-msg" hidden>
+  <div class="switch-in">
+    <p class="switch-msg" id="switch-msg" tabindex="-1"></p>
+    <button type="button" class="switch-btn" id="btn-switch-clear">清空，重新填</button>
+    <button type="button" class="switch-btn" id="btn-switch-keep">保留給新人員</button>
+    <button type="button" class="switch-btn switch-cancel" id="btn-switch-cancel">取消，不切換</button>
   </div>
 </div>
 

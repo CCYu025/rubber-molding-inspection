@@ -224,7 +224,11 @@
     }
 
     // 檢查人員
+    // 3.3 期：佇列補送（fromQueue 必須是布林 true）時，已停用但存在於「人員」分頁的人也放行
     if (typeof input.inspector === 'string' && ctx.inspectors && ctx.inspectors.has(input.inspector)) {
+      value.inspector = input.inspector;
+    } else if (typeof input.inspector === 'string' && input.fromQueue === true &&
+        ctx.allInspectors && ctx.allInspectors.has(input.inspector)) {
       value.inspector = input.inspector;
     } else {
       err('inspector', '檢查人員不在啟用名單');
