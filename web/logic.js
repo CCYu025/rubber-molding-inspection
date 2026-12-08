@@ -138,6 +138,9 @@
   }
 
   var STATUS_DISABLED = '停用';
+  var STATUS_MERGED = '已併入';
+  var STATUS_CORRECTED = '更正'; // 變更紀錄裡「更正」那一筆的狀態字（不寫進試算表）
+  var SAME_MS_TOLERANCE = 1000; // 比對同一次更正的時間（試算表時間欄可能有毫秒誤差）
   var SPEC_HISTORY_MAX = 20;
   // 樂觀鎖的 baseTimestamp 必須帶時區（Z 或 ±HH:MM），且與目前最新一列的時間（毫秒）嚴格相等
   var ISO_WITH_TZ = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
@@ -161,12 +164,13 @@
       key: key, lower: lower, upper: upper, ms: ms, idx: idx,
       registrant: cellStr(r[4]).trim(),
       status: status,
-      disabled: status === STATUS_DISABLED
+      disabled: status === STATUS_DISABLED,
+      merged: status === STATUS_MERGED
     };
   }
 
   function specFromParsed(p) {
-    return {
+    var out = {
       product: p.key,
       lower: p.lower,
       upper: p.upper,
@@ -175,6 +179,8 @@
       disabled: p.disabled,
       registrant: p.registrant
     };
+    if (p.merged) out.merged = true; // 3.6 期：已併入（更正品名後的錯誤品名）
+    return out;
   }
 
   /**
@@ -203,8 +209,12 @@
    * 管理畫面用的完整清單（含停用）與變更紀錄。回傳陣列，依品名自然排序：
    * [{ product, lower, upper, timestamp, registrant, disabled, invalid, history: [{ timestamp, lower, upper, registrant, status }] }]
    * history 由新到舊（同時間較後列在前），每品名最多 SPEC_HISTORY_MAX 筆；最新一列與 latestSpecs 的結果一致。
+   * 3.6 期：corrections（「品名更正紀錄」資料列）有給時，已更正（別名）與已併入的品名不列出；
+   * 正確品名的 history 併入舊名的歷史（history 項目帶 origin：原品名）並加一筆 status「更正」；
+   * 更正之後舊名又出現新列（例如舊表單寫入）→ 正確品名的 alerts 有警示文字。
    */
-  function specCatalog(rows) {
+  function specCatalog(rows, corrections) {
+    var table = buildAliasTable(corrections || []);
     var groups = {};
     (rows || []).forEach(function (r, idx) {
       var p = parseSpecRow(r, idx);
@@ -212,20 +222,62 @@
       if (!hasOwn(groups, p.key)) groups[p.key] = [];
       groups[p.key].push(p);
     });
-    return Object.keys(groups).sort(naturalCompare).map(function (key) {
-      var list = groups[key].sort(function (a, b) { return a.ms !== b.ms ? b.ms - a.ms : b.idx - a.idx; });
-      var out = specFromParsed(list[0]);
-      out.history = list.slice(0, SPEC_HISTORY_MAX).map(function (p) {
-        return {
-          timestamp: new Date(p.ms).toISOString(),
-          lower: p.lower,
-          upper: p.upper,
-          registrant: p.registrant,
-          status: p.status
-        };
+    function ownerOf(key) { return hasOwn(table.map, key) ? table.map[key].targetKey : key; }
+    var extra = {}; // 正確品名 key -> 併入的舊名歷史與更正紀錄
+    var alerts = {};
+    function addExtra(key, entry) { if (!hasOwn(extra, key)) extra[key] = []; extra[key].push(entry); }
+    Object.keys(table.map).forEach(function (wk) {
+      var e = table.map[wk];
+      var owner = e.targetKey;
+      (groups[wk] || []).forEach(function (p) {
+        if (p.merged) return;
+        if (e.ms !== null && p.ms > e.ms) {
+          if (!hasOwn(alerts, owner)) alerts[owner] = [];
+          var msg = '舊品名 ' + e.from + ' 在更正後又出現新的規格列（可能來自舊表單），已忽略';
+          if (alerts[owner].indexOf(msg) < 0) alerts[owner].push(msg);
+          return;
+        }
+        addExtra(owner, { ms: p.ms, idx: p.idx, lower: p.lower, upper: p.upper, registrant: p.registrant, status: p.status, origin: e.from });
       });
-      return out;
     });
+    table.list.forEach(function (c) {
+      var owner = ownerOf(c.targetKey);
+      if (c.ms === null) return;
+      var w = c.wrongSpec || { lower: NaN, upper: NaN };
+      addExtra(owner, {
+        ms: c.ms, idx: 1e9 + c.idx, lower: w.lower, upper: w.upper, registrant: c.registrant, status: STATUS_CORRECTED,
+        origin: c.wrongKey, mode: c.mode, count: c.count, correction: true
+      });
+    });
+    var keys = Object.keys(groups).filter(function (k) { return !hasOwn(table.map, k) && !hasOwn(table.broken, k); });
+    var out = [];
+    keys.forEach(function (key) {
+      var list = groups[key].sort(function (a, b) { return a.ms !== b.ms ? b.ms - a.ms : b.idx - a.idx; });
+      var item = specFromParsed(list[0]);
+      if (item.merged === true) return; // 已併入但沒有更正紀錄（資料不全）：不列出
+      var hist = list.filter(function (p) {
+        // 改名時追加在正確品名的那一列，由「更正」那一筆取代
+        return !table.list.some(function (c) {
+          return c.mode === MODE_RENAME && c.targetKey === key && c.ms !== null && Math.abs(p.ms - c.ms) <= SAME_MS_TOLERANCE && !p.merged;
+        });
+      }).map(function (p) { return { ms: p.ms, idx: p.idx, lower: p.lower, upper: p.upper, registrant: p.registrant, status: p.status }; });
+      hist = hist.concat(extra[key] || []).sort(function (a, b) { return a.ms !== b.ms ? b.ms - a.ms : b.idx - a.idx; });
+      item.history = hist.slice(0, SPEC_HISTORY_MAX).map(function (h) {
+        var o = {
+          timestamp: new Date(h.ms).toISOString(),
+          lower: h.lower,
+          upper: h.upper,
+          registrant: h.registrant,
+          status: h.status
+        };
+        if (h.origin !== undefined) o.origin = h.origin;
+        if (h.correction === true) { o.mode = h.mode; o.count = h.count; }
+        return o;
+      });
+      if (hasOwn(alerts, key)) item.alerts = alerts[key];
+      out.push(item);
+    });
+    return out.sort(function (a, b) { return naturalCompare(a.product, b.product); });
   }
 
   // 控制字元（C0/C1）、零寬字元、雙向控制字元。allowNewline 時允許 \n 與 \r。
@@ -296,10 +348,30 @@
     }
 
     // 品名
+    var retryLater = false;
     var product = normalizeText(input.product);
-    if (product !== '' && ctx.specs && hasOwn(ctx.specs, product)) {
+    var al = aliasOf(ctx.aliases, product);
+    if (al.state === 'broken') {
+      err('product', '品名更正紀錄異常，請通知管理者');
+    } else if (al.state === 'alias') {
+      // 3.6 期：品名已更正。即時送出拒絕並回正確品名；佇列補送（fromQueue 必須是布林 true）換成正確品名照收，
+      // 規格快照用錯誤品名當時（更正紀錄存的）上下限與時間戳記
+      var tk = al.entry.targetKey;
+      if (input.fromQueue !== true) {
+        errors.push({ field: 'product', message: '品名已更正為 ' + al.entry.target + '，請重新確認', correctedTo: al.entry.target });
+      } else if (ctx.specs && hasOwn(ctx.specs, tk) && ctx.specs[tk].merged !== true) {
+        value.product = tk;
+        if (al.entry.wrongSpec) value.specOverride = al.entry.wrongSpec;
+      } else if (ctx.specs && hasOwn(ctx.specs, tk)) {
+        err('product', '品名不在規格清單');
+      } else {
+        retryLater = true; // 更正進行中、正確品名的規格列還沒追加：可重試，不是拒絕
+      }
+    } else if (product !== '' && ctx.specs && hasOwn(ctx.specs, product)) {
       // 3.4 期：已停用的品名，即時送出拒絕；佇列補送（fromQueue 必須是布林 true）照收，規格快照用停用列帶的上下限
-      if (ctx.specs[product].disabled === true && input.fromQueue !== true) {
+      if (ctx.specs[product].merged === true) {
+        err('product', '品名已併入其他品名，請重新選擇');
+      } else if (ctx.specs[product].disabled === true && input.fromQueue !== true) {
         err('product', '品名已停用，請重新選擇');
       } else {
         value.product = product;
@@ -396,7 +468,9 @@
       err('clientTime', '用戶端時間格式錯誤');
     }
 
-    return { ok: errors.length === 0, errors: errors, value: errors.length === 0 ? value : null };
+    if (!retryLater && errors.length === 0 && typeof value.product !== 'string') err('product', '品名無效'); // 不靠例外兜底
+    var good = errors.length === 0 && !retryLater;
+    return { ok: good, errors: errors, value: good ? value : null, retry: retryLater && errors.length === 0 };
   }
 
   // 防公式注入：字串以 = + - @ 開頭時前面加 '
@@ -483,13 +557,19 @@
 
     // 品名
     var product = normalizeText(input.product);
-    var exists = product !== '' && hasOwn(specs, product);
+    var addAlias = aliasOf(ctx.aliases, product);
+    var retired = addAlias.state !== 'none' || (product !== '' && hasOwn(specs, product) && specs[product].merged === true);
+    var exists = !retired && product !== '' && hasOwn(specs, product);
     var existing = null;
     if (exists) {
       var sp = specs[product];
       existing = { product: sp.product, lower: sp.lower, upper: sp.upper, timestamp: sp.timestamp, disabled: sp.disabled === true };
     }
-    if (exists) {
+    if (retired) {
+      // 3.6 期：已更正（或已併入）的品名不能再新增
+      if (addAlias.state === 'alias') errors.push({ field: 'product', message: '此品名已更正為 ' + addAlias.entry.target, correctedTo: addAlias.entry.target });
+      else err('product', addAlias.state === 'broken' ? '品名更正紀錄異常，請通知管理者' : '此品名已併入其他品名');
+    } else if (exists) {
       // 既有品名（可能是中文或含空白的舊品名）：不套 PRODUCT_RE
       if (hasBadChars(product, false)) err('product', '品名含不允許的控制或不可見字元');
       else if (product.length > MAX_EXISTING_PRODUCT) err('product', '品名長度不得超過 ' + MAX_EXISTING_PRODUCT + ' 字');
@@ -540,9 +620,10 @@
     };
   }
 
-  // 「品名規格」分頁的一列：[伺服器時間, 品名, 下限, 上限, 登錄人員, 狀態]。使用中的列狀態留空；停用列狀態為「停用」
+  // 「品名規格」分頁的一列：[伺服器時間, 品名, 下限, 上限, 登錄人員, 狀態]。使用中的列狀態留空；停用列狀態為「停用」；更正品名後的錯誤品名為「已併入」
   function buildSpecRow(value, serverTime, status) {
-    return [serverTime, value.product, value.lower, value.upper, value.registrant, status === STATUS_DISABLED ? STATUS_DISABLED : '']
+    var st = status === STATUS_DISABLED ? STATUS_DISABLED : (status === STATUS_MERGED ? STATUS_MERGED : '');
+    return [serverTime, value.product, value.lower, value.upper, value.registrant, st]
       .map(escapeCell);
   }
 
@@ -582,7 +663,15 @@
 
     var product = normalizeText(input.product);
     var current = null;
-    if (product !== '' && hasOwn(specs, product)) {
+    var actAlias = aliasOf(ctx.aliases, product);
+    if (actAlias.state === 'alias') {
+      // 3.6 期：已更正的品名不能修改、停用、重新啟用
+      errors.push({ field: 'product', message: '此品名已更正為 ' + actAlias.entry.target, correctedTo: actAlias.entry.target });
+    } else if (actAlias.state === 'broken') {
+      err('product', '品名更正紀錄異常，請通知管理者');
+    } else if (product !== '' && hasOwn(specs, product) && specs[product].merged === true) {
+      err('product', '此品名已併入其他品名');
+    } else if (product !== '' && hasOwn(specs, product)) {
       var sp = specs[product];
       current = {
         product: sp.product, lower: sp.lower, upper: sp.upper, timestamp: sp.timestamp,
@@ -636,6 +725,7 @@
   function blank(v) { return v === undefined || v === null ? '' : v; }
 
   function buildRecordRow(value, spec, serverTime) {
+    if (value.specOverride) spec = value.specOverride; // 3.6 期：佇列補送經別名換名時，用錯誤品名當時的上下限與時間戳記
     var row = [
       value.recordId, serverTime, value.machine, value.inspector, value.category,
       value.mold, value.product, value.tempUpper,
@@ -760,6 +850,535 @@
     return out;
   }
 
+  // ======================= 3.6 期：更正品名 =======================
+  var MODE_RENAME = '改名';
+  var MODE_MERGE = '合併';
+  var CORR_RUNNING = '進行中';
+  var CORR_DONE = '完成';
+  var CORR_REVERTED = '已復原';
+  var ALIAS_MAX_DEPTH = 10;
+  var CORRECTION_HEADERS = [
+    '更正ID', '時間', '錯誤品名', '正確品名', '方式', '錯誤下限', '錯誤上限', '錯誤規格時間戳記',
+    '正確下限', '正確上限', '正確規格時間戳記', '人員', '筆數', '狀態'
+  ];
+  var CORRECTION_DETAIL_HEADERS = ['更正ID', '紀錄ID'];
+  // 欄位索引（0 起算）由標題名稱推導
+  var CORR = {
+    id: CORRECTION_HEADERS.indexOf('更正ID'), time: CORRECTION_HEADERS.indexOf('時間'),
+    wrong: CORRECTION_HEADERS.indexOf('錯誤品名'), target: CORRECTION_HEADERS.indexOf('正確品名'),
+    mode: CORRECTION_HEADERS.indexOf('方式'), wLower: CORRECTION_HEADERS.indexOf('錯誤下限'),
+    wUpper: CORRECTION_HEADERS.indexOf('錯誤上限'), wTs: CORRECTION_HEADERS.indexOf('錯誤規格時間戳記'),
+    tLower: CORRECTION_HEADERS.indexOf('正確下限'), tUpper: CORRECTION_HEADERS.indexOf('正確上限'),
+    tTs: CORRECTION_HEADERS.indexOf('正確規格時間戳記'), who: CORRECTION_HEADERS.indexOf('人員'),
+    count: CORRECTION_HEADERS.indexOf('筆數'), status: CORRECTION_HEADERS.indexOf('狀態')
+  };
+  // 更正紀錄分頁的文字欄（1 起算，由標題推導）：更正ID、錯誤品名、正確品名、方式、人員、狀態
+  var CORRECTION_TEXT_COLUMNS = ['更正ID', '錯誤品名', '正確品名', '方式', '人員', '狀態'].map(function (n) {
+    return CORRECTION_HEADERS.indexOf(n) + 1;
+  });
+
+  function requestIdOf(v) {
+    return typeof v === 'string' && UUID_V4.test(v) ? v.toLowerCase() : null;
+  }
+
+  // 解析「品名更正紀錄」的一列；不合格回 { skip }
+  function parseCorrectionRow(r, idx) {
+    r = r || [];
+    var id = cellStr(r[CORR.id]).trim().toLowerCase();
+    var wrong = normalizeText(cellStr(r[CORR.wrong]));
+    var target = normalizeText(cellStr(r[CORR.target]));
+    if (id === '' || wrong === '' || target === '') return { skip: '欄位不全' };
+    var wl = parseNumber(r[CORR.wLower]);
+    var wu = parseNumber(r[CORR.wUpper]);
+    var wms = parseTimestamp(r[CORR.wTs]);
+    var tms = parseTimestamp(r[CORR.time]);
+    return {
+      id: id, idx: idx, ms: tms,
+      wrongKey: wrong, wrong: wrong, targetKey: target, target: target,
+      mode: cellStr(r[CORR.mode]).trim(),
+      wrongSpec: wl !== null && wu !== null ? { lower: wl, upper: wu, timestamp: wms === null ? '' : new Date(wms).toISOString() } : null,
+      registrant: cellStr(r[CORR.who]).trim(),
+      count: parseNumber(r[CORR.count]),
+      status: cellStr(r[CORR.status]).trim()
+    };
+  }
+
+  /**
+   * 別名表：狀態為「完成」或「進行中」的更正紀錄，錯誤品名鍵（正規化）→ 最終的正確品名。
+   * 路徑壓縮（A→B、B→C ⇒ A→C）；循環或超過 ALIAS_MAX_DEPTH 層的鏈視為錯誤（broken），不在 map 內。「已復原」不算。
+   * 同一錯誤品名有多筆（復原後再更正）以較後列為準。
+   * 回傳 { map: { 鍵: { id, from, target, targetKey, mode, wrongSpec, ms, registrant, status } }, broken: { 鍵: true }, list: [有效的更正紀錄] }
+   */
+  function buildAliasTable(rows) {
+    var direct = {};
+    var list = [];
+    (Array.isArray(rows) ? rows : []).forEach(function (r, idx) {
+      var c = parseCorrectionRow(r, idx);
+      if (c.skip) return;
+      if (c.status !== CORR_DONE && c.status !== CORR_RUNNING) return;
+      direct[c.wrongKey] = c;
+      list.push(c);
+    });
+    // 被後來的同名更正取代的列不再計入 list
+    list = list.filter(function (c) { return direct[c.wrongKey] === c; });
+    var map = {};
+    var broken = {};
+    Object.keys(direct).forEach(function (k) {
+      var seen = {};
+      seen[k] = true;
+      var cur = direct[k];
+      var depth = 1;
+      var bad = false;
+      var finalName = cur.target;
+      for (;;) {
+        var nextKey = cur.targetKey;
+        if (hasOwn(seen, nextKey)) { bad = true; break; }
+        seen[nextKey] = true;
+        finalName = cur.target;
+        if (!hasOwn(direct, nextKey)) break;
+        depth++;
+        if (depth > ALIAS_MAX_DEPTH) { bad = true; break; }
+        cur = direct[nextKey];
+      }
+      if (bad) { broken[k] = true; return; }
+      var first = direct[k];
+      map[k] = {
+        id: first.id, from: first.wrong, target: finalName, targetKey: normalizeText(finalName), mode: first.mode,
+        wrongSpec: first.wrongSpec, ms: first.ms, registrant: first.registrant, status: first.status
+      };
+    });
+    return { map: map, broken: broken, list: list };
+  }
+
+  // 查別名：{ state: 'none' } | { state: 'alias', entry } | { state: 'broken' }
+  function aliasOf(table, key) {
+    if (!table || typeof key !== 'string' || key === '') return { state: 'none' };
+    if (table.broken && hasOwn(table.broken, key)) return { state: 'broken' };
+    if (table.map && hasOwn(table.map, key)) return { state: 'alias', entry: table.map[key] };
+    return { state: 'none' };
+  }
+
+  // init.productAliases：{ 舊品名鍵: 正確品名 }
+  function aliasMapForInit(table) {
+    var out = {};
+    if (table && table.map) Object.keys(table.map).forEach(function (k) { out[k] = table.map[k].target; });
+    return out;
+  }
+
+  // 還沒做完的更正（狀態「進行中」）：[{ id, product, target, mode }]
+  function incompleteCorrections(table) {
+    return ((table && table.list) || []).filter(function (c) { return c.status === CORR_RUNNING; }).map(function (c) {
+      return { id: c.id, product: c.wrongKey, target: c.targetKey, mode: c.mode };
+    });
+  }
+
+  // 填表用的品名清單：排除停用、已併入、有別名（或別名異常）的品名
+  function listableSpecs(specs, table) {
+    var out = [];
+    Object.keys(specs || {}).forEach(function (k) {
+      var s = specs[k];
+      if (s.disabled === true || s.merged === true) return;
+      if (aliasOf(table, k).state !== 'none') return;
+      out.push(s);
+    });
+    return out;
+  }
+
+  // init.recentProducts：舊名換成正確品名（保留時間順序、去重）；停用、已併入、不在清單的品名拿掉
+  function filterRecentProducts(recent, specs, table) {
+    var seen = {};
+    var out = [];
+    (Array.isArray(recent) ? recent : []).forEach(function (r) {
+      if (r === null || typeof r !== 'object') return;
+      var key = normalizeText(cellStr(r.product));
+      var al = aliasOf(table, key);
+      if (al.state === 'broken') return;
+      var name = r.product;
+      if (al.state === 'alias') { key = al.entry.targetKey; name = al.entry.target; }
+      var sp = hasOwn(specs || {}, key) ? specs[key] : null;
+      if (sp !== null && (sp.disabled === true || sp.merged === true)) return; // 不在規格清單的品名照舊保留（和 3.5 期以前一致）
+      if (hasOwn(seen, key)) return;
+      seen[key] = true;
+      out.push({ product: name, timestamp: r.timestamp });
+    });
+    return out;
+  }
+
+  // 「人員」分頁第 3 欄「可更正」：整欄空白 → null（所有人都可以）；有任何填值 → 只有填 Y 的人
+  function correctorSet(rows) {
+    var any = false;
+    var set = new Set();
+    (Array.isArray(rows) ? rows : []).forEach(function (r) {
+      if (!Array.isArray(r)) return;
+      var flag = normalizeText(cellStr(r[2]));
+      if (flag !== '') any = true;
+      var name = cellStr(r[0]).trim();
+      if (flag === 'Y' && name !== '') set.add(name);
+    });
+    return any ? set : null;
+  }
+
+  // ----- 相近品名建議 -----
+  var CONFUSABLE = { O: '0', I: '1', L: '1', S: '5', B: '8', Z: '2' };
+  // 骨架鍵：去掉非英數字元、易混字對應（O↔0、I/L↔1、S↔5、B↔8、Z↔2）
+  function skeletonKey(s) {
+    var t = normalizeText(typeof s === 'string' ? s : '').replace(/[^A-Z0-9]/g, '');
+    return t.replace(/[OILSBZ]/g, function (c) { return CONFUSABLE[c]; });
+  }
+
+  function editDistance(a, b) {
+    var m = a.length;
+    var n = b.length;
+    var prev = [];
+    var j;
+    for (j = 0; j <= n; j++) prev.push(j);
+    for (var i = 1; i <= m; i++) {
+      var cur = [i];
+      for (j = 1; j <= n; j++) {
+        var cost = a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1;
+        cur.push(Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost));
+      }
+      prev = cur;
+    }
+    return prev[n];
+  }
+
+  var SIMILAR_MAX_DISTANCE = 2;
+  var SIMILAR_LIMIT = 5;
+  /**
+   * 和 name 相近的既有品名（names：品名字串陣列）。先找骨架鍵相同的，再找（正規化後）編輯距離 ≤ 2 的；
+   * 完全相同（正規化後）的不算。每組內依編輯距離、再依自然排序。回傳品名字串陣列，最多 limit 筆（預設 5）。
+   */
+  function similarProducts(name, names, limit) {
+    var key = normalizeText(typeof name === 'string' ? name : '');
+    var sk = skeletonKey(name);
+    var max = typeof limit === 'number' && limit >= 0 ? Math.floor(limit) : SIMILAR_LIMIT;
+    var cands = [];
+    var seen = {};
+    if (key === '') return [];
+    (Array.isArray(names) ? names : []).forEach(function (n) {
+      if (typeof n !== 'string') return;
+      var k = normalizeText(n);
+      if (k === '' || k === key || hasOwn(seen, k)) return;
+      seen[k] = true;
+      var d = editDistance(key, k);
+      if (sk !== '' && skeletonKey(n) === sk) cands.push({ name: n, rank: 0, d: d });
+      else if (d <= SIMILAR_MAX_DISTANCE) cands.push({ name: n, rank: 1, d: d });
+    });
+    cands.sort(function (a, b) {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      if (a.d !== b.d) return a.d - b.d;
+      return naturalCompare(a.name, b.name);
+    });
+    return cands.slice(0, max).map(function (c) { return c.name; });
+  }
+
+  function normChar(c) { return toHalfWidth(c).toUpperCase(); }
+
+  /**
+   * other 相對 base 哪些字不同（最長共同子序列以外的字；大小寫、全形半形視為相同）。
+   * 回傳 [{ text, diff }]（相鄰同類合併），把 text 串起來就是 other。
+   */
+  function diffSegments(base, other) {
+    var a = (typeof base === 'string' ? base : '').split('').map(normChar);
+    var rawB = typeof other === 'string' ? other : '';
+    var b = rawB.split('').map(normChar);
+    var m = a.length;
+    var n = b.length;
+    var dp = [];
+    var i;
+    var j;
+    for (i = 0; i <= m; i++) { dp.push([]); for (j = 0; j <= n; j++) dp[i].push(0); }
+    for (i = m - 1; i >= 0; i--) {
+      for (j = n - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    var inLcs = [];
+    for (j = 0; j < n; j++) inLcs.push(false);
+    i = 0; j = 0;
+    while (i < m && j < n) {
+      if (a[i] === b[j]) { inLcs[j] = true; i++; j++; }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+      else j++;
+    }
+    var out = [];
+    for (j = 0; j < n; j++) {
+      var diff = !inLcs[j];
+      var ch = rawB.charAt(j);
+      if (out.length > 0 && out[out.length - 1].diff === diff) out[out.length - 1].text += ch;
+      else out.push({ text: ch, diff: diff });
+    }
+    return out;
+  }
+
+  // ----- 更正的驗證 -----
+  function describeSpec(sp) {
+    return {
+      product: sp.product, lower: sp.lower, upper: sp.upper, timestamp: sp.timestamp,
+      disabled: sp.disabled === true, registrant: sp.registrant || '', invalid: sp.invalid === true
+    };
+  }
+
+  // 錯誤品名與正確品名的共同檢查（預覽與正式更正共用）。ctx：{ specs, aliases }
+  // 回傳 { product, target, wrong, targetSpec, mode }（mode：改名／合併；不能更正時為 null）
+  function checkCorrectionTargets(productRaw, targetRaw, ctx, err) {
+    var specs = ctx.specs || {};
+    var aliases = ctx.aliases || null;
+    var product = normalizeText(typeof productRaw === 'string' ? productRaw : '');
+    var target = normalizeText(typeof targetRaw === 'string' ? targetRaw : '');
+    var out = { product: product, target: target, wrong: null, targetSpec: null, mode: null };
+    var wa = aliasOf(aliases, product);
+    if (product === '' || !hasOwn(specs, product)) {
+      err('product', '品名不存在');
+    } else if (wa.state === 'alias') {
+      err('product', '此品名已更正為 ' + wa.entry.target);
+    } else if (wa.state === 'broken') {
+      err('product', '品名更正紀錄異常，請通知管理者');
+    } else if (specs[product].merged === true) {
+      err('product', '此品名已併入其他品名');
+    } else {
+      out.wrong = describeSpec(specs[product]);
+    }
+    var exists = target !== '' && hasOwn(specs, target);
+    if (target === '') {
+      err('target', '請輸入正確品名');
+    } else if (target === product) {
+      err('target', '正確品名不能和錯誤品名相同');
+    } else if (aliasOf(aliases, target).state !== 'none' || (exists && specs[target].merged === true)) {
+      err('target', '這個品名已併入其他品名，不能當作正確品名');
+    } else if (exists) {
+      if (specs[target].disabled === true) {
+        err('target', '這個品名已停用，請先重新啟用再合併');
+      } else {
+        out.targetSpec = describeSpec(specs[target]);
+        out.mode = MODE_MERGE;
+      }
+    } else if (PRODUCT_RE.test(target)) {
+      out.mode = MODE_RENAME;
+    } else {
+      err('target', '品名只能用英數字與 - _ . / ( )，最多 40 字');
+    }
+    return out;
+  }
+
+  // 人員要在啟用名單，且有更正權（ctx.correctors 為 null＝所有人）。通過回空字串，否則回錯誤訊息
+  function registrantError(name, ctx) {
+    if (typeof name !== 'string' || !ctx || !ctx.inspectors || !ctx.inspectors.has(name)) return '登錄人員不在啟用名單';
+    if (ctx.correctors && !ctx.correctors.has(name)) return '你沒有更正品名的權限';
+    return '';
+  }
+
+  // 樂觀鎖：時間戳記必須帶時區，且與目前最新一列的時間（毫秒）嚴格相等
+  function checkLock(raw, current, missingField, missingMsg, staleMsg, err) {
+    var ms = typeof raw === 'string' && ISO_WITH_TZ.test(raw) ? Date.parse(raw) : NaN;
+    if (!isFinite(ms)) { err(missingField, missingMsg); return false; }
+    if (ms !== Date.parse(current)) { err('stale', staleMsg); return false; }
+    return true;
+  }
+
+  /**
+   * 更正品名（specAction op:'correct'）的驗證。
+   * ctx：{ inspectors: Set（啟用人員）, correctors: Set|null（null＝所有人）, specs, aliases }
+   * 回傳 { ok, errors, value, current, targetSpec, warnings }；value：{ op, requestId, product, target, mode, registrant, wrong, targetSpec }
+   */
+  function validateCorrection(input, ctx) {
+    var errors = [];
+    var value = { op: 'correct' };
+    function err(field, message) { errors.push({ field: field, message: message }); }
+    ctx = ctx || {};
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+      return { ok: false, errors: [{ field: '', message: '資料格式錯誤' }], value: null, current: null, targetSpec: null, warnings: [] };
+    }
+    var rid = requestIdOf(input.requestId);
+    if (rid !== null) value.requestId = rid; else err('requestId', '要求ID 格式錯誤');
+
+    var regErr = registrantError(input.registrant, ctx);
+    if (regErr === '') value.registrant = input.registrant; else err('registrant', regErr);
+
+    var t = checkCorrectionTargets(input.product, input.target, ctx, err);
+    value.product = t.product;
+    value.target = t.target;
+    value.mode = t.mode;
+    value.wrong = t.wrong;
+    value.targetSpec = t.targetSpec;
+
+    if (input.confirmChecked !== true) err('confirmChecked', '請先勾選「我已對照工單確認正確品名」');
+
+    var warnings = [];
+    if (t.wrong !== null) {
+      checkLock(input.baseTimestamp, t.wrong.timestamp, 'baseTimestamp', '缺少規格時間戳記，請重新讀取', '規格已被更新，請重新確認', err);
+      if (t.mode === MODE_MERGE && t.targetSpec !== null) {
+        checkLock(input.targetBaseTimestamp, t.targetSpec.timestamp, 'stale', '正確品名的規格已被更新或剛被建立，請重新檢查', '正確品名的規格已被更新或剛被建立，請重新檢查', err);
+        if (t.wrong.lower !== t.targetSpec.lower || t.wrong.upper !== t.targetSpec.upper) {
+          warnings.push('兩邊規格不同，以正確品名的規格為準');
+        }
+      }
+    }
+    return {
+      ok: errors.length === 0,
+      errors: errors,
+      value: errors.length === 0 ? value : null,
+      current: t.wrong,
+      targetSpec: t.targetSpec,
+      warnings: warnings
+    };
+  }
+
+  // 受影響紀錄依機台彙總：[{ machine, count, from, to }]（from／to：該機台受影響紀錄的最早與最晚伺服器時間，ISO）。pick(row, index) 為真才算
+  function summarizeByMachine(rows, pick) {
+    var groups = {};
+    (Array.isArray(rows) ? rows : []).forEach(function (r, i) {
+      if (!Array.isArray(r) || !pick(r, i)) return;
+      var m = normalizeMachine(cellText(r[COL.machine]));
+      var key = m !== null ? m : cellText(r[COL.machine]);
+      if (!hasOwn(groups, key)) groups[key] = { machine: key, count: 0, min: null, max: null };
+      var g = groups[key];
+      g.count++;
+      var t = isDate(r[COL.serverTime]) ? r[COL.serverTime].getTime() : NaN;
+      if (isFinite(t)) {
+        if (g.min === null || t < g.min) g.min = t;
+        if (g.max === null || t > g.max) g.max = t;
+      }
+    });
+    return Object.keys(groups).sort(naturalCompare).map(function (k) {
+      var g = groups[k];
+      return {
+        machine: g.machine, count: g.count,
+        from: g.min === null ? '' : new Date(g.min).toISOString(),
+        to: g.max === null ? '' : new Date(g.max).toISOString()
+      };
+    });
+  }
+
+  // 更正預覽（不寫入）。input：{ product, target }；ctx：{ specs, aliases }；rows：「檢查紀錄」資料列
+  function buildCorrectPreview(input, ctx, rows) {
+    var errors = [];
+    function err(field, message) { errors.push({ field: field, message: message }); }
+    input = input && typeof input === 'object' ? input : {};
+    var t = checkCorrectionTargets(input.product, input.target, ctx || {}, err);
+    if (errors.length > 0 || t.mode === null) return { ok: false, errors: errors };
+    var by = summarizeByMachine(rows, function (r) { return normalizeText(cellText(r[COL.product])) === t.product; });
+    var count = by.reduce(function (n, g) { return n + g.count; }, 0);
+    return {
+      ok: true,
+      mode: t.mode === MODE_RENAME ? 'rename' : 'merge',
+      product: t.product,
+      target: t.target,
+      wrong: t.wrong,
+      targetSpec: t.targetSpec,
+      specDiffers: t.targetSpec !== null && (t.wrong.lower !== t.targetSpec.lower || t.wrong.upper !== t.targetSpec.upper),
+      count: count,
+      byMachine: by
+    };
+  }
+
+  // ----- 更正的寫入計畫 -----
+  // 「品名更正紀錄」新增一列（狀態「進行中」）
+  function buildCorrectionRow(v, serverTime) {
+    var ts = v.targetSpec;
+    return [
+      v.requestId, serverTime, v.product, v.target, v.mode === MODE_RENAME ? MODE_RENAME : MODE_MERGE,
+      v.wrong.lower, v.wrong.upper, specTime(v.wrong.timestamp),
+      ts ? ts.lower : '', ts ? ts.upper : '', ts ? specTime(ts.timestamp) : '',
+      v.registrant, '', CORR_RUNNING
+    ].map(escapeCell);
+  }
+
+  /**
+   * 這次更正還需要追加的「品名規格」列（c 為 parseCorrectionRow 的結果；specRows 為品名規格資料列）。
+   * 改名：正確品名一列（帶錯誤品名更正當時的上下限）＋錯誤品名「已併入」一列；合併：只有「已併入」一列。
+   * 已經追加過的（同一時間、同品名）不再回傳，所以續跑不會重複。
+   */
+  function planCorrectionSpecRows(c, specRows) {
+    if (c.ms === null || c.wrongSpec === null) throw new Error('更正紀錄缺少時間或錯誤品名規格');
+    var haveWrong = false;
+    var haveTarget = false;
+    var wrongDisabled = false; // 改名只更正名字、不改狀態：錯誤品名更正當時是停用，新品名也是停用
+    var latest = null;
+    (Array.isArray(specRows) ? specRows : []).forEach(function (r, idx) {
+      var p = parseSpecRow(r, idx);
+      if (!p.skip && p.key === c.wrongKey && !p.merged && p.ms <= c.ms + SAME_MS_TOLERANCE &&
+          (latest === null || p.ms > latest.ms || (p.ms === latest.ms && p.idx > latest.idx))) latest = p;
+      if (p.skip || Math.abs(p.ms - c.ms) > SAME_MS_TOLERANCE) return;
+      if (p.key === c.wrongKey && p.merged) haveWrong = true;
+      if (p.key === c.targetKey && !p.merged && p.registrant === c.registrant) haveTarget = true;
+    });
+    if (latest !== null) wrongDisabled = latest.disabled === true;
+    var when = new Date(c.ms);
+    var w = c.wrongSpec;
+    var out = [];
+    if (c.mode === MODE_RENAME && !haveTarget) {
+      out.push(buildSpecRow({ product: c.targetKey, lower: w.lower, upper: w.upper, registrant: c.registrant }, when, wrongDisabled ? STATUS_DISABLED : ''));
+    }
+    if (!haveWrong) {
+      out.push(buildSpecRow({ product: c.wrongKey, lower: w.lower, upper: w.upper, registrant: c.registrant }, when, STATUS_MERGED));
+    }
+    return out;
+  }
+
+  // 復原順序防護：還有「未復原」的更正，其錯誤品名就是這次更正的正確品名（之後有人把目標又更正掉）→ 回那筆的更正ID，否則空字串
+  function blockingCorrection(c, correctionRows) {
+    var found = '';
+    (Array.isArray(correctionRows) ? correctionRows : []).forEach(function (r, i) {
+      var o = parseCorrectionRow(r, i);
+      if (found !== '' || o.skip || o.id === c.id || o.status === CORR_REVERTED) return;
+      if (o.wrongKey === c.targetKey) found = o.id;
+    });
+    return found;
+  }
+
+  // 復原時，錯誤品名追加的一列（狀態空白＝使用中，帶原上下限）
+  // 狀態與上下限沿用「更正前錯誤品名最新一列（非已併入）」：停用的品名復原後仍是停用。specRows 沒給或找不到時用更正紀錄存的規格、使用中
+  function buildRevertSpecRow(c, serverTime, who, specRows) {
+    var latest = null;
+    (Array.isArray(specRows) ? specRows : []).forEach(function (r, idx) {
+      var p = parseSpecRow(r, idx);
+      if (p.skip || p.key !== c.wrongKey || p.merged || p.ms > c.ms + SAME_MS_TOLERANCE) return;
+      if (latest === null || p.ms > latest.ms || (p.ms === latest.ms && p.idx > latest.idx)) latest = p;
+    });
+    var w = c.wrongSpec;
+    var lower = latest !== null ? latest.lower : w.lower;
+    var upper = latest !== null ? latest.upper : w.upper;
+    return buildSpecRow({ product: c.wrongKey, lower: lower, upper: upper, registrant: who }, serverTime, latest !== null && latest.disabled === true ? STATUS_DISABLED : '');
+  }
+
+  /**
+   * 要改寫的紀錄：rows 為「檢查紀錄」資料列（第 1 列資料＝試算表第 2 列），品名（正規化後）等於 fromKey 的列。
+   * onlyIds（選填，{ 小寫紀錄ID: true }）有給時，只取其中的紀錄（復原用）。回傳 [{ row（試算表列號）, id }]
+   */
+  function planRewrite(rows, fromKey, onlyIds) {
+    var plan = [];
+    (Array.isArray(rows) ? rows : []).forEach(function (r, i) {
+      if (!Array.isArray(r)) return;
+      if (normalizeText(cellText(r[COL.product])) !== fromKey) return;
+      var id = cellText(r[COL.recordId]);
+      if (onlyIds && !hasOwn(onlyIds, id.toLowerCase())) return;
+      plan.push({ row: i + 2, id: id });
+    });
+    return plan;
+  }
+
+  // 寫入前核對：這一批每一列的紀錄ID 仍是原來那筆（沒有因為排序等位移）。回傳 { ok, bad: [列號] }
+  function verifyRowIds(current, batch) {
+    var bad = [];
+    batch.forEach(function (p) {
+      var r = Array.isArray(current) ? current[p.row - 2] : null;
+      if (!Array.isArray(r) || cellText(r[COL.recordId]) !== p.id) bad.push(p.row);
+    });
+    return { ok: bad.length === 0, bad: bad };
+  }
+
+  // 寫入後核對：每一列的紀錄ID 仍是原來那筆（沒有因為排序等位移），且品名已是 toKey。回傳 { ok, bad: [列號] }
+  function verifyRewrite(after, plan, toKey) {
+    var bad = [];
+    plan.forEach(function (p) {
+      var r = Array.isArray(after) ? after[p.row - 2] : null;
+      if (!Array.isArray(r) || cellText(r[COL.recordId]) !== p.id || normalizeText(cellText(r[COL.product])) !== toKey) bad.push(p.row);
+    });
+    return { ok: bad.length === 0, bad: bad };
+  }
+
   return {
     recentProducts: recentProducts,
     naturalCompare: naturalCompare,
@@ -795,6 +1414,43 @@
     buildSpecRow: buildSpecRow,
     specChangeExceeds: specChangeExceeds,
     PRODUCT_RE: PRODUCT_RE,
-    SPEC_CHANGE_WARN_RATIO: SPEC_CHANGE_WARN_RATIO
+    SPEC_CHANGE_WARN_RATIO: SPEC_CHANGE_WARN_RATIO,
+    // 3.6 期：更正品名
+    parseSpecRow: parseSpecRow,
+    STATUS_MERGED: STATUS_MERGED,
+    MODE_RENAME: MODE_RENAME,
+    MODE_MERGE: MODE_MERGE,
+    CORR_RUNNING: CORR_RUNNING,
+    CORR_DONE: CORR_DONE,
+    CORR_REVERTED: CORR_REVERTED,
+    ALIAS_MAX_DEPTH: ALIAS_MAX_DEPTH,
+    CORRECTION_HEADERS: CORRECTION_HEADERS,
+    CORRECTION_DETAIL_HEADERS: CORRECTION_DETAIL_HEADERS,
+    CORR: CORR,
+    CORRECTION_TEXT_COLUMNS: CORRECTION_TEXT_COLUMNS,
+    requestIdOf: requestIdOf,
+    parseCorrectionRow: parseCorrectionRow,
+    buildAliasTable: buildAliasTable,
+    aliasOf: aliasOf,
+    aliasMapForInit: aliasMapForInit,
+    incompleteCorrections: incompleteCorrections,
+    listableSpecs: listableSpecs,
+    filterRecentProducts: filterRecentProducts,
+    correctorSet: correctorSet,
+    skeletonKey: skeletonKey,
+    editDistance: editDistance,
+    similarProducts: similarProducts,
+    diffSegments: diffSegments,
+    registrantError: registrantError,
+    validateCorrection: validateCorrection,
+    summarizeByMachine: summarizeByMachine,
+    buildCorrectPreview: buildCorrectPreview,
+    buildCorrectionRow: buildCorrectionRow,
+    planCorrectionSpecRows: planCorrectionSpecRows,
+    buildRevertSpecRow: buildRevertSpecRow,
+    blockingCorrection: blockingCorrection,
+    planRewrite: planRewrite,
+    verifyRewrite: verifyRewrite,
+    verifyRowIds: verifyRowIds
   };
 });

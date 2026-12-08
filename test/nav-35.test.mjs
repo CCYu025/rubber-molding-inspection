@@ -43,13 +43,17 @@ test('C1 白名單的按鈕必須真的存在於 index.html', () => {
 
 // ---------- C2：導覽表與 popstate 處理交叉比對 ----------
 test('C2 導覽表：每個檢視都有返回文字、返回目標與確認規則', () => {
-  assert.deepEqual(Object.keys(C.NAV_TABLE).sort(), ['mgr-detail', 'mgr-list', 'mgr-offline', 'spec-form', 'spec-mgr']);
+  assert.deepEqual(Object.keys(C.NAV_TABLE).sort(), ['mgr-confirm', 'mgr-correct', 'mgr-detail', 'mgr-list', 'mgr-offline', 'spec-form', 'spec-mgr']);
   const t = C.NAV_TABLE;
   assert.equal(t['mgr-list'].backText, '‹ 回填寫');
   assert.equal(t['mgr-offline'].backText, '‹ 回填寫');
   assert.equal(t['mgr-detail'].backText, '‹ 清單');
   assert.equal(t['spec-form'].backText, '‹ 回填寫');
   assert.equal(t['spec-mgr'].backText, '‹ 清單');
+  assert.equal(t['mgr-correct'].backText, '‹ 返回'); // 3.6 期
+  assert.equal(t['mgr-confirm'].backText, '‹ 返回');
+  assert.equal(t['mgr-correct'].backTo, 'mgr-detail');
+  assert.equal(t['mgr-confirm'].backTo, 'mgr-correct');
   assert.deepEqual(['mgr-list', 'mgr-offline', 'spec-form'].map((k) => t[k].backTo), ['form', 'form', 'form']);
   assert.deepEqual(['mgr-detail', 'spec-mgr'].map((k) => t[k].backTo), ['mgr-list', 'mgr-list']);
   assert.equal(t['mgr-detail'].confirm, 'dirty');
@@ -59,7 +63,14 @@ test('C2 導覽表：每個檢視都有返回文字、返回目標與確認規�
 });
 test('C2 導覽表與 mgrNavOnPop／specNavOnPop 的結果一致', () => {
   for (const [k, e] of Object.entries(C.NAV_TABLE)) {
-    if (k.startsWith('mgr-') && k !== 'mgr-detail') {
+    if (k === 'mgr-correct') {
+      assert.equal(C.mgrNavOnPop({ view: 'correct', panel: false, dirty: false }).action, e.pop, k);
+      assert.equal(e.confirm, false, k);
+    } else if (k === 'mgr-confirm') {
+      assert.equal(C.mgrNavOnPop({ view: 'confirm', panel: false, sending: false }).action, e.pop, k);
+      assert.equal(C.mgrNavOnPop({ view: 'confirm', panel: false, sending: true }).action, 'stay', k); // 送出中不離開
+      assert.equal(e.confirm, false, k);
+    } else if (k.startsWith('mgr-') && k !== 'mgr-detail') {
       assert.equal(C.mgrNavOnPop({ view: 'list', panel: false, dirty: false }).action, e.pop, k);
       assert.equal(e.confirm, false, k);
     } else if (k === 'mgr-detail') {
@@ -80,6 +91,8 @@ test('C2 navKey：由畫面狀態找到導覽表項目', () => {
   assert.equal(C.navKey({ screen: 'mgr', mode: 'ready', view: 'list' }), 'mgr-list');
   assert.equal(C.navKey({ screen: 'mgr', mode: 'offline', view: 'list' }), 'mgr-offline');
   assert.equal(C.navKey({ screen: 'mgr', mode: 'ready', view: 'detail' }), 'mgr-detail');
+  assert.equal(C.navKey({ screen: 'mgr', mode: 'ready', view: 'correct' }), 'mgr-correct');
+  assert.equal(C.navKey({ screen: 'mgr', mode: 'ready', view: 'confirm' }), 'mgr-confirm');
   assert.equal(C.navKey({ screen: 'spec', origin: 'form' }), 'spec-form');
   assert.equal(C.navKey({ screen: 'spec', origin: 'mgr' }), 'spec-mgr');
   assert.equal(C.navKey({ screen: 'form' }), null);
@@ -102,7 +115,7 @@ test('C3 導覽列：管理清單、詳細頁、離線提示、新增畫面共�
   assert.match(html, /<button type="button" class="nav-back" id="nav-back">/);
   // 導覽列在 <main> 之外，不被畫面的 hidden 帶走
   assert.ok(html.indexOf('id="nav"') < html.indexOf('<main'));
-  for (const k of ['mgr-list', 'mgr-offline', 'mgr-detail', 'spec-form', 'spec-mgr']) assert.ok(C.navInfo(k).backText.length > 2, k);
+  for (const k of ['mgr-list', 'mgr-offline', 'mgr-detail', 'mgr-correct', 'mgr-confirm', 'spec-form', 'spec-mgr']) assert.ok(C.navInfo(k).backText.length > 2, k);
   // 離線提示：導覽列下方固定一條狀態列
   assert.match(html, /id="nav-offline-mgr"[^>]*>離線・需要連線才能管理品名規格</);
   assert.match(html, /id="nav-offline-spec"[^>]*>離線・需要連線才能新增品名規格</);

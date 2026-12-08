@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
+import { outsideCorrect } from './fakes/correct-region.mjs';
 
 const webDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const read = (f) => readFileSync(join(webDir, f), 'utf8').replace(/\r\n/g, '\n');
@@ -82,7 +83,7 @@ test('3.4 面板內容：確認修改列出差異、停用說明與停用人員�
   assert.match(app, /Core\.specDiffLines\(m\.item, m\.draft\)/);
   assert.match(app, /停用後，填表的品名清單不再出現這個品名。已存在的檢查紀錄不會改變；之後可以重新啟用。停用人員：/);
   assert.match(app, /'放棄修改？'/);
-  for (const f of ['index.html', 'app.js', 'core.js']) assert.ok(!read(f).includes('更正'), f);
+  for (const f of ['index.html', 'app.js', 'core.js']) assert.ok(!outsideCorrect(read(f)).includes('更正'), f);
 });
 test('3.4 改過的格子：3px 灰框（不用藍）與「已修改」；停用鈕是虛線紅框；沒有改任何值時儲存修改停用', () => {
   assert.match(css, /\.field\.chg \.ctl \{ border: 3px solid #3A3E43/);

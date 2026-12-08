@@ -25,6 +25,9 @@ var SPEC_TEXT_COLUMNS = ['B', 'E', 'F']; // 「品名規格」的文字欄：品
 var SPEC_COLUMNS = 6;
 var SPEC_STATUS_COL = 6;
 var SPEC_STATUS_HEADER = '狀態';
+var SHEET_CORRECTIONS = '品名更正紀錄'; // 3.6 期：更正品名的別名表與紀錄（ensure 自動建立）
+var SHEET_CORRECTION_DETAIL = '品名更正明細'; // 3.6 期：被改到的紀錄ID，一筆一列（隱藏分頁）
+var REWRITE_BATCH = 500; // 改寫檢查紀錄品名欄時，每批最多幾格
 var HEADER_MISMATCH_ERROR = '試算表欄位版本不符，請通知管理者';
 
 // 「檢查紀錄」的文字欄（1 起算）：紀錄ID、機台、檢查人員、檢驗類別、模號、品名、外觀檢查、判定、異常內容、改善處置措施、用戶端時間。
@@ -96,6 +99,23 @@ function readPeople_(activeOnly) {
     }
   });
   return set;
+}
+
+// 「人員」分頁第 3 欄「可更正」：整欄空白＝所有人都可以更正（回 null）；有任何填值時只有填 Y 的人
+function readCorrectors_() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_PEOPLE);
+  if (!sheet) throw new Error('找不到「人員」分頁，請先執行 setupSheets');
+  return InspectionLogic.correctorSet(dataRows_(sheet));
+}
+
+// 「品名更正紀錄」的資料列；分頁不存在回 []
+function readCorrections_() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_CORRECTIONS);
+  return sheet ? dataRows_(sheet) : [];
+}
+
+function aliasTable_() {
+  return InspectionLogic.buildAliasTable(readCorrections_());
 }
 
 function specSheet_() {
@@ -171,7 +191,8 @@ function setupSheets() {
   var machinesSheet = ensure(SHEET_MACHINES, ['機台號碼', '區域'], false);
   // 機台號碼整欄純文字，避免 001、1E5 被轉型。只設格式，不動資料。
   machinesSheet.getRange(1, 1, machinesSheet.getMaxRows(), 1).setNumberFormat('@');
-  ensure(SHEET_PEOPLE, ['姓名', '啟用'], false);
+  ensure(SHEET_PEOPLE, ['姓名', '啟用', '可更正'], false);
+  ensureCorrectionSheets_(ss);
   // 3.4 期：已存在的「品名規格」分頁，F1 空白就補「狀態」標題（失敗不影響其他設定）
   var specSheet = ss.getSheetByName(prop_('SPEC_SHEET_NAME', DEFAULT_SPEC_SHEET_NAME));
   if (specSheet) ensureSpecStatusHeader_(specSheet);
@@ -235,9 +256,15 @@ function doGet(e) {
   try {
     var p = (e && e.parameter) || {};
     if (p.action === 'specList') {
-      // 3.4 期：品名規格管理畫面用，完整清單（含停用）與變更紀錄
-      return jsonOut_({ ok: true, specs: InspectionLogic.specCatalog(dataRows_(specSheet_())) });
+      // 3.4 期：品名規格管理畫面用，完整清單（含停用）與變更紀錄。3.6 期：已更正的品名不列出，舊名歷史併入正確品名
+      var corrRows = readCorrections_();
+      return jsonOut_({
+        ok: true,
+        specs: InspectionLogic.specCatalog(dataRows_(specSheet_()), corrRows),
+        incomplete: InspectionLogic.incompleteCorrections(InspectionLogic.buildAliasTable(corrRows))
+      });
     }
+    if (p.action === 'correctPreview') return correctPreview_(p);
     if (p.action !== 'init') return fail_('未知的操作');
     var machine = InspectionLogic.normalizeMachine(p.m);
     if (machine === null || !readMachines_().has(machine)) {
@@ -247,12 +274,10 @@ function doGet(e) {
     var recentInfo = readRecentInfo_(machine);
     var specResult = readSpecs_();
     var specs = specResult.specs;
-    // 停用的品名不出現在填表的品名清單與「最近用過」
-    var list = Object.keys(specs).map(function (k) { return specs[k]; }).filter(function (s) { return s.disabled !== true; });
-    var recentProducts = recentInfo.recentProducts.filter(function (r) {
-      var sp = specs[InspectionLogic.normalizeText(String(r && r.product))];
-      return !(sp && sp.disabled === true);
-    });
+    var aliases = aliasTable_();
+    // 停用、已併入、已更正的品名不出現在填表的品名清單與「最近用過」（最近用過的舊名換成正確品名）
+    var list = InspectionLogic.listableSpecs(specs, aliases);
+    var recentProducts = InspectionLogic.filterRecentProducts(recentInfo.recentProducts, specs, aliases);
     return jsonOut_({
       ok: true,
       machine: machine,
@@ -261,7 +286,8 @@ function doGet(e) {
       skipped: specResult.skipped,
       formUrl: prop_('FORM_URL', ''),
       recent: recentInfo.recent,
-      recentProducts: recentProducts
+      recentProducts: recentProducts,
+      productAliases: InspectionLogic.aliasMapForInit(aliases)
     });
   } catch (err) {
     console.error(String(err && err.stack ? err.stack : err));
@@ -316,10 +342,12 @@ function addSpec_(body) {
   if (dup !== null) {
     return jsonOut_({ ok: true, duplicate: true, spec: specsNow[InspectionLogic.normalizeText(dup)] || null });
   }
-  var result = InspectionLogic.validateSpecAdd(body, { inspectors: readInspectors_(), specs: specsNow });
+  var result = InspectionLogic.validateSpecAdd(body, { inspectors: readInspectors_(), specs: specsNow, aliases: aliasTable_() });
   if (!result.ok) {
     var msg = result.errors.map(function (x) { return x.message; }).join('；');
     var out = { ok: false, error: msg, errors: result.errors };
+    var corrected = correctedToOf_(result.errors);
+    if (corrected !== '') out.correctedTo = corrected;
     if (result.existing) out.existing = result.existing;
     return jsonOut_(out);
   }
@@ -349,6 +377,7 @@ function addSpec_(body) {
 
 // 3.4 期：修改／停用／重新啟用。在 doPost 的鎖內執行。流程同 addSpec_（先去重、再驗證、追加一列、記錄 requestId）。
 function specAction_(body) {
+  if (body && body.op === 'correct') return correct_(body); // 3.6 期：更正品名
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var reqSheet = ss.getSheetByName(SHEET_SPEC_REQUESTS);
   var specsNow = readSpecs_().specs;
@@ -356,10 +385,12 @@ function specAction_(body) {
   if (dup !== null) {
     return jsonOut_({ ok: true, duplicate: true, spec: specsNow[InspectionLogic.normalizeText(dup)] || null });
   }
-  var result = InspectionLogic.validateSpecAction(body, { inspectors: readInspectors_(), specs: specsNow });
+  var result = InspectionLogic.validateSpecAction(body, { inspectors: readInspectors_(), specs: specsNow, aliases: aliasTable_() });
   if (!result.ok) {
     var msg = result.errors.map(function (x) { return x.message; }).join('；');
     var out = { ok: false, error: msg, errors: result.errors };
+    var corrected = correctedToOf_(result.errors);
+    if (corrected !== '') out.correctedTo = corrected;
     if (result.current) out.current = result.current;
     return jsonOut_(out);
   }
@@ -385,6 +416,268 @@ function specAction_(body) {
   };
   if (result.warnings.length > 0) resp.warnings = result.warnings;
   return jsonOut_(resp);
+}
+
+// ======================= 3.6 期：更正品名 =======================
+function correctedToOf_(errors) {
+  var list = Array.isArray(errors) ? errors : [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && typeof list[i].correctedTo === 'string' && list[i].correctedTo !== '') return list[i].correctedTo;
+  }
+  return '';
+}
+
+// 建立（不存在才建）「品名更正紀錄」與隱藏的「品名更正明細」分頁。已存在的分頁不動內容
+function ensureCorrectionSheets_(ss) {
+  function make(name, headers, textCols) {
+    var sheet = ss.getSheetByName(name);
+    if (sheet) return sheet;
+    sheet = ss.insertSheet(name);
+    textCols.forEach(function (c) { sheet.getRange(1, c, sheet.getMaxRows(), 1).setNumberFormat('@'); });
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.setFrozenRows(1);
+    return sheet;
+  }
+  var corr = make(SHEET_CORRECTIONS, InspectionLogic.CORRECTION_HEADERS, InspectionLogic.CORRECTION_TEXT_COLUMNS);
+  var detailExisted = ss.getSheetByName(SHEET_CORRECTION_DETAIL) !== null;
+  var det = make(SHEET_CORRECTION_DETAIL, InspectionLogic.CORRECTION_DETAIL_HEADERS, [1, 2]);
+  if (!detailExisted) det.hideSheet();
+  return { corr: corr, det: det };
+}
+
+// 追加一列（先設文字欄為純文字再寫入），回傳列號
+function appendFormatted_(sheet, textCols, values) {
+  var row = sheet.getLastRow() + 1;
+  if (row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), row - sheet.getMaxRows());
+  sheet.getRangeList(textCols.map(function (c) { return String.fromCharCode(64 + c) + row; })).setNumberFormat('@');
+  sheet.getRange(row, 1, 1, values.length).setValues([values]);
+  return row;
+}
+
+// 讀「檢查紀錄」資料列的前幾欄（紀錄ID、伺服器時間、機台、品名都在這個範圍內）。欄位索引由標題名稱推導
+function readRecordBlock_(sheet) {
+  if (!sheet) return [];
+  var last = sheet.getLastRow();
+  if (last < 2) return [];
+  var C = InspectionLogic.COL;
+  var width = Math.max(C.recordId, C.serverTime, C.machine, C.product) + 1;
+  return sheet.getRange(2, 1, last - 1, width).getValues();
+}
+
+function recordsSheetChecked_() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_RECORDS);
+  if (!sheet) return { error: '找不到「檢查紀錄」分頁，請先執行 setupSheets' };
+  if (!InspectionLogic.sameHeaders(readRecordHeaders_(sheet, InspectionLogic.RECORD_HEADERS.length), InspectionLogic.RECORD_HEADERS)) {
+    return { error: HEADER_MISMATCH_ERROR };
+  }
+  return { sheet: sheet };
+}
+
+// 依更正ID 找「品名更正紀錄」的一列：{ row（試算表列號）, c }；找不到回 null
+function findCorrection_(rid) {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_CORRECTIONS);
+  if (!sheet || rid === null) return null;
+  var rows = dataRows_(sheet);
+  for (var i = 0; i < rows.length; i++) {
+    var c = InspectionLogic.parseCorrectionRow(rows[i], i);
+    if (!c.skip && c.id === rid) return { row: i + 2, c: c };
+  }
+  return null;
+}
+
+// 「進行中」且品名與正確品名都相同的更正（前端斷線後換了 requestId 要接著做完時用）
+function findIncompleteByPair_(product, target) {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_CORRECTIONS);
+  if (!sheet) return null;
+  var p = InspectionLogic.normalizeText(String(product === undefined || product === null ? '' : product));
+  var t = InspectionLogic.normalizeText(String(target === undefined || target === null ? '' : target));
+  var rows = dataRows_(sheet);
+  for (var i = 0; i < rows.length; i++) {
+    var c = InspectionLogic.parseCorrectionRow(rows[i], i);
+    if (!c.skip && c.status === InspectionLogic.CORR_RUNNING && c.wrongKey === p && c.targetKey === t) return { row: i + 2, c: c };
+  }
+  return null;
+}
+
+// 這次更正已記錄的紀錄ID：{ 小寫紀錄ID: true }
+function detailIds_(det, cid) {
+  var ids = {};
+  dataRows_(det).forEach(function (r) {
+    if (String(r[0]).toLowerCase() === cid) ids[String(r[1]).toLowerCase()] = true;
+  });
+  return ids;
+}
+
+// 把還沒記錄的紀錄ID 追加到明細（冪等）；回傳這次更正全部已記錄的紀錄ID
+function appendDetail_(det, cid, newIds) {
+  var ids = detailIds_(det, cid);
+  var add = newIds.filter(function (id) { return !Object.prototype.hasOwnProperty.call(ids, id.toLowerCase()); });
+  if (add.length > 0) {
+    var row = det.getLastRow() + 1;
+    var need = row + add.length - 1;
+    if (need > det.getMaxRows()) det.insertRowsAfter(det.getMaxRows(), need - det.getMaxRows());
+    det.getRange(row, 1, add.length, 2).setNumberFormat('@');
+    det.getRange(row, 1, add.length, 2).setValues(add.map(function (id) { return [cid, id]; }));
+    add.forEach(function (id) { ids[id.toLowerCase()] = true; });
+  }
+  return ids;
+}
+
+// 只改品名欄：分批用 RangeList 一次設同一個值，寫完重讀核對（紀錄ID 仍是原來那筆、品名已是 toKey）。回傳 { ok, bad }
+function rewriteProducts_(sheet, plan, toName, toKey) {
+  if (plan.length === 0) return { ok: true, bad: [] };
+  var col = String.fromCharCode(64 + InspectionLogic.COL.product + 1);
+  for (var i = 0; i < plan.length; i += REWRITE_BATCH) {
+    var batch = plan.slice(i, i + REWRITE_BATCH);
+    // 每一批寫入前重讀紀錄ID：列順序變了就在寫入前中止（已寫的批次都已記在明細）
+    var pre = InspectionLogic.verifyRowIds(readRecordBlock_(sheet), batch);
+    if (!pre.ok) return { ok: false, bad: pre.bad, before: true };
+    sheet.getRangeList(batch.map(function (p) { return col + p.row; })).setValue(toName);
+  }
+  SpreadsheetApp.flush();
+  return InspectionLogic.verifyRewrite(readRecordBlock_(sheet), plan, toKey);
+}
+
+function correctRejection_(errors, extra) {
+  var out = { ok: false, error: errors.map(function (x) { return x.message; }).join('；'), errors: errors };
+  Object.keys(extra || {}).forEach(function (k) { out[k] = extra[k]; });
+  return jsonOut_(out);
+}
+
+// GET correctPreview：不寫入。回傳方式、兩邊規格、受影響筆數與依機台的分佈
+function correctPreview_(p) {
+  var specs = readSpecs_().specs;
+  var rows = readRecordBlock_(SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_RECORDS));
+  var r = InspectionLogic.buildCorrectPreview({ product: p.product, target: p.target }, { specs: specs, aliases: aliasTable_() }, rows);
+  if (!r.ok) return correctRejection_(r.errors);
+  return jsonOut_(r);
+}
+
+// specAction op:'correct'（在 doPost 的鎖內）。順序：驗證 → 寫更正紀錄（進行中）→ 追加規格列 → 記明細並改寫檢查紀錄 → 改「完成」。
+// 每步冪等：同一個更正ID 重送，狀態為「進行中」就從頭重跑剩下的步驟；「完成」回 duplicate。
+function correct_(body) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var rid = InspectionLogic.requestIdOf(body.requestId);
+  var found = null;
+  if (body.resume === true) {
+    // 前端重新整理後換了 requestId：依錯誤品名與正確品名找「進行中」的那一筆接著做完（人員仍要通過檢查）
+    var regErr = InspectionLogic.registrantError(body.registrant, { inspectors: readInspectors_(), correctors: readCorrectors_() });
+    if (regErr !== '') return correctRejection_([{ field: 'registrant', message: regErr }]);
+    found = findIncompleteByPair_(body.product, body.target);
+    if (found === null) return correctRejection_([{ field: 'product', message: '找不到未完成的更正' }]);
+  } else if (rid !== null) {
+    found = findCorrection_(rid);
+  }
+  var c;
+  var row;
+  if (found !== null) {
+    c = found.c;
+    row = found.row;
+    if (c.status === InspectionLogic.CORR_DONE) {
+      return jsonOut_({ ok: true, duplicate: true, mode: c.mode === InspectionLogic.MODE_RENAME ? 'rename' : 'merge', count: c.count === null ? 0 : c.count, byMachine: [], spec: readSpecs_().specs[c.targetKey] || null });
+    }
+    if (c.status !== InspectionLogic.CORR_RUNNING) {
+      return correctRejection_([{ field: 'requestId', message: '這個更正已復原，請重新操作' }]);
+    }
+    if (body.resume !== true &&
+        (InspectionLogic.normalizeText(String(body.product)) !== c.wrongKey || InspectionLogic.normalizeText(String(body.target)) !== c.targetKey)) {
+      return correctRejection_([{ field: 'requestId', message: '要求ID 已用於其他更正' }]);
+    }
+  } else {
+    var v = InspectionLogic.validateCorrection(body, {
+      inspectors: readInspectors_(),
+      correctors: readCorrectors_(),
+      specs: readSpecs_().specs,
+      aliases: aliasTable_()
+    });
+    if (!v.ok) return correctRejection_(v.errors, v.current ? { current: v.current } : {});
+    var chk = recordsSheetChecked_(); // 寫任何東西之前先確認「檢查紀錄」的欄位版本
+    if (chk.error) return fail_(chk.error);
+    var sheets0 = ensureCorrectionSheets_(ss);
+    var rowValues = InspectionLogic.buildCorrectionRow(v.value, new Date());
+    row = appendFormatted_(sheets0.corr, InspectionLogic.CORRECTION_TEXT_COLUMNS, rowValues);
+    c = InspectionLogic.parseCorrectionRow(rowValues, row - 2);
+  }
+  return runCorrection_(ss, c, row);
+}
+
+// 更正紀錄已寫好（進行中）之後的步驟。c：更正紀錄（parseCorrectionRow）；row：它在「品名更正紀錄」的列號
+function runCorrection_(ss, c, row) {
+  var sheets = ensureCorrectionSheets_(ss);
+  var chk = recordsSheetChecked_();
+  if (chk.error) return fail_(chk.error);
+  // 追加「品名規格」列（已追加過的不再追加）
+  var specSh = specSheet_();
+  InspectionLogic.planCorrectionSpecRows(c, dataRows_(specSh)).forEach(function (r) { appendSpecRow_(specSh, r); });
+  // 找出要改的紀錄，先把紀錄ID 記到明細（中途斷線也不會漏掉），再改寫品名欄
+  var rows = readRecordBlock_(chk.sheet);
+  var plan = InspectionLogic.planRewrite(rows, c.wrongKey, null);
+  var ids = appendDetail_(sheets.det, c.id, plan.map(function (p) { return p.id; }));
+  var verify = rewriteProducts_(chk.sheet, plan, c.targetKey, c.targetKey);
+  if (!verify.ok && verify.before) {
+    return fail_('更正中止：檢查紀錄的列順序有變動（可能被排序過），這一批尚未寫入，狀態保持「進行中」。請確認紀錄表沒有人在排序後重試（可從清單按「繼續完成」）');
+  }
+  if (!verify.ok) {
+    return fail_('更正中止：寫入後核對不符（檢查紀錄的列可能被排序過），狀態保持「進行中」，請通知管理者');
+  }
+  var count = Object.keys(ids).length;
+  sheets.corr.getRange(row, InspectionLogic.CORR.count + 1, 1, 2).setValues([[count, InspectionLogic.CORR_DONE]]);
+  SpreadsheetApp.flush(); // 在釋放鎖之前確保寫入已生效
+  var C = InspectionLogic.COL;
+  var by = InspectionLogic.summarizeByMachine(rows, function (r) {
+    return Object.prototype.hasOwnProperty.call(ids, String(r[C.recordId]).toLowerCase());
+  });
+  return jsonOut_({
+    ok: true,
+    mode: c.mode === InspectionLogic.MODE_RENAME ? 'rename' : 'merge',
+    count: count,
+    byMachine: by,
+    spec: readSpecs_().specs[c.targetKey] || null
+  });
+}
+
+/**
+ * 3.6 期管理函式：復原一次更正。在 Apps Script 編輯器執行 revertCorrection('更正ID')（更正ID 見「品名更正紀錄」第 1 欄）。
+ * 依「品名更正明細」把那些紀錄的品名改回錯誤品名；錯誤品名追加一列空白狀態（帶原上下限）；更正紀錄標「已復原」。
+ * 更正之後經別名換名寫入的新紀錄不還原。有多次連續更正時，要由新到舊依序復原。可重複執行。
+ */
+function revertCorrection(correctionId) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(LOCK_WAIT_MS);
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var rid = InspectionLogic.requestIdOf(correctionId);
+    var found = findCorrection_(rid);
+    if (found === null) throw new Error('找不到更正ID：' + correctionId);
+    var c = found.c;
+    if (c.status === InspectionLogic.CORR_REVERTED) return { ok: true, already: true, restored: 0 };
+    if (c.wrongSpec === null) throw new Error('更正紀錄缺少錯誤品名的規格，無法復原');
+    var sheets = ensureCorrectionSheets_(ss);
+    var blocker = InspectionLogic.blockingCorrection(c, dataRows_(sheets.corr));
+    if (blocker !== '') {
+      var why = '請先復原 更正ID ' + blocker + '（它把「' + c.target + '」又更正掉了），再復原這一筆';
+      console.log('復原拒絕：' + why);
+      throw new Error(why);
+    }
+    var chk = recordsSheetChecked_();
+    if (chk.error) throw new Error(chk.error);
+    var ids = detailIds_(sheets.det, c.id);
+    var plan = InspectionLogic.planRewrite(readRecordBlock_(chk.sheet), c.targetKey, ids);
+    var verify = rewriteProducts_(chk.sheet, plan, c.wrongKey, c.wrongKey);
+    if (!verify.ok) throw new Error('復原中止：' + (verify.before ? '檢查紀錄的列順序有變動' : '寫入後核對不符') + '（檢查紀錄的列可能被排序過），可重新執行');
+    appendSpecRow_(specSheet_(), InspectionLogic.buildRevertSpecRow(c, new Date(), '管理者復原', dataRows_(specSheet_())));
+    sheets.corr.getRange(found.row, InspectionLogic.CORR.status + 1, 1, 1).setValues([[InspectionLogic.CORR_REVERTED]]);
+    SpreadsheetApp.flush();
+    var planned = {};
+    plan.forEach(function (p) { planned[p.id.toLowerCase()] = true; });
+    var skippedIds = Object.keys(ids).filter(function (id) { return !planned[id]; });
+    var out = { ok: true, restored: plan.length, skipped: skippedIds.length, skippedIds: skippedIds };
+    if (skippedIds.length > 0) console.log('復原略過（這些紀錄已不是「' + c.target + '」，請管理者處理）：' + skippedIds.join(', '));
+    console.log('復原完成：' + JSON.stringify(out));
+    return out;
+  } finally {
+    try { lock.releaseLock(); } catch (relErr) { /* ignore */ }
+  }
 }
 
 function doPost(e) {
@@ -419,11 +712,23 @@ function doPost(e) {
       machines: machines,
       inspectors: inspectors,
       allInspectors: body.fromQueue === true ? readAllInspectors_() : null,
-      specs: specs
+      specs: specs,
+      aliases: aliasTable_()
     });
+    if (!result.ok && result.retry === true) return fail_('品名更正尚未完成，請稍後重試'); // 沒有 errors：前端留在佇列重試
     if (!result.ok) {
       var msg = result.errors.map(function (x) { return x.message; }).join('；');
-      return jsonOut_({ ok: false, error: msg, errors: result.errors });
+      var rejected = { ok: false, error: msg, errors: result.errors };
+      var correctedTo = correctedToOf_(result.errors);
+      if (correctedTo !== '') {
+        // 3.6 期：品名已更正，前端自動換名。同時帶正確品名目前的規格與完整別名表，前端不必等 init 重新讀取
+        rejected.correctedTo = correctedTo;
+        var ck = InspectionLogic.normalizeText(correctedTo);
+        var cs = Object.prototype.hasOwnProperty.call(specs, ck) ? specs[ck] : null;
+        if (cs !== null && cs.disabled !== true && cs.merged !== true) rejected.correctedSpec = cs;
+        rejected.productAliases = InspectionLogic.aliasMapForInit(aliasTable_());
+      }
+      return jsonOut_(rejected);
     }
 
     var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_RECORDS);

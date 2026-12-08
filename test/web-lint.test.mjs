@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import vm from 'node:vm';
 import { createHash } from 'node:crypto';
+import { outsideCorrect } from './fakes/correct-region.mjs';
 
 const webDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const read = (f) => readFileSync(join(webDir, f), 'utf8');
@@ -129,7 +130,7 @@ test('A-sw：app shell 清單涵蓋 index.html 載入的所有本地檔案', () 
 });
 
 test('2.1 介面文字不得出現「更正」（index.html、app.js、core.js）', () => {
-  for (const f of ['index.html', 'app.js', 'core.js']) assert.ok(!read(f).includes('更正'), f);
+  for (const f of ['index.html', 'app.js', 'core.js']) assert.ok(!outsideCorrect(read(f)).includes('更正'), f);
 });
 test('2.1 index.html 有完成畫面、提醒、新增品名連結與浮動提示的元件', () => {
   const html = read('index.html');
@@ -254,7 +255,7 @@ test('2.2 style.css：新增畫面的尺寸（按鈕 56、取消寬 120、勾選
   assert.match(read('index.html'), /class="recent spec-existing"/);
 });
 test('2.2 介面仍無「更正」（含新增畫面文字）', () => {
-  for (const f of ['index.html', 'app.js', 'core.js']) assert.ok(!read(f).includes('更正'), f);
+  for (const f of ['index.html', 'app.js', 'core.js']) assert.ok(!outsideCorrect(read(f)).includes('更正'), f);
 });
 test('2.2 sw.js 的 app shell 不含外部網址（新增畫面不需要新檔案）', () => {
   assert.ok(!/https?:\/\//.test(read('sw.js').replace(/\/\*[\s\S]*?\*\//g, '')));
@@ -371,7 +372,7 @@ test('2.3 style.css：選單全螢幕、清單捲動、列高 60、關閉鈕 56�
   assert.ok(!css.includes('.combo'));
 });
 test('2.3 介面仍無「更正」', () => {
-  for (const f of ['index.html', 'app.js', 'core.js']) assert.ok(!read(f).includes('更正'), f);
+  for (const f of ['index.html', 'app.js', 'core.js']) assert.ok(!outsideCorrect(read(f)).includes('更正'), f);
 });
 
 test('2.3 style.css：已不在清單（.missing）時按鈕文字可換行、按鈕可長高；app.js 套用該 class', () => {
@@ -471,7 +472,7 @@ test('3.3 app.js：送出前把 inspector 設為登入人員；新增品名規�
   assert.match(js, /S\.form\.inspector = S\.session\.inspector;\s*\/\/ 記在登入人員名下/);
   assert.match(js, /Core\.newSpecDraft\(keyword, S\.session\.inspector\)/);
   assert.match(js, /d\.registrant = S\.session\.inspector/);
-  assert.match(js, /Core\.classifySubmitRejection\(r\.errors\) === 'relogin'/);
+  assert.match(js, /var rejKind = Core\.classifySubmitRejection\(r\.errors\);\s*if \(rejKind === 'relogin'\) \{ reloginAfterRejection\(\); return; \}/);
   assert.match(js, /pushState\(\{ screen: Core\.FORM_SCREEN \}/);
   assert.match(js, /Core\.switchPlan\(S\.form\)/);
   assert.match(js, /Core\.draftOwnership\(owner, S\.session\.inspector\)/);
