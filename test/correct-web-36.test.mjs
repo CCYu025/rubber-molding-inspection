@@ -613,3 +613,16 @@ test('L2 app.js：被擋時先在本機合併、存快取，再在背景 refresh
   assert.ok(h.indexOf('Core.saveCache(') >= 0);
   assert.ok(h.indexOf('renderProductButton();') > h.indexOf('S.form.product = st.product;'));
 });
+test('L2 被擋後本機合併：改名（正確品名不在舊 init）靠 correctedSpec 進清單；後端帶的整張別名表要併入', async () => {
+  const env = envWithRecords();
+  const staleInit = get(env, { action: 'init', m: 'H2' });
+  assert.equal(post(env, walk(env, W, 'new-9', uid('50000030')).payload).ok, true);
+  const out = await C.submitOrQueue(goodInput({ product: W, recordId: uid('60000030') }), async (p) => post(env, p), C.createQueue(mem()));
+  assert.equal(out.info.correctedSpec.product, 'NEW-9');
+  const r = C.correctedSubmitApply(out.errors, W, staleInit, out.info);
+  assert.ok(r.init.specs.some((s) => s.product === 'NEW-9' && s.lower === 4.4 && s.upper === 4.9));
+  assert.deepEqual(C.productButtonText(r.product, r.init.specs), { text: 'NEW-9', placeholder: false, missing: false });
+  assert.equal(post(env, goodInput({ product: r.product, recordId: uid('60000031') })).ok, true);
+  const syn = C.correctedSubmitApply(out.errors, W, staleInit, { correctedSpec: null, productAliases: { 'ZZ-1': 'NEW-9' } });
+  assert.equal(syn.init.productAliases['ZZ-1'], 'NEW-9');
+});
