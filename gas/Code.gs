@@ -720,7 +720,14 @@ function doPost(e) {
       var msg = result.errors.map(function (x) { return x.message; }).join('；');
       var rejected = { ok: false, error: msg, errors: result.errors };
       var correctedTo = correctedToOf_(result.errors);
-      if (correctedTo !== '') rejected.correctedTo = correctedTo; // 3.6 期：品名已更正，前端自動換名
+      if (correctedTo !== '') {
+        // 3.6 期：品名已更正，前端自動換名。同時帶正確品名目前的規格與完整別名表，前端不必等 init 重新讀取
+        rejected.correctedTo = correctedTo;
+        var ck = InspectionLogic.normalizeText(correctedTo);
+        var cs = Object.prototype.hasOwnProperty.call(specs, ck) ? specs[ck] : null;
+        if (cs !== null && cs.disabled !== true && cs.merged !== true) rejected.correctedSpec = cs;
+        rejected.productAliases = InspectionLogic.aliasMapForInit(aliasTable_());
+      }
       return jsonOut_(rejected);
     }
 

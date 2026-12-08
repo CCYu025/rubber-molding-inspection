@@ -440,9 +440,9 @@ const fnBody = (name) => {
   return app.slice(i, j + 5);
 };
 test('E9 app.js：送出被擋走 classifySubmitRejection 的結果，corrected 分支呼叫處理函式並 return', () => {
-  assert.match(app, /var rejKind = Core\.classifySubmitRejection\(r\.errors\);\n\s*if \(rejKind === 'relogin'\) \{ reloginAfterRejection\(\); return; \}\n\s*if \(rejKind === 'corrected'\) \{ handleCorrectedRejection\(r\.errors\); return; \}/);
+  assert.match(app, /var rejKind = Core\.classifySubmitRejection\(r\.errors\);\n\s*if \(rejKind === 'relogin'\) \{ reloginAfterRejection\(\); return; \}\n\s*if \(rejKind === 'corrected'\) \{ handleCorrectedRejection\(r\.errors, r\.info\); return; \}/);
   const h = fnBody('handleCorrectedRejection');
-  assert.match(h, /var st = Core\.correctedSubmitState\(errors\);/);
+  assert.match(h, /var st = Core\.correctedSubmitApply\(errors, S\.form\.product, S\.init, info\);\n\s*S\.init = st\.init;\n\s*S\.ctx = Core\.buildCtx\(S\.init\);\n\s*Core\.saveCache\(store, S\.machine, S\.init, Date\.now\(\)\);/);
   assert.match(h, /S\.form\.product = st\.product;/);
   assert.match(h, /await refreshInit\(\);/); // 換名後重新讀取規格
   assert.match(h, /showToast\(st\.notice\)/);
@@ -568,4 +568,48 @@ test('L2 F23／F08／F25 app.js 精確斷言：onCorrectGo 守門與 here 判斷
   assert.match(rs, /if \(S\.mgr !== m\) \{ if \(toast !== ''\) showToast\(toast\); return; \}/);
   assert.match(rs, /if \(kind === 'ok'\) \{ showToast\(toast\); loadMgrData\(\); \}/);
   assert.ok(rs.indexOf('m.sending = true;') >= 0 && rs.indexOf('m.sending = true;') < rs.indexOf('await Core.postSpec('));
+});
+
+// ---------- 被擋後本機立即合併（refreshInit 失敗也能再送）----------
+test('L2 被擋後本機合併：init 重新讀取逾時，品名仍在清單內、不缺項、選單沒有舊名、可直接再送出並成功', async () => {
+  const env = envWithRecords();
+  // 手機還拿著更正前的 init
+  const staleInit = get(env, { action: 'init', m: 'H2' });
+  assert.ok(staleInit.specs.some((s) => s.product === W));
+  assert.equal(post(env, walk(env, W, R, uid('50000020')).payload).ok, true);
+  const form = Object.assign(C.newForm('H2'), { product: W });
+  const res = post(env, goodInput({ product: W, recordId: uid('60000020') }));
+  const q = C.createQueue(mem());
+  const out = await C.submitOrQueue(goodInput({ product: W, recordId: uid('60000020') }), async (p) => post(env, p), q);
+  assert.equal(out.kind, 'rejected');
+  assert.equal(C.classifySubmitRejection(out.errors), 'corrected');
+  assert.equal(out.info.correctedSpec.product, R);
+  assert.ok(res.correctedSpec);
+  const r = C.correctedSubmitApply(out.errors, form.product, staleInit, out.info); // 完全沒有 refreshInit 的結果
+  assert.equal(r.product, R);
+  assert.equal(r.notice, '品名已更正為 ' + R + '，請重新確認後再送出');
+  const ctx = C.buildCtx(r.init);
+  assert.ok(Object.keys(ctx.specs).includes(R), '正確品名在清單內');
+  assert.ok(!Object.keys(ctx.specs).includes(L.normalizeText(W)), '選單沒有舊名');
+  assert.deepEqual(C.productButtonText(r.product, r.init.specs), { text: R, placeholder: false, missing: false });
+  assert.equal(C.pickerItems(r.init.specs, '', []).groups.some((g) => g.items.some((x) => x.product === W)), false);
+  assert.equal(r.init.productAliases[L.normalizeText(W)], R);
+  // 不缺項、可再送出，後端接受
+  const f2 = Object.assign(C.newForm('H2'), { product: r.product, inspector: '測試甲', category: '巡檢', mold: 'M1', tempUpper: '150', tempLower1: '1', tempLower2: '1', tempLower3: '1', thicknessMin: '1.8', thicknessMax: '1.9', judgment: 'OK' });
+  assert.deepEqual(C.missingFields(f2, ctx), []);
+  assert.equal(post(env, goodInput({ product: r.product, recordId: uid('60000021') })).ok, true);
+  // 後端沒帶資料（舊後端）：至少品名與別名換好
+  const bare = C.correctedSubmitApply(out.errors, W, staleInit, undefined);
+  assert.equal(bare.product, R);
+  assert.equal(bare.init.productAliases[L.normalizeText(W)], R);
+  assert.ok(!bare.init.specs.some((s) => s.product === W));
+  assert.deepEqual(C.correctedSubmitApply(out.errors, W, null, null).init.productAliases[L.normalizeText(W)], R);
+});
+test('L2 app.js：被擋時先在本機合併、存快取，再在背景 refreshInit（失敗不影響）', () => {
+  const h = fnBody('handleCorrectedRejection');
+  assert.match(h, /S\.form\.product = st\.product;\n\s*S\.staleProduct = '';/);
+  assert.ok(h.indexOf('Core.correctedSubmitApply') >= 0 && h.indexOf('Core.correctedSubmitApply') < h.indexOf('await refreshInit();'));
+  assert.ok(h.indexOf('S.init = st.init;') >= 0 && h.indexOf('S.init = st.init;') < h.indexOf('S.form.product = st.product;'));
+  assert.ok(h.indexOf('Core.saveCache(') >= 0);
+  assert.ok(h.indexOf('renderProductButton();') > h.indexOf('S.form.product = st.product;'));
 });

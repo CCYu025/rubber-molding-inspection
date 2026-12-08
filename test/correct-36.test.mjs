@@ -883,3 +883,27 @@ test('L2 T2 驗證層：沒有品名結果又沒有錯誤時補一則錯誤（�
   assert.equal(r.ok, false);
   assert.ok(r.errors.some((e) => e.field === 'product'));
 });
+
+// ---------- 被擋時帶 correctedSpec 與 productAliases ----------
+test('L2 被擋的即時送出帶 correctedSpec（正確品名目前規格）與完整 productAliases；目標停用或已併入時不帶 correctedSpec', () => {
+  const env = env36();
+  merged(env, 500);
+  const r = post(env, goodInput({ product: W }));
+  assert.equal(r.ok, false);
+  assert.equal(r.correctedTo, R);
+  assert.deepEqual([r.correctedSpec.product, r.correctedSpec.lower, r.correctedSpec.upper], [R, 4.4, 4.8]);
+  assert.equal(typeof r.correctedSpec.timestamp, 'string');
+  assert.deepEqual({ ...r.productAliases }, { ...initOf(env).productAliases });
+  assert.equal(r.productAliases[L.normalizeText(W)], R);
+  // 目標之後被停用：仍回 correctedTo 與別名，但不帶 correctedSpec
+  const t = get(env, { action: 'specList' }).specs.find((s) => s.product === R);
+  assert.equal(post(env, { action: 'specAction', op: 'disable', requestId: RID(501), product: R, registrant: '測試甲', baseTimestamp: t.timestamp }).ok, true);
+  const r2 = post(env, goodInput({ product: W }));
+  assert.equal(r2.correctedTo, R);
+  assert.equal('correctedSpec' in r2, false);
+  assert.ok(r2.productAliases);
+  // 沒被更正的拒絕不帶這兩項
+  const r3 = post(env, goodInput({ product: 'NOPE-1' }));
+  assert.equal('correctedSpec' in r3, false);
+  assert.equal('productAliases' in r3, false);
+});

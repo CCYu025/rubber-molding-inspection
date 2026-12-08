@@ -661,7 +661,7 @@
     if (r.kind === 'rejected') {
       var rejKind = Core.classifySubmitRejection(r.errors);
       if (rejKind === 'relogin') { reloginAfterRejection(); return; }
-      if (rejKind === 'corrected') { handleCorrectedRejection(r.errors); return; }
+      if (rejKind === 'corrected') { handleCorrectedRejection(r.errors, r.info); return; }
       showErrors(r.errors);
       scheduleDraft();
       return;
@@ -1967,8 +1967,11 @@
   }
 
   // 即時送出被擋（別支手機剛更正了這個品名）：自動換成正確品名、重新讀取規格，請人員重新確認後再送
-  async function handleCorrectedRejection(errors) {
-    var st = Core.correctedSubmitState(errors);
+  async function handleCorrectedRejection(errors, info) {
+    var st = Core.correctedSubmitApply(errors, S.form.product, S.init, info);
+    S.init = st.init;
+    S.ctx = Core.buildCtx(S.init);
+    Core.saveCache(store, S.machine, S.init, Date.now());
     S.form.product = st.product;
     S.staleProduct = '';
     clearError('product');

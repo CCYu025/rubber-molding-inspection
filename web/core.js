@@ -516,7 +516,13 @@
     }
     var kind = classifyResponse(res);
     if (kind === 'ok') return { kind: 'ok', errors: [] };
-    if (kind === 'rejected') return { kind: 'rejected', errors: rejectionErrors(res) };
+    if (kind === 'rejected') {
+      var rej = { kind: 'rejected', errors: rejectionErrors(res) };
+      if (isObject(res.correctedSpec) || isObject(res.productAliases)) {
+        rej.info = { correctedSpec: isObject(res.correctedSpec) ? res.correctedSpec : null, productAliases: isObject(res.productAliases) ? res.productAliases : null };
+      }
+      return rej;
+    }
     if (!queue.add(payload)) return { kind: 'queue-failed', errors: [] };
     return { kind: 'queued', errors: [] };
   }
@@ -1739,6 +1745,27 @@
     var to = correctedToOf(errors);
     return { product: to, notice: correctedNotice(to) + '，請重新確認後再送出' };
   }
+
+  // 被擋後立刻在本機合併（不等 init 重新讀取，讀取逾時也能再送）：別名表、正確品名的規格、最近用過、品名換成正確品名。
+  // wrong：被擋的品名；info：{ correctedSpec, productAliases }（後端帶的，可能沒有）。回 { init, product, notice }
+  function correctedSubmitApply(errors, wrong, init, info) {
+    var st = correctedSubmitState(errors);
+    var inf = isObject(info) ? info : {};
+    var base = isObject(init) ? init : {};
+    var next = base;
+    if (isObject(inf.productAliases)) {
+      next = Object.assign({}, next, { productAliases: Object.assign({}, aliasesOf(next), inf.productAliases) });
+    }
+    var w = Logic.normalizeText(typeof wrong === 'string' ? wrong : '');
+    if (w !== '' && w !== Logic.normalizeText(st.product)) {
+      var al = Object.assign({}, aliasesOf(next));
+      al[w] = st.product;
+      next = Object.assign({}, next, { productAliases: al });
+    }
+    if (isObject(inf.correctedSpec)) next = mergeSpec(next, inf.correctedSpec);
+    next = applyAliasesToInit(next);
+    return { init: next, product: st.product, notice: st.notice };
+  }
   /* 3.6-correct:end */
 
   /* 3.6-correct:begin */
@@ -2177,6 +2204,7 @@
     draftAliasNotice: draftAliasNotice,
     correctedToOf: correctedToOf,
     correctedSubmitState: correctedSubmitState,
+    correctedSubmitApply: correctedSubmitApply,
     correctNavTitle: correctNavTitle,
     mgrBarKind: mgrBarKind,
     correctPreviewOutdated: correctPreviewOutdated,
