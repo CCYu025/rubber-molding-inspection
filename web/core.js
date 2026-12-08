@@ -2018,6 +2018,55 @@
     };
   }
 
+
+  // 更正成功後，清單在本機先更新（不等 specList 重新讀取，讀取逾時也不影響）：錯誤品名拿掉、正確品名更新或加入。
+  // 回 { data, item }；item 是正確品名在新清單中的項目。變更紀錄放一筆「更正」（時間用本機時間，重新讀取後換成後端的正式內容）
+  function correctPatchCatalog(catalog, wrongName, payload, res, nowIso) {
+    var list = normalizeCatalog(catalog);
+    var wk = Logic.normalizeText(str(wrongName));
+    var wrong = findCatalogItem(list, wrongName);
+    var name = correctedTargetName(res, payload);
+    var rs = isObject(res) && isObject(res.spec) ? res.spec : {};
+    var rest = list.filter(function (s) { return Logic.normalizeText(s.product) !== wk; });
+    var cur = findCatalogItem(rest, name);
+    var lower = finiteOrNull(Logic.parseNumber(rs.lower));
+    var upper = finiteOrNull(Logic.parseNumber(rs.upper));
+    if (lower === null) lower = cur ? cur.lower : (wrong ? wrong.lower : 0);
+    if (upper === null) upper = cur ? cur.upper : (wrong ? wrong.upper : 0);
+    var mode = isObject(res) && res.mode === 'merge' ? '合併' : '改名';
+    var entry = {
+      timestamp: typeof nowIso === 'string' ? nowIso : '', lower: wrong ? wrong.lower : lower, upper: wrong ? wrong.upper : upper,
+      registrant: str(payload.registrant), status: '更正', origin: wrong ? wrong.product : str(wrongName), mode: mode,
+      count: isObject(res) && typeof res.count === 'number' ? res.count : 0
+    };
+    var oldWrong = (wrong ? wrong.history : []).map(function (h) { return Object.assign({}, h, { origin: h.origin || wrong.product }); });
+    var item = {
+      product: name, lower: lower, upper: upper,
+      timestamp: str(rs.timestamp) !== '' ? str(rs.timestamp) : (cur ? cur.timestamp : ''),
+      registrant: str(rs.registrant) !== '' ? str(rs.registrant) : (cur ? cur.registrant : str(payload.registrant)),
+      disabled: cur ? cur.disabled : (wrong ? wrong.disabled : false), invalid: lower >= upper,
+      history: [entry].concat(cur ? cur.history : [], oldWrong)
+    };
+    if (cur && cur.alerts) item.alerts = cur.alerts;
+    var data = rest.filter(function (s) { return Logic.normalizeText(s.product) !== Logic.normalizeText(name); }).concat([item]);
+    data.sort(function (a, b) { return Logic.naturalCompare(a.product, b.product); });
+    return { data: data, item: item };
+  }
+
+  // 「繼續完成」成功後清單的狀態（暫時資料，重新讀取成功才換成正式內容）
+  function correctPatchState(catalog, payload, res) {
+    return { data: correctPatchCatalog(catalog, str(payload.product), payload, res, new Date().toISOString()).data, provisional: true };
+  }
+
+  // 更正成功後詳細頁的狀態（套到管理狀態）：直接進正確品名的詳細頁，清單已在本機更新；重新讀取在背景
+  function correctResultState(catalog, payload, res, nowIso, uuidFn) {
+    var r = correctPatchCatalog(catalog, str(payload.product), payload, res, nowIso);
+    return {
+      view: 'detail', data: r.data, provisional: true, item: r.item, draft: newActionDraft(r.item, uuidFn), corr: null, sending: false,
+      panel: null, serverErrors: {}, notice: '', showAll: false, uncertain: false, hint: false, fresh: true, pendingSync: false
+    };
+  }
+
   // 清單上「有更正未完成」：整理後端的 incomplete（格式不對的丟掉）
   function normalizeIncomplete(list) {
     var out = [];
@@ -2232,6 +2281,9 @@
     classifyCorrectResponse: classifyCorrectResponse,
     correctFailState: correctFailState,
     correctDoneToast: correctDoneToast,
+    correctPatchCatalog: correctPatchCatalog,
+    correctPatchState: correctPatchState,
+    correctResultState: correctResultState,
     applyCorrectionResult: applyCorrectionResult,
     normalizeIncomplete: normalizeIncomplete,
     incompleteText: incompleteText,

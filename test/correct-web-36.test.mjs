@@ -478,7 +478,8 @@ test('E9 app.js：送出流程——先擋、先鎖再送、ok 先換別名、st
   assert.ok(go.indexOf('applyCorrectionToApp(payload, res)') >= 0 && go.indexOf('applyCorrectionToApp(payload, res)') < go.indexOf('if (!here) { showToast(toast); return; }'), '離開畫面也要換別名');
   assert.match(go, /if \(kind === 'stale'\) \{[\s\S]*unwindMgr\(2, function \(\) \{\n\s*Object\.assign\(m, Core\.detailViewState\(\)\);[\s\S]*handleStale\(m, payload\.product\);/);
   assert.match(go, /Object\.assign\(m, Core\.correctFailState\(m\.corr, kind, res\)\);/);
-  assert.match(fnBody('finishCorrect'), /unwindMgr\(3, async function \(\) \{[\s\S]*Object\.assign\(m, Core\.correctDoneState\(\)\);[\s\S]*await loadMgrData\(\);[\s\S]*openMgrDetail\(name, true\)/);
+  assert.match(fnBody('finishCorrect'), /unwindMgr\(2, function \(\) \{[\s\S]*Object\.assign\(m, Core\.correctResultState\(m\.data, payload, res, new Date\(\)\.toISOString\(\)\)\);[\s\S]*refreshDetailAfterLoad\(m\);/);
+  assert.ok(!/loadMgrData\(\)|openMgrDetail\(/.test(fnBody('finishCorrect')), '成功後的畫面不依賴重新讀取');
   assert.match(fnBody('unwindMgr'), /backThen\(function \(\) \{ unwindMgr\(n - 1, then\); \}\);/);
   const next = fnBody('onCorrectNext');
   assert.match(next, /if \(Core\.correctPreviewOutdated\(m\.corr, res\)\) \{/);
@@ -625,4 +626,57 @@ test('L2 被擋後本機合併：改名（正確品名不在舊 init）靠 corre
   assert.equal(post(env, goodInput({ product: r.product, recordId: uid('60000031') })).ok, true);
   const syn = C.correctedSubmitApply(out.errors, W, staleInit, { correctedSpec: null, productAliases: { 'ZZ-1': 'NEW-9' } });
   assert.equal(syn.init.productAliases['ZZ-1'], 'NEW-9');
+});
+
+// ---------- 成功後的畫面不依賴重新讀取 ----------
+test('L2 成功後本機更新：重新讀取失敗時，清單沒有錯誤品名、直接得到正確品名的詳細頁（變更紀錄帶更正）', () => {
+  const env = envWithRecords();
+  const cat0 = C.normalizeCatalog(get(env, { action: 'specList' }).specs);
+  const { payload } = walk(env, W, R, uid('50000040'));
+  const res = post(env, payload);
+  assert.equal(res.ok, true);
+  const st = C.correctResultState(cat0, payload, res, '2026-12-09T02:00:00.000Z');
+  assert.equal(st.view, 'detail');
+  assert.deepEqual(st.data.map((x) => x.product).sort(), ['OTHER-1', R]);
+  assert.equal(st.item.product, R);
+  assert.deepEqual([st.item.lower, st.item.upper, st.item.disabled], [4.4, 4.8, false]);
+  assert.equal(st.item.timestamp, res.spec.timestamp);
+  assert.equal(C.canSaveNow(st.item), true);
+  assert.equal(st.draft.lower, '4.40');
+  assert.equal(st.provisional, true);
+  assert.equal(st.corr, null);
+  assert.equal(st.sending, false);
+  const lines = st.item.history.map((h) => C.historyLine(h));
+  assert.equal(lines[0].note, '更正：' + W + ' 併入（5 筆紀錄）');
+  assert.ok(lines.some((l) => l.note === '（原 ' + W + '）'));
+  assert.equal(cat0.length, 3); // 原清單不改
+  assert.equal(C.correctDoneToast(res, payload), '已更正：5 筆檢查紀錄改為 ' + R);
+});
+test('L2 成功後本機更新：改名（含已停用保持停用）與「繼續完成」清單更新', () => {
+  const cat = C.normalizeCatalog([
+    { product: 'OFF-OLD', lower: 2, upper: 3, timestamp: T1, registrant: '測試甲', disabled: true, history: [{ timestamp: T1, lower: 2, upper: 3, registrant: '測試甲', status: '停用' }] },
+    { product: 'KEEP-1', lower: 1, upper: 2, timestamp: T1, registrant: '測試甲', disabled: false, history: [] },
+  ]);
+  const payload = { product: 'OFF-OLD', target: 'OFF-NEW', registrant: '測試甲' };
+  const res = { ok: true, mode: 'rename', count: 0, spec: { product: 'OFF-NEW', lower: 2, upper: 3, timestamp: '2026-12-09T01:00:00.000Z', registrant: '測試甲' } };
+  const st = C.correctResultState(cat, payload, res, '2026-12-09T01:00:00.000Z');
+  assert.deepEqual(st.data.map((x) => x.product), ['KEEP-1', 'OFF-NEW']);
+  assert.equal(st.item.disabled, true);
+  assert.equal(st.item.history[0].mode, '改名');
+  assert.equal(st.item.history[1].origin, 'OFF-OLD');
+  // 沒帶 spec（舊回應）：仍能顯示，規格沿用錯誤品名
+  const bare = C.correctResultState(cat, payload, { ok: true, count: 0 }, '2026-12-09T01:00:00.000Z');
+  assert.equal(bare.item.product, 'OFF-NEW');
+  assert.deepEqual([bare.item.lower, bare.item.upper], [2, 3]);
+  assert.equal(C.canSaveNow(bare.item), false); // 沒有正式時間戳記：不能拿來當 baseTimestamp
+  // 繼續完成
+  const ps = C.correctPatchState(cat, payload, res);
+  assert.equal(ps.provisional, true);
+  assert.deepEqual(ps.data.map((x) => x.product), ['KEEP-1', 'OFF-NEW']);
+  assert.equal(C.correctPatchState(null, payload, res).data.length, 1);
+});
+test('L2 app.js：繼續完成成功後先在本機更新清單，再背景重新讀取', () => {
+  const rs = fnBody('onResume');
+  assert.match(rs, /if \(kind === 'ok'\) Object\.assign\(m, Core\.correctPatchState\(m\.data, payload, res\)\);\n\s*renderMgr\(\);/);
+  assert.ok(rs.indexOf('correctPatchState') > rs.indexOf('resumeDoneState'));
 });

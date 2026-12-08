@@ -2037,6 +2037,7 @@
     var toast = kind === 'ok' ? applyCorrectionToApp(payload, res) : '';
     if (S.mgr !== m) { if (toast !== '') showToast(toast); return; }
     Object.assign(m, Core.resumeDoneState(kind, res, entry));
+    if (kind === 'ok') Object.assign(m, Core.correctPatchState(m.data, payload, res));
     renderMgr();
     if (kind === 'ok') { showToast(toast); loadMgrData(); }
   }
@@ -2245,18 +2246,16 @@
     $(m.corr.uncertain === true ? 'mcf-retry' : 'mcf-err').scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
-  // 更正完成：退回清單、重新讀取，進入正確品名的詳細頁
+  // 更正完成：退回詳細頁那一層，用回應在本機更新清單並直接顯示正確品名的詳細頁，重新讀取放背景
   function finishCorrect(m, payload, res, toast) {
-    var name = Core.correctedTargetName(res, payload);
-    unwindMgr(3, async function () {
+    unwindMgr(2, function () { // 退回詳細頁那一層（清單那層在它之下），直接顯示正確品名；不等重新讀取
       if (S.mgr !== m) return;
-      Object.assign(m, Core.correctDoneState());
+      Object.assign(m, Core.correctResultState(m.data, payload, res, new Date().toISOString()));
       m.actionToken++;
       renderMgr();
-      var ok = await loadMgrData();
-      if (S.mgr !== m) return;
-      if (ok && m.view === 'list' && Core.findCatalogItem(m.data, name)) openMgrDetail(name, true);
+      window.scrollTo(0, 0);
       showToast(toast);
+      refreshDetailAfterLoad(m); // 背景重新讀取：失敗不蓋掉成功結果
     });
   }
 
