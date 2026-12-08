@@ -519,7 +519,9 @@
     if (kind === 'rejected') {
       var rej = { kind: 'rejected', errors: rejectionErrors(res) };
       if (isObject(res.correctedSpec) || isObject(res.productAliases)) {
-        rej.info = { correctedSpec: isObject(res.correctedSpec) ? res.correctedSpec : null, productAliases: isObject(res.productAliases) ? res.productAliases : null };
+        rej.info = {};
+        if (isObject(res.correctedSpec)) rej.info.correctedSpec = res.correctedSpec;
+        if (isObject(res.productAliases)) rej.info.productAliases = res.productAliases;
       }
       return rej;
     }
@@ -2055,7 +2057,7 @@
 
   // 「繼續完成」成功後清單的狀態（暫時資料，重新讀取成功才換成正式內容）
   function correctPatchState(catalog, payload, res) {
-    return { data: correctPatchCatalog(catalog, str(payload.product), payload, res, new Date().toISOString()).data, provisional: true };
+    return { data: correctPatchCatalog(catalog, str(payload.product), payload, res, new Date().toISOString()).data, provisional: true, resumeError: '' };
   }
 
   // 更正成功後詳細頁的狀態（套到管理狀態）：直接進正確品名的詳細頁，清單已在本機更新；重新讀取在背景
@@ -2063,8 +2065,14 @@
     var r = correctPatchCatalog(catalog, str(payload.product), payload, res, nowIso);
     return {
       view: 'detail', data: r.data, provisional: true, item: r.item, draft: newActionDraft(r.item, uuidFn), corr: null, sending: false,
-      panel: null, serverErrors: {}, notice: '', showAll: false, uncertain: false, hint: false, fresh: true, pendingSync: false
+      panel: null, serverErrors: {}, notice: '', showAll: false, uncertain: false, hint: false, fresh: true, pendingSync: false, resumeError: ''
     };
+  }
+
+  // 成功後目前規格的強調（fresh）到時間要清掉
+  var FRESH_MS = 2500;
+  function freshClearedState() {
+    return { fresh: false };
   }
 
   // 清單上「有更正未完成」：整理後端的 incomplete（格式不對的丟掉）
@@ -2121,7 +2129,7 @@
   }
 
   function correctedTargetName(res, payload) {
-    return isObject(res) && isObject(res.spec) && typeof res.spec.product === 'string' && res.spec.product !== '' ? res.spec.product : str(payload.target);
+    return isObject(res) && isObject(res.spec) && typeof res.spec.product === 'string' && res.spec.product !== '' ? res.spec.product : Logic.normalizeText(str(payload.target));
   }
 
   // 繼續完成後（成功或失敗）清單的狀態
@@ -2284,6 +2292,8 @@
     correctPatchCatalog: correctPatchCatalog,
     correctPatchState: correctPatchState,
     correctResultState: correctResultState,
+    freshClearedState: freshClearedState,
+    FRESH_MS: FRESH_MS,
     applyCorrectionResult: applyCorrectionResult,
     normalizeIncomplete: normalizeIncomplete,
     incompleteText: incompleteText,

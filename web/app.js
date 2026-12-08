@@ -2255,6 +2255,12 @@
       renderMgr();
       window.scrollTo(0, 0);
       showToast(toast);
+      var freshToken = m.actionToken;
+      setTimeout(function () { // 強調 2.5 秒後清除（離開畫面或已有新動作就不動）
+        if (S.mgr !== m || m.actionToken !== freshToken) return;
+        Object.assign(m, Core.freshClearedState());
+        $('md-cur-box').classList.remove('fresh');
+      }, Core.FRESH_MS);
       refreshDetailAfterLoad(m); // 背景重新讀取：失敗不蓋掉成功結果
     });
   }

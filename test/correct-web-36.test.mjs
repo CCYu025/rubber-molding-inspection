@@ -680,3 +680,43 @@ test('L2 app.js：繼續完成成功後先在本機更新清單，再背景重�
   assert.match(rs, /if \(kind === 'ok'\) Object\.assign\(m, Core\.correctPatchState\(m\.data, payload, res\)\);\n\s*renderMgr\(\);/);
   assert.ok(rs.indexOf('correctPatchState') > rs.indexOf('resumeDoneState'));
 });
+
+// ---------- 第四輪小項 ----------
+test('L2 fresh 高亮 2.5 秒後清除（用 actionToken 與 S.mgr 守門）；成功狀態清 resumeError', () => {
+  const fc = fnBody('finishCorrect');
+  assert.match(fc, /var freshToken = m\.actionToken;\n\s*setTimeout\(function \(\) \{[^\n]*\n\s*if \(S\.mgr !== m \|\| m\.actionToken !== freshToken\) return;\n\s*Object\.assign\(m, Core\.freshClearedState\(\)\);\n\s*\$\('md-cur-box'\)\.classList\.remove\('fresh'\);\n\s*\}, Core\.FRESH_MS\);/);
+  assert.equal(C.FRESH_MS, 2500);
+  assert.deepEqual(C.freshClearedState(), { fresh: false });
+  const cat = catalog();
+  const payload = { product: W, target: R, registrant: '測試甲' };
+  const res = { ok: true, mode: 'merge', count: 1, spec: { product: R, lower: 4.4, upper: 4.8, timestamp: T1 } };
+  assert.equal(C.correctResultState(cat, payload, res, T1).resumeError, '');
+  assert.equal(C.correctResultState(cat, payload, res, T1).fresh, true);
+  assert.equal(C.correctPatchState(cat, payload, res).resumeError, '');
+  const m = { resumeError: '舊的錯誤' };
+  Object.assign(m, C.correctPatchState(cat, payload, res));
+  assert.equal(m.resumeError, '');
+});
+test('L2 submitOrQueue：被擋回應只有 productAliases 時 info.productAliases 存在、correctedSpec 為 undefined；兩者都沒有就沒有 info', async () => {
+  const send = (res) => async () => res;
+  const base = { ok: false, errors: [{ field: 'product', message: 'm', correctedTo: R }] };
+  const a = await C.submitOrQueue({ x: 1 }, send({ ...base, productAliases: { [W]: R } }), C.createQueue(mem()));
+  assert.deepEqual(a.info.productAliases, { [W]: R });
+  assert.equal(a.info.correctedSpec, undefined);
+  assert.equal('correctedSpec' in a.info, false);
+  const b = await C.submitOrQueue({ x: 1 }, send({ ...base, correctedSpec: { product: R, lower: 1, upper: 2 } }), C.createQueue(mem()));
+  assert.equal(b.info.correctedSpec.product, R);
+  assert.equal(b.info.productAliases, undefined);
+  const c = await C.submitOrQueue({ x: 1 }, send(base), C.createQueue(mem()));
+  assert.equal('info' in c, false);
+});
+test('L2 回應沒有 spec：品名用正規化後的 payload.target（提示、別名、清單一致）', () => {
+  const payload = { product: W, target: 'twg-125g5by11', registrant: '測試甲' };
+  const res = { ok: true, mode: 'merge', count: 2 };
+  assert.equal(C.correctedTargetName(res, payload), R);
+  assert.equal(C.correctDoneToast(res, payload), '已更正：2 筆檢查紀錄改為 ' + R);
+  const a = C.applyCorrectionResult({ machine: 'H2', specs: [{ product: W, lower: 4.4, upper: 4.9, timestamp: T1 }] }, W, payload, res);
+  assert.equal(a.init.productAliases[L.normalizeText(W)], R);
+  assert.equal(a.product, R);
+  assert.equal(C.correctResultState(catalog(), payload, res, T1).item.product, R);
+});
