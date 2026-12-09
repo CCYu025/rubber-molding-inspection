@@ -440,7 +440,7 @@ const fnBody = (name) => {
   return app.slice(i, j + 5);
 };
 test('E9 app.js：送出被擋走 classifySubmitRejection 的結果，corrected 分支呼叫處理函式並 return', () => {
-  assert.match(app, /var rejKind = Core\.classifySubmitRejection\(r\.errors\);\n\s*if \(rejKind === 'relogin'\) \{ reloginAfterRejection\(\); return; \}\n\s*if \(rejKind === 'corrected'\) \{ handleCorrectedRejection\(r\.errors, r\.info\); return; \}/);
+  assert.match(app, /var rejKind = Core\.classifySubmitRejection\(r\.errors, r\.info\);\n\s*if \(rejKind === 'relogin'\) \{ reloginAfterRejection\(\); return; \}\n\s*if \(rejKind === 'corrected'\) \{ handleCorrectedRejection\(r\.errors, r\.info\); return; \}/);
   const h = fnBody('handleCorrectedRejection');
   assert.match(h, /var st = Core\.correctedSubmitApply\(errors, S\.form\.product, S\.init, info\);\n\s*S\.init = st\.init;\n\s*S\.ctx = Core\.buildCtx\(S\.init\);\n\s*Core\.saveCache\(store, S\.machine, S\.init, Date\.now\(\)\);/);
   assert.match(h, /S\.form\.product = st\.product;/);

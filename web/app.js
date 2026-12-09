@@ -17,7 +17,8 @@
   var FOCUS_ID = {
     product: 'f-product', mold: 'f-mold', tempUpper: 'f-tempUpper',
     tempLower1: 'f-tempLower1', tempLower2: 'f-tempLower2', tempLower3: 'f-tempLower3',
-    thicknessMin: 'f-thicknessMin', thicknessMax: 'f-thicknessMax', abnormal: 'f-abnormal', measure: 'f-measure'
+    thicknessMin: 'f-thicknessMin', thicknessMax: 'f-thicknessMax', membraneMin: 'f-membraneMin', membraneMax: 'f-membraneMax',
+    abnormal: 'f-abnormal', measure: 'f-measure'
   };
 
   var S = {
@@ -31,6 +32,8 @@
     submitting: false,
     lastTemps: { tempUpper: null, tempLower1: null, tempLower2: null, tempLower3: null },
     lastThickEdited: 'thicknessMax', // 最小值＞最大值的錯誤標在使用者最後編輯的那一格
+    lastMemEdited: 'membraneMax', // 防爆膜同上
+    memPrev: null, // 3.7 期：上一次畫面依據的規格（判斷防爆膜欄位是否「因換品名而出現」）
     pick: null, // 品名全螢幕選單的狀態（null ＝ 沒開）
     staleProduct: '', // 草稿或清單更新後「已不在清單」的品名（S.form.product 為空）
     confirmDelete: null,
@@ -178,7 +181,8 @@
       var p = e.payload || {};
       li.appendChild(el('p', 'rejected-reason', e.reason || '後端拒絕此紀錄'));
       li.appendChild(el('p', 'rejected-meta',
-        '品名 ' + String(p.product || '') + '　模號 ' + String(p.mold || '') + '　人員 ' + String(p.inspector || '')));
+        '品名 ' + String(p.product || '') + '　模號 ' + String(p.mold || '') + '　人員 ' + String(p.inspector || '') +
+        (Core.membraneText(p) !== '' ? '　防爆膜 ' + Core.membraneText(p) : '')));
       var del = el('button', 'rejected-del', S.confirmDelete === e.id ? '再按一次確認刪除' : '刪除本機紀錄');
       del.type = 'button';
       if (S.confirmDelete === e.id) del.classList.add('confirm');
@@ -281,6 +285,10 @@
     var time = $('spec-time');
     body.classList.remove('warn');
     var spec = S.form.product ? S.ctx.specs[Logic.normalizeText(S.form.product)] : null;
+    var memLine = $('spec-membrane');
+    var mr = spec ? Core.membraneRangeText(Core.membraneOf(spec)) : '';
+    memLine.hidden = mr === '';
+    memLine.textContent = mr !== '' ? '防爆膜厚度 下限 ' + Core.membraneOf(spec).lower + '　上限 ' + Core.membraneOf(spec).upper : '';
     if (!spec) {
       body.textContent = '選擇品名後顯示';
       time.textContent = '';
@@ -305,11 +313,42 @@
     $('f-tempLower3').value = f.tempLower3;
     $('f-thicknessMin').value = f.thicknessMin;
     $('f-thicknessMax').value = f.thicknessMax;
+    $('f-membraneMin').value = f.membraneMin || '';
+    $('f-membraneMax').value = f.membraneMax || '';
     $('f-abnormal').value = f.abnormal;
     $('f-measure').value = f.measure;
     renderToggles();
     renderSpec();
     renderProductButton();
+    S.memPrev = currentSpec(); // 不提示（還原草稿、初次顯示）
+    renderMembraneGroup(Core.membraneVisible(S.memPrev));
+  }
+
+  // ---------- 3.7 期：防爆膜厚度欄位 ----------
+  function currentSpec() {
+    return S.form && S.ctx && S.form.product !== '' ? (S.ctx.specs[Logic.normalizeText(S.form.product)] || null) : null;
+  }
+
+  function renderMembraneGroup(visible) {
+    $('membrane-group').hidden = !visible;
+  }
+
+  // 品名或規格改變後：依目前品名的規格顯示或隱藏防爆膜欄位，換到沒有防爆膜的品名就清空數值（決策在 Core.membraneOnProductChange）。
+  // hint：因換品名而出現時提示一次
+  function applyMembraneState(hint) {
+    if (!S.form || !S.ctx) return;
+    var spec = currentSpec();
+    var r = Core.membraneOnProductChange(S.form, S.memPrev, spec);
+    S.form.membraneMin = r.form.membraneMin;
+    S.form.membraneMax = r.form.membraneMax;
+    S.memPrev = spec;
+    if (r.cleared) { clearError('membraneMin'); clearError('membraneMax'); }
+    $('f-membraneMin').value = S.form.membraneMin;
+    $('f-membraneMax').value = S.form.membraneMax;
+    renderMembraneGroup(r.visible);
+    renderMissing();
+    if (r.cleared) scheduleDraft();
+    if (hint === true && r.hint) showToast(Core.MEMBRANE_HINT);
   }
 
   // ---------- 錯誤顯示 ----------
@@ -350,7 +389,7 @@
     clearAllErrors();
     var firstByField = {};
     var general = [];
-    Core.remapThicknessErrors(errors, S.lastThickEdited).forEach(function (e) {
+    Core.remapThicknessErrors(Core.remapThicknessErrors(errors, S.lastThickEdited), S.lastMemEdited).forEach(function (e) {
       if (fieldBox(e.field)) { if (!firstByField[e.field]) firstByField[e.field] = e.message; }
       else if (e.message) general.push(e.message);
     });
@@ -421,6 +460,7 @@
     renderProductButton();
     clearError('product');
     renderSpec();
+    applyMembraneState(true);
     onFormChanged();
   }
 
@@ -579,13 +619,22 @@
   function bindInputs() {
     [['f-mold', 'mold'], ['f-tempUpper', 'tempUpper'], ['f-tempLower1', 'tempLower1'],
       ['f-tempLower2', 'tempLower2'], ['f-tempLower3', 'tempLower3'], ['f-thicknessMin', 'thicknessMin'],
-      ['f-thicknessMax', 'thicknessMax'], ['f-abnormal', 'abnormal'], ['f-measure', 'measure']].forEach(function (p) {
+      ['f-thicknessMax', 'thicknessMax'], ['f-membraneMin', 'membraneMin'], ['f-membraneMax', 'membraneMax'],
+      ['f-abnormal', 'abnormal'], ['f-measure', 'measure']].forEach(function (p) {
       $(p[0]).addEventListener('input', function () {
         S.form[p[1]] = $(p[0]).value;
         if (p[1] === 'thicknessMin' || p[1] === 'thicknessMax') {
           S.lastThickEdited = p[1];
           // 兩格互相約束：改其中一格，另一格上「最小值不能大於最大值」的錯誤一併清除
           ['thicknessMin', 'thicknessMax'].forEach(function (k) {
+            var box = fieldBox(k);
+            var errEl = box && box.querySelector('.err');
+            if (errEl && errEl.textContent === Logic.MIN_GT_MAX_MESSAGE) clearError(k);
+          });
+        }
+        if (p[1] === 'membraneMin' || p[1] === 'membraneMax') {
+          S.lastMemEdited = p[1];
+          ['membraneMin', 'membraneMax'].forEach(function (k) {
             var box = fieldBox(k);
             var errEl = box && box.querySelector('.err');
             if (errEl && errEl.textContent === Logic.MIN_GT_MAX_MESSAGE) clearError(k);
@@ -659,9 +708,10 @@
     var r = await Core.submitOrQueue(payload, sendPayload, S.queue);
     setSubmitting(false);
     if (r.kind === 'rejected') {
-      var rejKind = Core.classifySubmitRejection(r.errors);
+      var rejKind = Core.classifySubmitRejection(r.errors, r.info);
       if (rejKind === 'relogin') { reloginAfterRejection(); return; }
       if (rejKind === 'corrected') { handleCorrectedRejection(r.errors, r.info); return; }
+      if (rejKind === 'membraneRequired') { handleMembraneRequired(r.errors, r.info); return; }
       showErrors(r.errors);
       scheduleDraft();
       return;
@@ -680,6 +730,30 @@
     showDone(payload, r.kind === 'queued', now.getTime());
     if (r.kind === 'ok') flush();
     renderHeader();
+  }
+
+  // 3.7 期：品名剛被加上防爆膜規格（後端回 membraneRequired）。用回應的 currentSpec 在本機更新規格（不等重新讀取），
+  // 顯示欄位、提示補填，不自動重送
+  async function handleMembraneRequired(errors, info) {
+    var ap = Core.membraneRequiredApply(S.init, info, S.form.product);
+    if (!ap.needsReload) {
+      S.init = ap.init;
+      S.ctx = Core.buildCtx(S.init);
+      Core.saveCache(store, S.machine, S.init, Date.now());
+      renderSpec();
+      applyMembraneState(false);
+      scheduleDraft();
+      $('form-err').textContent = ap.notice;
+      $('form-err').hidden = false;
+      showToast(ap.notice);
+      focusField('membraneMin');
+      return;
+    }
+    showErrors(errors); // 沒有 currentSpec：先顯示後端的訊息，再嘗試重新讀取規格
+    scheduleDraft();
+    await refreshInit();
+    renderSpec();
+    applyMembraneState(false);
   }
 
   // 完成畫面：狀態章、摘要表、主訊息。之後補送成功只會更新頁首待送數字，這裡不再變動。
@@ -794,9 +868,10 @@
 
   // ---------- 2.2 期：新增／更新品名規格（同一頁切換）----------
   var SPEC_FOCUS_ID = {
-    product: 's-product', lower: 's-lower', upper: 's-upper', registrant: 's-registrant', confirmUpdate: 's-confirm'
+    product: 's-product', lower: 's-lower', upper: 's-upper', membraneLower: 's-membraneLower', membraneUpper: 's-membraneUpper',
+    registrant: 's-registrant', confirmUpdate: 's-confirm'
   };
-  var SPEC_FIELDS = ['product', 'lower', 'upper', 'registrant', 'confirmUpdate'];
+  var SPEC_FIELDS = ['product', 'lower', 'upper', 'membraneLower', 'membraneUpper', 'registrant', 'confirmUpdate'];
   var LEAVE_FALLBACK_MS = 600;
 
   function sbox(field) { return document.querySelector('.field[data-sfield="' + field + '"]'); }
@@ -955,6 +1030,8 @@
     $('s-product').value = d.product;
     $('s-lower').value = d.lower;
     $('s-upper').value = d.upper;
+    $('s-membraneLower').value = d.membraneLower;
+    $('s-membraneUpper').value = d.membraneUpper;
     // 3.3 期：登錄人員就是登入人員，不能改
     d.registrant = S.session.inspector;
     $('s-registrant').textContent = '登錄人員：' + S.session.inspector + '（登入人員）';
@@ -980,8 +1057,16 @@
     $('spec-main').hidden = sp.offline;
     $('spec-bar').hidden = sp.offline;
     if (sp.offline) { renderNav(); return; }
-    var d = sp.draft;
     var chk = specCheck();
+    // 3.7 期：輸入到已存在的品名，防爆膜兩格沒動過就帶入現有的規格（動過的不覆蓋）
+    var filled = Core.specMembraneFill(sp.draft, chk.existing);
+    if (filled !== sp.draft) {
+      sp.draft = filled;
+      $('s-membraneLower').value = filled.membraneLower;
+      $('s-membraneUpper').value = filled.membraneUpper;
+      chk = specCheck();
+    }
+    var d = sp.draft;
     var existing = chk.existing;
     var wasOff = !!existing && existing.disabled === true;
     sp.titleText = wasOff ? '重新啟用品名規格' : (existing ? '更新品名規格' : '新增品名規格');
@@ -1001,8 +1086,9 @@
     if (existing) {
       $('s-existing-title').textContent = String(existing.product) + (wasOff ? ' 曾停用' : ' 已有規格');
       var when = specDate(existing.timestamp);
+      var exMem = Core.membraneRangeText(Core.membraneOf(existing));
       $('s-existing-line').textContent = Core.fmtMm(existing.lower) + ' – ' + Core.fmtMm(existing.upper) + ' mm' +
-        (when ? '（' + when + ' 版）' : '');
+        (exMem !== '' ? '・防爆膜 ' + exMem : '') + (when ? '（' + when + ' 版）' : '');
     }
     $('s-existing-note').textContent = wasOff ? '這個品名曾停用，儲存後會重新啟用' : '儲存後以新規格為準，舊紀錄的規格快照不受影響。';
     $('s-confirm-text').textContent = wasOff ? '確認重新啟用這個品名' : '確認更新這個品名的規格';
@@ -1013,7 +1099,8 @@
     var live = {};
     chk.errors.forEach(function (e) {
       var always = (e.field === 'product' && d.product.trim() !== '') ||
-        ((e.field === 'lower' || e.field === 'upper') && e.message === '下限必須小於上限');
+        ((e.field === 'lower' || e.field === 'upper') && e.message === '下限必須小於上限') ||
+        ((e.field === 'membraneLower' || e.field === 'membraneUpper') && e.message === '防爆膜下限必須小於上限');
       if (always || sp.showAll) live[e.field] = e.message;
     });
     SPEC_FIELDS.forEach(function (f) {
@@ -1054,6 +1141,12 @@
     });
     $('s-lower').addEventListener('input', function () { S.spec.draft.lower = $('s-lower').value; onSpecEdited(); });
     $('s-upper').addEventListener('input', function () { S.spec.draft.upper = $('s-upper').value; onSpecEdited(); });
+    ['membraneLower', 'membraneUpper'].forEach(function (k) {
+      $('s-' + k).addEventListener('input', function () {
+        S.spec.draft = Core.onMembraneEdit(S.spec.draft, k, $('s-' + k).value);
+        onSpecEdited();
+      });
+    });
     $('s-confirm').addEventListener('click', function () {
       S.spec.draft.confirmUpdate = !S.spec.draft.confirmUpdate;
       onSpecEdited();
@@ -1104,6 +1197,7 @@
     }
     renderSpec();
     renderProductButton();
+    applyMembraneState(false);
     renderMissing();
     if (onScreen) { S.pendingToast = r.toast; } else { showToast(r.toast); }
   }
@@ -1380,7 +1474,7 @@
     var m = newMgrState();
     if (Core.mgrEntryState(isOnline()) === 'offline') m.mode = 'offline';
     var fp = S.form.product !== '' ? S.ctx.specs[Logic.normalizeText(S.form.product)] : null;
-    m.formSpecBefore = fp ? { product: S.form.product, lower: fp.lower, upper: fp.upper } : null;
+    m.formSpecBefore = fp ? { product: S.form.product, lower: fp.lower, upper: fp.upper, membrane: fp.membrane || null } : null;
     S.mgr = m;
     try { history.replaceState({ screen: Core.MGR_SCREEN }, ''); } catch (e) { /* 不影響使用 */ } // 取代品名選單那一層，不再 push
     $('mgr-q').value = '';
@@ -1404,7 +1498,8 @@
     // 表單目前選的品名在管理畫面被改了規格：厚度規格（參考）已換新，提示一下
     var b = m ? m.formSpecBefore : null;
     var after = b && S.form.product !== '' ? S.ctx.specs[Logic.normalizeText(S.form.product)] : null;
-    var note = Core.specChangeNotice(b ? b.product : '', b, after ? { lower: after.lower, upper: after.upper } : null);
+    applyMembraneState(false); // 品名在管理畫面被改了防爆膜規格：移除就清空並隱藏，新加上就顯示
+    var note = Core.specChangeNotice(b ? b.product : '', b, after ? { lower: after.lower, upper: after.upper, membrane: after.membrane || null } : null);
     if (note !== '' && Logic.normalizeText(S.form.product) === Logic.normalizeText(b.product)) showToast(note);
   }
 
@@ -1567,10 +1662,16 @@
     $('md-current-title').textContent = off ? '停用前的規格' : '目前規格';
     $('md-cur-box').classList.toggle('fresh', m.fresh === true);
     $('md-current').textContent = it.invalid ? '規格有誤' : Core.fmtMm(it.lower) + ' – ' + Core.fmtMm(it.upper) + ' mm';
+    var itMem = Core.membraneOf(it);
+    $('md-current-mem').textContent = it.membraneInvalid === true ? '防爆膜規格有誤' : '防爆膜 ' + (itMem ? Core.membraneRangeText(itMem).replace('–', ' – ') + ' mm' : '沒有');
+    $('md-current-mem').classList.toggle('bad', it.membraneInvalid === true);
+    $('md-mem-clear').hidden = it.membraneInvalid !== true;
     $('md-meta').textContent = off ? '' : Core.updatedByText(it);
     $('md-edit-title').textContent = off ? '重新啟用的規格（帶入停用前的值）' : '修改規格';
     $('md-lower').value = m.draft.lower;
     $('md-upper').value = m.draft.upper;
+    $('md-membraneLower').value = m.draft.membraneLower || '';
+    $('md-membraneUpper').value = m.draft.membraneUpper || '';
     $('md-registrant').textContent = (off ? '登錄人員：' : '修改人：') + S.session.inspector + '（登入人員）';
     var ul = $('md-hist');
     ul.textContent = '';
@@ -1580,6 +1681,7 @@
       var li = el('li');
       li.appendChild(el('span', 'md-h-when', l.when));
       li.appendChild(el('span', 'md-h-range', l.range));
+      li.appendChild(el('span', 'md-h-mem', l.membrane));
       li.appendChild(el('span', 'md-h-who', l.who));
       if (l.tag !== '') li.appendChild(el('span', 'md-h-tag', l.tag));
       appendHistNote(li, l);
@@ -1600,7 +1702,7 @@
     if (m.showAll) {
       local = Core.partitionActionErrors(Core.specActionCheck(it.disabled ? 'enable' : 'update', m.draft, it, S.ctx.inspectors, S.session.inspector));
     }
-    ['lower', 'upper'].forEach(function (f) {
+    ['lower', 'upper', 'membraneLower', 'membraneUpper'].forEach(function (f) {
       var box = mfieldBox(f);
       var msg = m.serverErrors[f] || local.fields[f] || '';
       box.classList.toggle('chg', ch[f]);
@@ -1636,6 +1738,11 @@
     if (!m || !m.draft) return;
     m.draft.lower = $('md-lower').value;
     m.draft.upper = $('md-upper').value;
+    var mlo = $('md-membraneLower').value;
+    var mup = $('md-membraneUpper').value;
+    if (mlo !== m.draft.membraneLower || mup !== m.draft.membraneUpper) m.draft.membraneClear = false; // 自己改了防爆膜：不再是「明確清除」
+    m.draft.membraneLower = mlo;
+    m.draft.membraneUpper = mup;
     m.serverErrors = {};
     m.notice = '';
     m.hint = false;
@@ -1677,7 +1784,7 @@
     if (errs.length > 0) {
       m.showAll = true;
       renderMgrDetailState();
-      var first = ['lower', 'upper'].filter(function (f) { return errs.some(function (e) { return e.field === f; }); })[0];
+      var first = ['lower', 'upper', 'membraneLower', 'membraneUpper'].filter(function (f) { return errs.some(function (e) { return e.field === f; }); })[0];
       if (first) focusMgrField(first);
       else $('md-err').scrollIntoView({ block: 'center', behavior: 'smooth' });
       return;
@@ -1781,6 +1888,7 @@
     }
     renderSpec();
     renderProductButton();
+    applyMembraneState(false);
     renderMissing();
     return r.toast;
   }
@@ -1824,7 +1932,7 @@
         m.notice = part.general.join('；');
         m.showAll = true;
         renderMgrDetailState();
-        var first = ['lower', 'upper'].filter(function (f) { return part.fields[f]; })[0];
+        var first = ['lower', 'upper', 'membraneLower', 'membraneUpper'].filter(function (f) { return part.fields[f]; })[0];
         if (first) focusMgrField(first);
         else if (m.notice !== '') $('md-err').scrollIntoView({ block: 'center', behavior: 'smooth' });
       });
@@ -1908,6 +2016,19 @@
     $('mgr-add').addEventListener('click', function () { enterSpecAdd(false, '', false, 'mgr'); });
     $('md-lower').addEventListener('input', onMgrEdited);
     $('md-upper').addEventListener('input', onMgrEdited);
+    $('md-membraneLower').addEventListener('input', onMgrEdited);
+    $('md-membraneUpper').addEventListener('input', onMgrEdited);
+    $('md-mem-clear').addEventListener('click', function () { // 防爆膜規格有誤：明確清空（兩格留空儲存）
+      var m = S.mgr;
+      if (!m || !m.draft || !m.item || m.sending) return;
+      m.draft.membraneLower = '';
+      m.draft.membraneUpper = '';
+      m.draft.membraneClear = true;
+      m.serverErrors = {};
+      m.notice = '';
+      m.hint = false;
+      renderMgrDetail();
+    });
     $('btn-mgr-save').addEventListener('click', onMgrSave);
     $('md-disable').addEventListener('click', function () {
       var m = S.mgr;
@@ -1953,6 +2074,7 @@
     clearError('product');
     renderProductButton();
     renderSpec();
+    applyMembraneState(false);
     renderMissing();
     showToast(r.notice);
     scheduleDraft();
@@ -1977,6 +2099,7 @@
     clearError('product');
     renderProductButton();
     renderSpec();
+    applyMembraneState(false); // 正確品名有防爆膜規格 → 欄位出現（仍由人員確認後再送）
     renderMissing();
     scheduleDraft();
     $('form-err').textContent = st.notice;
@@ -1985,6 +2108,7 @@
     showToast(st.notice);
     await refreshInit();
     renderSpec();
+    applyMembraneState(false);
   }
 
   // 更正成功後：填表用的資料（別名、清單、最近用過、表單目前的品名）跟著換，回提示文字
@@ -2001,6 +2125,7 @@
     }
     renderSpec();
     renderProductButton();
+    applyMembraneState(false);
     renderMissing();
     return r.toast;
   }
@@ -2333,6 +2458,7 @@
         renderMissing();
         scheduleDraft();
       }
+      applyMembraneState(false); // 規格重新讀到：防爆膜規格有增減時跟著顯示或隱藏
       renderProductButton();
       if (S.pick) { S.pick.recent = pickRecent(); renderPicker(); }
     } else if (kind === 'machine-error') {

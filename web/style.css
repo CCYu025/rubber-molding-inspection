@@ -260,6 +260,12 @@ select.ctl { appearance: auto; }
 .chk[aria-checked="true"] .chk-box::before { content: "\2713"; }
 .spec-change-warn { margin: 4px 0 0; font-weight: 700; }
 .spec-confirm.has-error .chk { border: 3px solid var(--ng); border-radius: 6px; }
+/* 3.7 期：防爆膜厚度群組——左側粗色條和產品厚度區分 */
+.membrane-group { border-left: 6px solid #3A3E43; padding-left: 10px; }
+.membrane-group > .lbl { margin: 0 0 6px; }
+.spec-mem { font-size: 18px; }
+.md-current-mem { font-size: 18px; margin-top: 2px; }
+.md-mem-clear { margin: 6px 0 0; min-height: 44px; }
 .spec-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0 0 18px; }
 .spec-pair .field { margin: 0; }
 .ctl-spec { height: 64px; font-size: 26px; text-align: center; min-width: 0; }

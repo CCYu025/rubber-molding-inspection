@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#3A3E43">
 <title>橡膠成型檢查紀錄表</title>
-<link rel="stylesheet" href="style.css?v=68b0cc8f72">
+<link rel="stylesheet" href="style.css?v=d4111f63cf">
 </head>
 <body>
 <header id="hdr" class="hdr" hidden>
@@ -176,6 +176,7 @@
       <div class="spec" id="spec-box" aria-live="polite">
         <div class="spec-title">厚度規格（參考）</div>
         <div class="spec-body" id="spec-body">選擇品名後顯示</div>
+        <div class="spec-body spec-mem" id="spec-membrane" hidden></div>
         <div class="hint" id="spec-time"></div>
       </div>
 
@@ -190,6 +191,22 @@
           <div class="field" data-field="thicknessMax">
             <label class="lbl lbl-sm" for="f-thicknessMax">最大值</label>
             <input id="f-thicknessMax" class="ctl ctl-thick mono" type="text" inputmode="decimal" autocomplete="off">
+            <p class="err" role="alert" hidden></p>
+          </div>
+        </div>
+      </div>
+
+      <div class="field-group membrane-group" id="membrane-group" role="group" aria-labelledby="lbl-membrane" hidden>
+        <span class="lbl" id="lbl-membrane">防爆膜厚度（mm）</span>
+        <div class="thick-pair">
+          <div class="field" data-field="membraneMin">
+            <label class="lbl lbl-sm" for="f-membraneMin">最小值</label>
+            <input id="f-membraneMin" class="ctl ctl-thick mono" type="text" inputmode="decimal" autocomplete="off">
+            <p class="err" role="alert" hidden></p>
+          </div>
+          <div class="field" data-field="membraneMax">
+            <label class="lbl lbl-sm" for="f-membraneMax">最大值</label>
+            <input id="f-membraneMax" class="ctl ctl-thick mono" type="text" inputmode="decimal" autocomplete="off">
             <p class="err" role="alert" hidden></p>
           </div>
         </div>
@@ -277,6 +294,22 @@
           </div>
         </div>
 
+        <div class="field-group membrane-group" role="group" aria-labelledby="lbl-s-membrane">
+          <span class="lbl" id="lbl-s-membrane">防爆膜厚度（選填・沒有防爆膜的產品留空）</span>
+          <div class="spec-pair">
+            <div class="field" data-sfield="membraneLower">
+              <label class="lbl lbl-sm" for="s-membraneLower">防爆膜下限 mm</label>
+              <input id="s-membraneLower" class="ctl ctl-spec mono" type="text" inputmode="decimal" autocomplete="off">
+              <p class="err" role="alert" hidden></p>
+            </div>
+            <div class="field" data-sfield="membraneUpper">
+              <label class="lbl lbl-sm" for="s-membraneUpper">防爆膜上限 mm</label>
+              <input id="s-membraneUpper" class="ctl ctl-spec mono" type="text" inputmode="decimal" autocomplete="off">
+              <p class="err" role="alert" hidden></p>
+            </div>
+          </div>
+        </div>
+
         <div class="field" data-sfield="registrant">
           <p class="registrant-line" id="s-registrant"></p>
           <p class="err" role="alert" hidden></p>
@@ -330,7 +363,7 @@
       <p class="form-err" id="md-retry-msg" role="alert" hidden>不確定是否已儲存，請按重試（不會重複）</p>
       <section class="sec">
         <h2 class="sec-title" id="md-current-title">目前規格</h2>
-        <div class="md-cur-box" id="md-cur-box"><div class="md-current mono" id="md-current"></div></div>
+        <div class="md-cur-box" id="md-cur-box"><div class="md-current mono" id="md-current"></div><div class="md-current md-current-mem mono" id="md-current-mem"></div></div>
         <p class="hint" id="md-meta"></p>
       </section>
       <section class="sec">
@@ -346,6 +379,22 @@
             <input id="md-upper" class="ctl ctl-spec mono" type="text" inputmode="decimal" autocomplete="off">
             <p class="err" role="alert" hidden></p>
           </div>
+        </div>
+        <div class="field-group membrane-group" role="group" aria-labelledby="lbl-md-membrane">
+          <span class="lbl" id="lbl-md-membrane">防爆膜厚度（沒有防爆膜的產品留空）</span>
+          <div class="spec-pair">
+            <div class="field" data-mfield="membraneLower">
+              <label class="lbl lbl-sm" for="md-membraneLower">防爆膜下限 mm<span class="chg-mark" hidden>已修改</span></label>
+              <input id="md-membraneLower" class="ctl ctl-spec mono" type="text" inputmode="decimal" autocomplete="off">
+              <p class="err" role="alert" hidden></p>
+            </div>
+            <div class="field" data-mfield="membraneUpper">
+              <label class="lbl lbl-sm" for="md-membraneUpper">防爆膜上限 mm<span class="chg-mark" hidden>已修改</span></label>
+              <input id="md-membraneUpper" class="ctl ctl-spec mono" type="text" inputmode="decimal" autocomplete="off">
+              <p class="err" role="alert" hidden></p>
+            </div>
+          </div>
+          <button type="button" class="btn md-mem-clear" id="md-mem-clear" hidden>清除有誤的防爆膜規格</button>
         </div>
         <p class="registrant-line" id="md-registrant"></p>
         <p class="form-err" id="md-err" role="alert" hidden></p>
@@ -504,6 +553,6 @@
 <script src="config.js?v=dfa4c1fb3d"></script>
 <script src="logic.js?v=fe378c67ca"></script>
 <script src="core.js?v=7695fa555e"></script>
-<script src="app.js?v=749322a62d"></script>
+<script src="app.js?v=fd81ced3c0"></script>
 </body>
 </html>
