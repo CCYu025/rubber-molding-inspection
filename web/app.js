@@ -1035,7 +1035,7 @@
     $('s-membraneUpper').value = d.membraneUpper;
     // 3.3 期：登錄人員就是登入人員，不能改
     d.registrant = S.session.inspector;
-    $('s-registrant').textContent = '登錄人員：' + S.session.inspector + '（登入人員）';
+    $('s-registrant').textContent = '登錄人員：' + S.session.inspector;
   }
 
   function renderSpecBar() {
@@ -1676,7 +1676,7 @@
     $('md-upper').value = m.draft.upper;
     $('md-membraneLower').value = m.draft.membraneLower || '';
     $('md-membraneUpper').value = m.draft.membraneUpper || '';
-    $('md-registrant').textContent = (off ? '登錄人員：' : '修改人：') + S.session.inspector + '（登入人員）';
+    $('md-registrant').textContent = (off ? '登錄人員：' : '修改人：') + S.session.inspector;
     var ul = $('md-hist');
     ul.textContent = '';
     if (it.history.length === 0) ul.appendChild(el('li', '', '沒有紀錄'));
@@ -1850,12 +1850,12 @@
       Core.specDiffLines(m.item, m.draft).forEach(function (l) {
         lines.appendChild(el('li', l.changed ? 'changed' : '', l.text));
       });
-      $('mgr-panel-sub').textContent = '修改人：' + name + '（登入人員）';
+      $('mgr-panel-sub').textContent = '修改人：' + name;
       ok.textContent = m.sending ? '儲存中…' : (m.uncertain ? '重試' : '確認儲存');
       $('btn-mgr-panel-back').textContent = '返回修改';
     } else if (m.panel === 'disable') {
       $('mgr-panel-msg').textContent = '停用 ' + m.item.product + '？';
-      $('mgr-panel-sub').textContent = '停用後，填表的品名清單不再出現這個品名。已存在的檢查紀錄不會改變；之後可以重新啟用。停用人員：' + name + '（登入人員）';
+      $('mgr-panel-sub').textContent = '停用後，填表的品名清單不再出現這個品名。已存在的檢查紀錄不會改變；之後可以重新啟用。停用人員：' + name;
       ok.textContent = m.sending ? '停用中…' : (m.uncertain ? '重試' : '確定停用');
       ok.classList.add('danger');
       $('btn-mgr-panel-back').textContent = '取消';
@@ -2248,7 +2248,7 @@
     cs.groups.forEach(function (g) { ul.appendChild(el('li', '', g)); });
     $('mcf-lines').textContent = cs.lines.join('\n');
     $('mcf-check').setAttribute('aria-checked', String(c.checked === true));
-    $('mcf-who').textContent = '更正人員：' + S.session.inspector + '（登入人員）。每次更正都會留紀錄，可以查到改了哪些紀錄。';
+    $('mcf-who').textContent = '更正人員：' + S.session.inspector + '。每次更正都會留紀錄，可以查到改了哪些紀錄。';
     $('mcf-err').textContent = c.error;
     $('mcf-err').hidden = c.error === '';
     $('mcf-retry').hidden = c.uncertain !== true;

@@ -496,3 +496,13 @@ test('3.3 L2 修正：完成畫面清 formHist；等待名單期間 inert；沒�
   assert.match(js, /\$\('btn-login'\)\.disabled = empty;/);
   assert.match(read('index.html'), /id="l-empty"[^>]*>人員名單是空的，請通知管理者</);
 });
+
+test('3.7.2 app.js：人員名稱後不再有「（登入人員）」，五處前綴文字仍在', () => {
+  const js = read('app.js');
+  assert.ok(!js.includes('（登入人員）'));
+  assert.match(js, /\$\('s-registrant'\)\.textContent = '登錄人員：' \+ S\.session\.inspector;/);
+  assert.match(js, /\$\('md-registrant'\)\.textContent = \(off \? '登錄人員：' : '修改人：'\) \+ S\.session\.inspector;/);
+  assert.match(js, /\$\('mgr-panel-sub'\)\.textContent = '修改人：' \+ name;/);
+  assert.match(js, /之後可以重新啟用。停用人員：' \+ name;/);
+  assert.match(js, /\$\('mcf-who'\)\.textContent = '更正人員：' \+ S\.session\.inspector \+ '。每次更正/);
+});
