@@ -43,7 +43,8 @@ test('membraneVisible／membraneOf：有效的防爆膜規格才顯示；舊快�
   assert.equal(C.membraneVisible(INIT.specs[3]), false);
   assert.equal(C.membraneVisible(null), false);
   assert.equal(C.membraneVisible({ membrane: { lower: 0.5, upper: 0.5 } }), false);
-  assert.equal(C.membraneVisible({ membrane: { lower: 0.1, upper: 5.1 } }), false);
+  assert.equal(C.membraneVisible({ membrane: { lower: 0.1, upper: 5.1 } }), true); // 3.7.1 不設上限
+  assert.equal(C.membraneVisible({ membrane: { lower: 0.1, upper: 100 } }), true);
   assert.deepEqual(C.membraneOf({ membrane: { lower: '0.1', upper: '0.2' } }), { lower: 0.1, upper: 0.2 });
 });
 test('buildCtx：壞掉的 membrane 整理成 null，缺欄位的規格原樣；必填判斷與顯示一致', () => {
@@ -96,9 +97,9 @@ test('尚缺計數：顯示欄位時兩格算必填；隱藏（沒有防爆膜�
   assert.deepEqual(C.missingFields(form({ product: 'NOM-1' }), ctx()), []);
   assert.deepEqual(C.missingFields(form({ product: 'BAD-1' }), ctx()), []);
 });
-test('formErrors：5 mm 上限與 min>max（標在最後編輯的那一格）', () => {
-  const e = C.formErrors(form({ membraneMin: '0.3', membraneMax: '5.5' }), ctx());
-  assert.deepEqual(e.map((x) => x.field), ['membraneMax']);
+test('formErrors：大數值不產生錯誤（3.7.1 不設上限）；min>max（標在最後編輯的那一格）', () => {
+  assert.deepEqual(C.formErrors(form({ membraneMin: '0.3', membraneMax: '5.5' }), ctx()).map((x) => x.field), []);
+  assert.deepEqual(C.formErrors(form({ membraneMin: '0.3', membraneMax: '100' }), ctx()).map((x) => x.field), []);
   const mm = C.formErrors(form({ membraneMin: '0.5', membraneMax: '0.4' }), ctx());
   assert.equal(C.remapThicknessErrors(mm, 'membraneMin')[0].field, 'membraneMin');
   assert.equal(C.remapThicknessErrors(mm, 'membraneMax')[0].field, 'membraneMax');
@@ -218,12 +219,13 @@ test('新增頁：草稿帶 membrane 兩格；payload 一律帶；輸入到已�
   const back = C.specMembraneFill(f, { product: 'NOM-1', lower: 3, upper: 4, timestamp: T });
   assert.deepEqual([back.membraneLower, back.membraneUpper], ['', '']);
 });
-test('新增頁檢查：只填一格、>5、下限>=上限的錯誤；已存在品名的 20% 警示與「移除」警告', () => {
+test('新增頁檢查：只填一格、下限>=上限的錯誤、上限 5.1 與 100 有效；已存在品名的 20% 警示與「移除」警告', () => {
   const specs = INIT.specs;
   const d = (extra) => ({ ...C.newSpecDraft('MEM-1', '測試員A', () => uid('3')), lower: '1.5', upper: '2', confirmUpdate: true, ...extra });
   const chk = (draft) => C.specAddCheck(draft, specs, new Set(['測試員A']));
   assert.deepEqual(chk(d({ membraneLower: '0.25', membraneUpper: '' })).errors.map((e) => e.field), ['membraneUpper']);
-  assert.deepEqual(chk(d({ membraneLower: '0.25', membraneUpper: '5.1' })).errors.map((e) => e.field), ['membraneUpper']);
+  assert.deepEqual(chk(d({ membraneLower: '0.25', membraneUpper: '5.1' })).errors, []);
+  assert.deepEqual(chk(d({ membraneLower: '0.25', membraneUpper: '100' })).errors, []);
   assert.deepEqual(chk(d({ membraneLower: '0.5', membraneUpper: '0.4' })).errors.map((e) => e.field), ['membraneLower', 'membraneUpper']);
   assert.deepEqual(chk(d({ membraneLower: '0.25', membraneUpper: '0.4' })).errors, []);
   assert.equal(chk(d({ membraneLower: '0.25', membraneUpper: '0.9' })).changeWarn, true);
