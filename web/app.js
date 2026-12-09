@@ -736,7 +736,7 @@
   // 顯示欄位、提示補填，不自動重送
   async function handleMembraneRequired(errors, info) {
     var ap = Core.membraneRequiredApply(S.init, info, S.form.product);
-    if (!ap.needsReload) {
+    if (ap.showNow) {
       S.init = ap.init;
       S.ctx = Core.buildCtx(S.init);
       Core.saveCache(store, S.machine, S.init, Date.now());

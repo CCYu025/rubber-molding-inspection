@@ -138,14 +138,15 @@
   var MEMBRANE_REQUIRED_NOTICE = '這個品名已加上防爆膜厚度規格，請補填後再送出';
 
   // 後端回 membraneRequired（品名剛被加上防爆膜規格）：用回應的 currentSpec 在本機更新規格（不依賴重新讀取成功）。
-  // 回 { init, visible, notice, needsReload }；沒有 currentSpec 時無法本機更新，要求呼叫端重新讀取
+  // 回 { init, showNow, notice, reload }：showNow＝立即顯示欄位並提示（有 currentSpec 就一定 showNow，與重新讀取成不成功無關）；
+  // reload＝沒有可用的 currentSpec，要背景重新讀取規格（失敗也不影響已顯示的欄位）
   function membraneRequiredApply(init, info, product) {
     var inf = isObject(info) ? info : {};
     var spec = isObject(inf.currentSpec) ? inf.currentSpec : null;
-    if (spec === null || !membraneVisible(spec)) return { init: init, visible: false, notice: '', needsReload: true };
+    if (spec === null || !membraneVisible(spec)) return { init: init, showNow: false, notice: '', reload: true };
     var base = isObject(init) ? init : {};
     var next = mergeSpec(base, Object.assign({}, spec, { product: typeof spec.product === 'string' && spec.product !== '' ? spec.product : product }));
-    return { init: next, visible: true, notice: MEMBRANE_REQUIRED_NOTICE, needsReload: false };
+    return { init: next, showNow: true, notice: MEMBRANE_REQUIRED_NOTICE, reload: false };
   }
 
   // 防爆膜範圍文字：「0.25–0.40」

@@ -132,15 +132,15 @@ test('membraneRequiredApply：用 currentSpec 在本機更新規格並顯示欄�
   const init = { ...INIT, specs: INIT.specs.filter((s) => s.product !== 'MEM-1').concat([{ product: 'MEM-1', lower: 1.5, upper: 2, timestamp: T, invalid: false }]) };
   assert.equal(C.membraneVisible(C.buildCtx(init).specs['MEM-1']), false);
   const ap = C.membraneRequiredApply(init, { membraneRequired: true, currentSpec: { product: 'MEM-1', lower: 1.5, upper: 2, timestamp: T, membrane: { lower: 0.25, upper: 0.4 } } }, 'MEM-1');
-  assert.equal(ap.visible, true);
-  assert.equal(ap.needsReload, false);
+  assert.equal(ap.showNow, true);
+  assert.equal(ap.reload, false);
   assert.equal(ap.notice, '這個品名已加上防爆膜厚度規格，請補填後再送出');
   assert.deepEqual(C.buildCtx(ap.init).specs['MEM-1'].membrane, { lower: 0.25, upper: 0.4 });
   assert.equal(init.specs.length, ap.init.specs.length); // 取代，不重複
   assert.equal(C.missingFields(form(), C.buildCtx(ap.init)).length, 1);
   const none = C.membraneRequiredApply(init, { membraneRequired: true }, 'MEM-1');
-  assert.equal(none.needsReload, true);
-  assert.equal(none.visible, false);
+  assert.equal(none.reload, true);
+  assert.equal(none.showNow, false);
   assert.equal(none.init, init);
 });
 test('mergeSpec：回應沒有 membrane 欄位（舊後端）保留原本的；有就用（null＝沒有）', () => {
@@ -400,7 +400,7 @@ test('app.js：membraneRequired 被拒 → 本機更新規格（不依賴重讀�
   assert.match(app, /if \(rejKind === 'membraneRequired'\) \{ handleMembraneRequired\(r\.errors, r\.info\); return; \}/);
   const h = app.slice(app.indexOf('async function handleMembraneRequired('), app.indexOf('// 完成畫面：狀態章'));
   assert.match(h, /Core\.membraneRequiredApply\(S\.init, info, S\.form\.product\)/);
-  assert.match(h, /S\.init = ap\.init;\n\s*S\.ctx = Core\.buildCtx\(S\.init\);\n\s*Core\.saveCache/);
+  assert.match(h, /if \(ap\.showNow\) \{\n\s*S\.init = ap\.init;\n\s*S\.ctx = Core\.buildCtx\(S\.init\);\n\s*Core\.saveCache/);
   assert.ok(h.indexOf('applyMembraneState(false)') < h.indexOf('await refreshInit()'), '本機更新在重新讀取之前');
   assert.ok(!/onSubmit\(\)|sendPayload\(|submitOrQueue\(/.test(h), '不自動重送');
   // 本機更新那一段（有 currentSpec）完全不 await
@@ -424,4 +424,50 @@ test('app.js：規格參考框多一行防爆膜厚度；完成畫面與被退�
   assert.match(app, /'防爆膜厚度 下限 '/);
   assert.match(app, /Core\.membraneText\(p\)/);
   assert.match(app, /Core\.buildSummary\(payload\)/);
+});
+
+// 行為測試：把 handleMembraneRequired 的原始碼放進 vm（用真的 core、假的畫面函式），確認分支決策真的由 core 結果決定
+import vm from 'node:vm';
+function runMembraneRequired(info, { refreshFails }) {
+  const start = app.indexOf('async function handleMembraneRequired(');
+  const src = app.slice(start, app.indexOf('// 完成畫面：狀態章'));
+  const calls = [];
+  const box = { textContent: '', hidden: true };
+  const S = { init: INIT, ctx: C.buildCtx(INIT), form: { product: 'MEM-1' }, machine: 'H2' };
+  const sandbox = {
+    Core: C, S, store: {}, Date,
+    $: () => box,
+    renderSpec: () => calls.push('renderSpec'),
+    applyMembraneState: () => calls.push('applyMembraneState'),
+    scheduleDraft: () => calls.push('scheduleDraft'),
+    showToast: (t) => calls.push('toast:' + t),
+    focusField: (f) => calls.push('focus:' + f),
+    showErrors: () => calls.push('showErrors'),
+    refreshInit: async () => { calls.push('refreshInit'); if (refreshFails) throw new Error('boom'); },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(src + '\nthis.fn = handleMembraneRequired;', sandbox);
+  return sandbox.fn([{ field: 'membraneMin', message: 'm' }], info).catch(() => {}).then(() => ({ calls, box, S }));
+}
+test('handleMembraneRequired（vm）：有 currentSpec → 立即顯示欄位與提示、不重讀、不顯示一般錯誤；重讀壞掉也一樣', async () => {
+  const spec = { product: 'MEM-1', lower: 1.5, upper: 2, timestamp: T, membrane: { lower: 0.3, upper: 0.5 } };
+  for (const refreshFails of [false, true]) {
+    const { calls, box, S } = await runMembraneRequired({ membraneRequired: true, currentSpec: spec }, { refreshFails });
+    assert.deepEqual(C.buildCtx(S.init).specs['MEM-1'].membrane, { lower: 0.3, upper: 0.5 });
+    assert.ok(calls.includes('applyMembraneState'));
+    assert.ok(calls.includes('toast:' + C.MEMBRANE_REQUIRED_NOTICE));
+    assert.ok(calls.includes('focus:membraneMin'));
+    assert.equal(box.textContent, C.MEMBRANE_REQUIRED_NOTICE);
+    assert.equal(box.hidden, false);
+    assert.ok(!calls.includes('refreshInit'));
+    assert.ok(!calls.includes('showErrors'));
+  }
+});
+test('handleMembraneRequired（vm）：沒有 currentSpec → 顯示後端訊息並背景重讀；重讀失敗不丟出', async () => {
+  for (const refreshFails of [false, true]) {
+    const { calls } = await runMembraneRequired({ membraneRequired: true }, { refreshFails });
+    assert.ok(calls.includes('showErrors'));
+    assert.ok(calls.includes('refreshInit'));
+    assert.ok(!calls.some((c) => c.startsWith('toast:')));
+  }
 });

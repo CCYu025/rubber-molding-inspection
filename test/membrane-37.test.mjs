@@ -157,15 +157,24 @@ const sin = (extra = {}) => ({
   clientTime: '2026-12-04T09:30:00+08:00', ...extra,
 });
 const V = (extra, c = sctx()) => L.validateSubmission(sin(extra), c);
-test('submit §2.3：有規格、即時送出、有鍵但空 → 拒絕並標 membraneRequired', () => {
-  for (const x of [{ membraneMin: '', membraneMax: '' }, { membraneMin: '0.3', membraneMax: '' }, { membraneMin: '', membraneMax: '0.3' }, { membraneMin: undefined, membraneMax: undefined }]) {
+test('submit §2.3：有規格、即時送出、有鍵但兩格都空 → 拒絕並標 membraneRequired', () => {
+  for (const x of [{ membraneMin: '', membraneMax: '' }, { membraneMin: undefined, membraneMax: undefined }, { membraneMin: ' ', membraneMax: null }]) {
     const r = V(x);
     assert.equal(r.ok, false, JSON.stringify(x));
     assert.equal(r.membraneRequired, true);
     assert.equal(r.membraneProduct, 'MEM-1');
   }
   assert.deepEqual(V({ membraneMin: '', membraneMax: '' }).errors.map((e) => e.field), ['membraneMin']);
-  assert.deepEqual(V({ membraneMin: '0.3', membraneMax: '' }).errors.map((e) => e.field), ['membraneMax']);
+});
+test('submit：有規格的品名只填一格即時送出 → 一般欄位錯誤（標在空的那格），不帶 membraneRequired', () => {
+  const a = V({ membraneMin: '0.3', membraneMax: '' });
+  assert.equal(a.ok, false);
+  assert.equal(a.membraneRequired, undefined);
+  assert.equal(a.membraneProduct, undefined);
+  assert.deepEqual(a.errors, [{ field: 'membraneMax', message: '防爆膜最大值也要填' }]);
+  const b = V({ membraneMin: '', membraneMax: '0.3' });
+  assert.equal(b.membraneRequired, undefined);
+  assert.deepEqual(b.errors, [{ field: 'membraneMin', message: '防爆膜最小值也要填' }]);
 });
 test('submit §2.3：fromQueue 缺值 → 接受、空的存空白；只有一格有值仍拒絕', () => {
   const r = V({ membraneMin: '', membraneMax: '', fromQueue: true });
@@ -540,4 +549,49 @@ test('setupSheets 延伸前：新後端寫入會因標題只有 21 欄而被拒�
   assert.equal(r.error, '試算表欄位版本不符，請通知管理者');
   env.ctx.setupSheets();
   assert.equal(post(env, goodInput()).ok, true);
+});
+
+// ---------- 缺鍵＝保留：連有誤的原始儲存格值也原樣保留 ----------
+test('舊版網頁缺鍵 update／enable／disable：防爆膜有誤的規格列，第 7、8 欄原始值原樣寫回，不清成空白', () => {
+  for (const raw of [[0.9, 0.1], [0.5, ''], ['abc', 0.4], [0.1, 7]]) {
+    const rows = [[T3, 'BAD-1', 1, 2, '測試甲', '', raw[0], raw[1]]];
+    const ctx = { inspectors: new Set(['測試甲']), specs: L.latestSpecs(rows).specs };
+    const base = { requestId: RID(50), op: 'update', registrant: '測試甲', product: 'bad-1', baseTimestamp: T3.toISOString(), lower: '1.1', upper: '2' };
+    for (const op of ['update', 'enable', 'disable']) {
+      const c = op === 'enable' ? { inspectors: ctx.inspectors, specs: L.latestSpecs([[T3, 'BAD-1', 1, 2, '測試甲', '停用', raw[0], raw[1]]]).specs } : ctx;
+      const r = L.validateSpecAction({ ...base, op }, c);
+      assert.equal(r.ok, true, op + JSON.stringify(raw));
+      const row = L.buildSpecRow(r.value, new Date(), op === 'disable' ? '停用' : '');
+      assert.deepEqual(row.slice(6), [raw[0], raw[1]], op + JSON.stringify(raw));
+    }
+    const add = L.validateSpecAdd({ requestId: RID(51), product: 'bad-1', lower: '1.1', upper: '2', registrant: '測試甲', confirmUpdate: true }, ctx);
+    assert.equal(add.ok, true);
+    assert.deepEqual(L.buildSpecRow(add.value, new Date()).slice(6), [raw[0], raw[1]]);
+    // 帶鍵（新版網頁）空字串＝明確清空；帶有效值＝改正
+    const cleared = L.validateSpecAction({ ...base, membraneLower: '', membraneUpper: '' }, ctx);
+    assert.deepEqual(L.buildSpecRow(cleared.value, new Date()).slice(6), ['', '']);
+    const fixed = L.validateSpecAction({ ...base, membraneLower: '0.2', membraneUpper: '0.3' }, ctx);
+    assert.deepEqual(L.buildSpecRow(fixed.value, new Date()).slice(6), [0.2, 0.3]);
+  }
+});
+test('後端：缺鍵 update、停用，第 7、8 欄有誤的原始值原樣保留', () => {
+  const rows = SPEC_ROWS();
+  rows.push([T2, 'BAD-1', 1, 2, '測試甲', '', 0.9, 0.1]);
+  const env = envM({ specRows: rows });
+  const ts = () => get(env, { action: 'specList' }).specs.find((s) => s.product === 'BAD-1').timestamp;
+  const act = (n, extra) => post(env, { action: 'specAction', requestId: RID(60 + n), op: 'update', product: 'bad-1', registrant: '測試甲', baseTimestamp: ts(), lower: '1.5', upper: '2', ...extra });
+  assert.equal(act(1, {}).ok, true);
+  assert.deepEqual(lastRec2(env).slice(6), [0.9, 0.1]);
+  assert.equal(act(2, { op: 'disable', lower: undefined, upper: undefined }).ok, true);
+  assert.equal(lastRec2(env)[5], '停用');
+  assert.deepEqual(lastRec2(env).slice(6), [0.9, 0.1]);
+});
+test('後端：有防爆膜規格的品名只填一格即時送出 → 一般欄位錯誤，沒有 membraneRequired／currentSpec', () => {
+  const env = envM();
+  const r = post(env, sub(70, { membraneMin: '0.3', membraneMax: '' }));
+  assert.equal(r.ok, false);
+  assert.equal(r.membraneRequired, undefined);
+  assert.equal(r.currentSpec, undefined);
+  assert.deepEqual(r.errors.map((e) => e.field), ['membraneMax']);
+  assert.equal(env.records.rows.length, 1);
 });

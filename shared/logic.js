@@ -195,7 +195,7 @@
     var mem = parseMembraneCells(r[6], r[7]);
     return {
       key: key, lower: lower, upper: upper, ms: ms, idx: idx,
-      membrane: mem.membrane, membraneInvalid: mem.invalid,
+      membrane: mem.membrane, membraneInvalid: mem.invalid, membraneRaw: [r[6], r[7]],
       registrant: cellStr(r[4]).trim(),
       status: status,
       disabled: status === STATUS_DISABLED,
@@ -214,7 +214,7 @@
       registrant: p.registrant,
       membrane: p.membrane || null
     };
-    if (p.membraneInvalid === true) out.membraneInvalid = true;
+    if (p.membraneInvalid === true) { out.membraneInvalid = true; out.membraneRaw = p.membraneRaw; }
     if (p.merged) out.merged = true; // 3.6 期：已併入（更正品名後的錯誤品名）
     return out;
   }
@@ -485,14 +485,11 @@
     } else {
       var mMin = null;
       var mMax = null;
-      if (memMinBlank) err('membraneMin', '防爆膜最小值必填（防爆膜厚度兩格要一起填）');
+      if (memMinBlank) err('membraneMin', '防爆膜最小值也要填');
       else mMin = checkMembraneValue(input.membraneMin, 'membraneMin', '防爆膜最小值', err);
-      if (memMaxBlank) err('membraneMax', '防爆膜最大值必填（防爆膜厚度兩格要一起填）');
+      if (memMaxBlank) err('membraneMax', '防爆膜最大值也要填');
       else mMax = checkMembraneValue(input.membraneMax, 'membraneMax', '防爆膜最大值', err);
-      if ((memMinBlank || memMaxBlank) && memSpec && input.fromQueue !== true) {
-        membraneRequired = true;
-        membraneProduct = value.product;
-      }
+      // 只填一格是一般欄位錯誤（標在空的那格），不帶 membraneRequired（只有兩格都空才算「被加上防爆膜規格」）
       if (mMin !== null && mMax !== null) {
         if (mMin > mMax) err('membraneMax', MIN_GT_MAX_MESSAGE);
         else { value.membraneMin = mMin; value.membraneMax = mMax; }
@@ -620,7 +617,8 @@
   // 回 { ok, membrane: {lower, upper} | null, absent }。兩個鍵都沒有（舊版網頁）→ absent，沿用 existing 的防爆膜
   function checkSpecMembrane(input, existing, err) {
     var present = hasOwn(input, 'membraneLower') || hasOwn(input, 'membraneUpper');
-    if (!present) return { ok: true, membrane: existing && existing.membrane ? existing.membrane : null, absent: true };
+    // 缺鍵＝保留：連有誤的原始儲存格值（existing.membraneRaw）也原樣保留，不清掉
+    if (!present) return { ok: true, membrane: existing && existing.membrane ? existing.membrane : null, absent: true, raw: existing && existing.membraneInvalid === true ? existing.membraneRaw : null };
     var loBlank = isBlankCell(input.membraneLower);
     var upBlank = isBlankCell(input.membraneUpper);
     if (loBlank && upBlank) return { ok: true, membrane: null, absent: false };
@@ -693,7 +691,7 @@
         product: sp.product, lower: sp.lower, upper: sp.upper, timestamp: sp.timestamp, disabled: sp.disabled === true,
         membrane: sp.membrane || null
       };
-      if (sp.membraneInvalid === true) existing.membraneInvalid = true;
+      if (sp.membraneInvalid === true) { existing.membraneInvalid = true; existing.membraneRaw = sp.membraneRaw; }
     }
     if (retired) {
       // 3.6 期：已更正（或已併入）的品名不能再新增
@@ -723,7 +721,7 @@
 
     // 防爆膜規格（3.7 期）。請求完全沒有兩個鍵（舊版網頁）：新品名＝沒有；既有品名＝保留目前的
     var mem = checkSpecMembrane(input, existing, err);
-    if (mem.ok) value.membrane = mem.membrane;
+    if (mem.ok) { value.membrane = mem.membrane; if (mem.raw) value.membraneRaw = mem.raw; }
 
     // 登錄人員
     if (typeof input.registrant === 'string' && ctx.inspectors && ctx.inspectors.has(input.registrant)) {
@@ -759,8 +757,10 @@
   function buildSpecRow(value, serverTime, status) {
     var st = status === STATUS_DISABLED ? STATUS_DISABLED : (status === STATUS_MERGED ? STATUS_MERGED : '');
     var m = value.membrane || null;
-    return [serverTime, value.product, value.lower, value.upper, value.registrant, st, m ? m.lower : '', m ? m.upper : '']
-      .map(escapeCell);
+    var raw = !m && Array.isArray(value.membraneRaw) ? value.membraneRaw : null; // 有誤的原始儲存格值，原樣寫回
+    var row = [serverTime, value.product, value.lower, value.upper, value.registrant, st].map(escapeCell);
+    row.push(m ? m.lower : (raw ? blank(raw[0]) : ''), m ? m.upper : (raw ? blank(raw[1]) : ''));
+    return row;
   }
 
   var SPEC_OPS = ['update', 'disable', 'enable'];
@@ -814,7 +814,7 @@
         disabled: sp.disabled === true, registrant: sp.registrant || '', invalid: sp.invalid === true,
         membrane: sp.membrane || null
       };
-      if (sp.membraneInvalid === true) current.membraneInvalid = true;
+      if (sp.membraneInvalid === true) { current.membraneInvalid = true; current.membraneRaw = sp.membraneRaw; }
       value.product = product;
     } else {
       err('product', '品名不存在');
@@ -837,6 +837,7 @@
           value.lower = current.lower;
           value.upper = current.upper;
           value.membrane = current.membrane;
+          if (current.membraneInvalid === true) value.membraneRaw = current.membraneRaw; // 停用列原樣保留有誤的原始值
         } else {
           var lim = checkSpecLimits(input, err);
           var mem = checkSpecMembrane(input, current, err);
@@ -844,6 +845,7 @@
             value.lower = lim.lower;
             value.upper = lim.upper;
             value.membrane = mem.membrane;
+            if (mem.raw) value.membraneRaw = mem.raw;
             // 防爆膜壞掉（membraneInvalid）時，明確清空（兩格空白）算一項變更；舊版網頁（缺鍵）不算
             var memSame = membraneEqual(current.membrane, mem.membrane) && (mem.absent || current.membraneInvalid !== true);
             if (op === 'update' && lim.lower === current.lower && lim.upper === current.upper && memSame) {
