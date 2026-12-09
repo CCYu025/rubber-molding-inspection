@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeEnv, goodInput, post, get, GOOD_ID, uid, NEW_HEADERS, OLD_HEADERS } from './fakes/env.mjs';
+import { makeEnv, goodInput, post, get, GOOD_ID, uid, NEW_HEADERS, OLD_HEADERS, V37_OLD_HEADERS } from './fakes/env.mjs';
 
 const HEADERS = NEW_HEADERS;
 
@@ -109,7 +109,8 @@ test('A3/A7/A10：submit 成功寫入一列，模號正規化、外觀格式、�
   assert.deepEqual(r, { ok: true, recordId: GOOD_ID });
   assert.equal(env.records.rows.length, 2);
   const row = env.records.rows[1];
-  assert.equal(row.length, 21);
+  assert.equal(row.length, 25);
+  assert.deepEqual(row.slice(21), ['', '', '', '']); // 舊版網頁（沒有防爆膜鍵）、品名沒有防爆膜規格：全空白
   assert.equal(row[0], GOOD_ID);
   assert.equal(Object.prototype.toString.call(row[1]), '[object Date]');
   assert.equal(row[2], 'H2');
@@ -277,9 +278,9 @@ test('setupSheets：既有但完全空白的「檢查紀錄」補標題列並凍
   env.ctx.setupSheets();
   assert.equal(env.records.rows.length, 1);
 });
-test('setupSheets：既有「檢查紀錄」已有任何資料則不補標題、不凍結', () => {
+test('setupSheets：既有「檢查紀錄」標題不是舊版或新版 → 丟錯，不補標題、不凍結、不改任何東西', () => {
   const env = makeEnv({ recordHeaders: ['紀錄ID'] }); // 內容只有 ['紀錄ID']
-  env.ctx.setupSheets();
+  assert.throws(() => env.ctx.setupSheets(), /檢查紀錄/);
   assert.deepEqual(env.records.rows, [['紀錄ID']]);
   assert.equal(env.records.frozenRows, 0);
 });
@@ -559,9 +560,10 @@ test('setupSheets：不建立「品名規格」分頁；既有的只補 F1「狀
   env2.ctx.setupSheets();
   assert.equal(JSON.stringify(env2.specSheet.rows.slice(1)), dataBefore);
   assert.equal(env2.specSheet.rows[0][5], '狀態');
-  assert.equal(env2.specSheet.writes, 1);
-  env2.ctx.setupSheets(); // 再執行一次：F1 已有值，不再寫
-  assert.equal(env2.specSheet.writes, 1);
+  assert.deepEqual(env2.specSheet.rows[0].slice(6, 8), ['防爆膜下限', '防爆膜上限']); // 3.7 期：G1、H1 逐格各寫一次
+  assert.equal(env2.specSheet.writes, 3);
+  env2.ctx.setupSheets(); // 再執行一次：F1、G1、H1 都已有值，不再寫
+  assert.equal(env2.specSheet.writes, 3);
 });
 test('submit 在綁定試算表規格模式下照常寫入', () => {
   const env = makeEnv({ specMode: 'active' });
@@ -651,13 +653,13 @@ test('2.2 addSpec：新增寫一列，第 5 欄為登錄人員、第 6 欄狀態
   assert.equal(r.ok, true);
   assert.equal(r.updated, false);
   assert.equal(r.duplicate, undefined);
-  assert.deepEqual({ ...r.spec, timestamp: undefined }, { product: 'TWG-12H8', lower: 1.1, upper: 1.3, timestamp: undefined, invalid: false, disabled: false, registrant: '測試甲' });
+  assert.deepEqual({ ...r.spec, timestamp: undefined }, { product: 'TWG-12H8', lower: 1.1, upper: 1.3, timestamp: undefined, invalid: false, disabled: false, registrant: '測試甲', membrane: null });
   assert.ok(!Number.isNaN(Date.parse(r.spec.timestamp)));
   const row = env.specSheet.rows[env.specSheet.rows.length - 1];
   assert.equal(env.specSheet.rows.length, 5);
-  assert.equal(row.length, 6);
+  assert.equal(row.length, 8);
   assert.equal(Object.prototype.toString.call(row[0]), '[object Date]');
-  assert.deepEqual(row.slice(1), ['TWG-12H8', 1.1, 1.3, '測試甲', '']);
+  assert.deepEqual(row.slice(1), ['TWG-12H8', 1.1, 1.3, '測試甲', '', '', '']);
   assert.equal(env.specSheet.cellFormats['5,2'], '@');
   assert.equal(env.specSheet.cellFormats['5,5'], '@');
   assert.equal(env.specSheet.cellFormats['5,6'], '@');
@@ -975,7 +977,7 @@ test('3.2 migrateRecords32：舊版 → 新版標題；資料隨插入位移、�
   const writes = env.records.writes;
   const res = runMigrate(env);
   assert.equal(res.migrated, true);
-  assert.deepEqual(env.records.rows[0], NEW_HEADERS);
+  assert.deepEqual(env.records.rows[0], V37_OLD_HEADERS);
   assert.equal(env.records.writes, writes + 1); // 只寫第 1 列標題
   assert.deepEqual(env.records.insertedColumns, [[9, 2], [12, 1]]);
   for (let i = 1; i < old.length; i++) {
@@ -1029,6 +1031,8 @@ test('3.2 migrateRecords32：在鎖內執行並釋放鎖；之後 submit 可寫�
   assert.deepEqual(env.log.guard.violations, []);
   assert.equal(env.log.lockAcquired, 1);
   assert.equal(env.log.lockReleased, 1);
+  env.ctx.setupSheets(); // 3.7 期：搬移後還要執行 setupSheets 補防爆膜欄位
+  assert.deepEqual(env.records.rows[0], NEW_HEADERS);
   assert.equal(post(env, goodInput({ recordId: uid('923e4567') })).ok, true);
   assert.equal(env.records.rows.length, 3);
 });
@@ -1045,9 +1049,9 @@ test('3.2 migrateRecords32：找不到「檢查紀錄」分頁 → 丟錯並釋�
   assert.throws(() => runMigrate(env), /檢查紀錄/);
   assert.equal(env.log.lockReleased, 1);
 });
-test('3.2 setupSheets：舊版試算表（尚未搬移）不動格式', () => {
+test('3.2 setupSheets：舊版試算表（尚未搬移）丟錯、不動格式也不寫入', () => {
   const env = legacyEnv(1);
-  env.ctx.setupSheets();
+  assert.throws(() => env.ctx.setupSheets());
   assert.deepEqual(env.records.numberFormats, {});
   assert.equal(env.records.writes, 0);
 });
@@ -1075,7 +1079,7 @@ test('3.2 第 22 欄以後有內容（管理者自加備註欄）：submit 照�
   // 舊版 + 第 19 欄以後的備註：仍判為舊版並搬移，備註隨插入位移
   const old = makeEnv({ recordHeaders: [...OLD_HEADERS, '我的備註'] });
   assert.equal(runMigrate(old).migrated, true);
-  assert.deepEqual(old.records.rows[0].slice(0, 21), NEW_HEADERS);
+  assert.deepEqual(old.records.rows[0].slice(0, 21), V37_OLD_HEADERS);
   assert.equal(old.records.rows[0][21], '我的備註');
   // 備註欄放在新版標題的第 22 欄與舊版判斷互不混淆：缺欄、順序不同仍拒寫
   const bad = makeEnv({ recordHeaders: [...NEW_HEADERS.slice(0, 20), '', '備註'] });

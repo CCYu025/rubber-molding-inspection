@@ -542,7 +542,7 @@ test('E6 沒有更正紀錄、只有狀態「已併入」的列：init 不列、
 test('E6 舊表單在更正後寫入同名列（狀態空白）：仍視為已併入，不出現在清單，specList 對正確品名警示', () => {
   const env = env36();
   merged(env);
-  specRows(env).push([new Date('2026-12-09T01:00:00Z'), W, 3, 5, '']);
+  specRows(env).push([new Date('2030-01-01T01:00:00Z'), W, 3, 5, '']); // 一定晚於更正當下（測試執行時的現在時間）
   const init = initOf(env);
   assert.ok(!init.specs.some((s) => s.product === W));
   assert.deepEqual(init.productAliases, { [W]: R });

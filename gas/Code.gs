@@ -9,7 +9,8 @@
  *   SPEC_SHEET_NAME  選填；規格分頁名稱，預設「品名規格」
  *   FORM_URL         選填；不再使用（2.2 期起前端不連 Google 表單），後端仍照舊回傳
  *
- * 「品名規格」分頁欄位：時間戳記、品名、下限、上限、登錄人員、狀態（第 5、6 欄由本系統寫入；表單寫入的列留空）。
+ * 「品名規格」分頁欄位：時間戳記、品名、下限、上限、登錄人員、狀態、防爆膜下限、防爆膜上限（第 5～8 欄由本系統寫入；表單寫入的列留空）。
+ * 防爆膜下限、上限（3.7 期，選填）：兩格都空白＝這個品名沒有防爆膜規格。
  * 狀態空白＝使用中；「停用」＝停用（停用列要帶入停用前的上下限）。不刪列、不改舊列：修改、停用、重新啟用都是追加新列。
  */
 
@@ -22,7 +23,7 @@ var RECENT_SCAN_ROWS = 300; // 最近紀錄只讀「檢查紀錄」最後這麼�
 var LOCK_WAIT_MS = 10000;
 var SHEET_SPEC_REQUESTS = '_specRequests'; // 隱藏分頁：addSpec 的 requestId 去重，第一次使用時自動建立
 var SPEC_TEXT_COLUMNS = ['B', 'E', 'F']; // 「品名規格」的文字欄：品名、登錄人員、狀態
-var SPEC_COLUMNS = 6;
+var SPEC_COLUMNS = 8;
 var SPEC_STATUS_COL = 6;
 var SPEC_STATUS_HEADER = '狀態';
 var SHEET_CORRECTIONS = '品名更正紀錄'; // 3.6 期：更正品名的別名表與紀錄（ensure 自動建立）
@@ -138,7 +139,8 @@ function readRecentRows_() {
   var last = sheet.getLastRow();
   if (last < 2) return [];
   var first = Math.max(2, last - RECENT_SCAN_ROWS + 1);
-  return sheet.getRange(first, 1, last - first + 1, InspectionLogic.RECORD_HEADERS.length).getValues();
+  var width = Math.min(InspectionLogic.RECORD_HEADERS.length, sheet.getMaxColumns());
+  return sheet.getRange(first, 1, last - first + 1, width).getValues();
 }
 
 // 最近 5 分鐘內的紀錄提醒（recent），以及這台機台最近用過的品名（recentProducts，2.3 期）。
@@ -166,7 +168,64 @@ function readRecentInfo_(machine) {
 }
 
 function setupSheets() {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(LOCK_WAIT_MS);
+  try {
+    setupSheetsLocked_();
+  } finally {
+    try { lock.releaseLock(); } catch (relErr) { /* ignore */ }
+  }
+}
+
+// 3.7 期欄位延伸的計畫：檢查「檢查紀錄」「品名更正紀錄」「品名規格」三個分頁第 1 列，回傳要寫的標題格；
+// 任何一個分頁不符就丟錯（呼叫端在寫入任何東西之前呼叫，所以三個分頁都不會被改）。
+// 回傳 [{ sheet, startCol（1 起算）, headers: [要寫的新標題], total（延伸後總欄數） }]
+function planHeaderExtension_(ss) {
+  var plans = [];
+  function plan(sheet, label, oldHeaders, allHeaders, compareOld) {
+    if (!sheet || sheet.getLastRow() < 1) return; // 不存在或完全空白：不在這裡處理（新建時直接用新標題）
+    var n = oldHeaders.length;
+    var cols = Math.min(allHeaders.length, sheet.getMaxColumns());
+    var row = sheet.getRange(1, 1, 1, cols).getValues()[0];
+    var cell = function (i) { var v = row[i]; return v === null || v === undefined ? '' : String(v); };
+    if (compareOld) {
+      for (var i = 0; i < n; i++) {
+        if (cell(i) !== oldHeaders[i]) throw new Error('「' + label + '」第 1 列標題不是預期的版本，未做任何修改');
+      }
+    }
+    var toWrite = false;
+    for (var j = n; j < allHeaders.length; j++) {
+      var v = cell(j);
+      if (v === '') toWrite = true;
+      else if (v !== allHeaders[j]) throw new Error('「' + label + '」第 ' + (j + 1) + ' 欄標題已有其他內容，未做任何修改');
+    }
+    if (toWrite) plans.push({ sheet: sheet, label: label, headers: allHeaders, total: allHeaders.length, from: n });
+  }
+  var L = InspectionLogic;
+  plan(ss.getSheetByName(SHEET_RECORDS), SHEET_RECORDS, L.LEGACY_RECORD_HEADERS_37, L.RECORD_HEADERS, true);
+  plan(ss.getSheetByName(SHEET_CORRECTIONS), SHEET_CORRECTIONS, L.LEGACY_CORRECTION_HEADERS_37, L.CORRECTION_HEADERS, true);
+  var specName = prop_('SPEC_SHEET_NAME', DEFAULT_SPEC_SHEET_NAME);
+  var specAll = new Array(L.SPEC_LEGACY_COLUMNS).fill('').concat(L.SPEC_NEW_HEADERS);
+  plan(ss.getSheetByName(specName), specName, new Array(L.SPEC_LEGACY_COLUMNS).fill(''), specAll, false);
+  return plans;
+}
+
+// 只寫第 1 列的新標題格（空白格才寫；欄數不夠先插欄）。不改寫任何資料列
+function applyHeaderExtension_(plans) {
+  plans.forEach(function (p) {
+    var sheet = p.sheet;
+    if (sheet.getMaxColumns() < p.total) sheet.insertColumnsAfter(sheet.getMaxColumns(), p.total - sheet.getMaxColumns());
+    var row = sheet.getRange(1, 1, 1, p.total).getValues()[0];
+    for (var j = p.from; j < p.total; j++) {
+      var v = row[j];
+      if (v === '' || v === null || v === undefined) sheet.getRange(1, j + 1, 1, 1).setValues([[p.headers[j]]]);
+    }
+  });
+}
+
+function setupSheetsLocked_() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+  applyHeaderExtension_(planHeaderExtension_(ss)); // 先檢查完三個分頁才寫；有問題就丟錯，什麼都不改
   function ensure(name, headers, freeze) {
     var sheet = ss.getSheetByName(name);
     if (sheet) return sheet; // 已存在的分頁不動內容
@@ -227,8 +286,8 @@ function migrateRecords32() {
   try {
     var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_RECORDS);
     if (!sheet) throw new Error('找不到「檢查紀錄」分頁');
-    var headers = readRecordHeaders_(sheet, InspectionLogic.RECORD_HEADERS.length);
-    if (InspectionLogic.sameHeaders(headers, InspectionLogic.RECORD_HEADERS)) {
+    var headers = readRecordHeaders_(sheet, InspectionLogic.LEGACY_RECORD_HEADERS_37.length);
+    if (InspectionLogic.sameHeaders(headers, InspectionLogic.LEGACY_RECORD_HEADERS_37)) {
       console.log('已是新版，不需搬移');
       return { ok: true, migrated: false, message: '已是新版' };
     }
@@ -240,12 +299,13 @@ function migrateRecords32() {
     sheet.insertColumnsAfter(lowerCol, 2); // 下模溫度2、下模溫度3
     var thickCol = lowerCol + 2 + 1; // 舊「產品厚度」位移後的欄號
     sheet.insertColumnsAfter(thickCol, 1); // 厚度最大值
-    sheet.getRange(1, 1, 1, InspectionLogic.RECORD_HEADERS.length).setValues([InspectionLogic.RECORD_HEADERS]);
+    // 3.7 期起：搬到 3.2 期的 21 欄標題；防爆膜四欄由 setupSheets 延伸
+    sheet.getRange(1, 1, 1, InspectionLogic.LEGACY_RECORD_HEADERS_37.length).setValues([InspectionLogic.LEGACY_RECORD_HEADERS_37]);
     textColumns_().forEach(function (c) {
       sheet.getRange(1, c, sheet.getMaxRows(), 1).setNumberFormat('@');
     });
     SpreadsheetApp.flush();
-    console.log('搬移完成：已改為新版 ' + InspectionLogic.RECORD_HEADERS.length + ' 欄');
+    console.log('搬移完成：已改為 ' + InspectionLogic.LEGACY_RECORD_HEADERS_37.length + ' 欄，請接著執行 setupSheets 補防爆膜欄位');
     return { ok: true, migrated: true, message: '搬移完成' };
   } finally {
     try { lock.releaseLock(); } catch (relErr) { /* ignore */ }
@@ -368,7 +428,8 @@ function addSpec_(body) {
       timestamp: serverTime.toISOString(),
       invalid: false,
       disabled: false,
-      registrant: result.value.registrant
+      registrant: result.value.registrant,
+      membrane: result.value.membrane || null
     }
   };
   if (result.warnings.length > 0) resp.warnings = result.warnings;
@@ -411,7 +472,8 @@ function specAction_(body) {
       timestamp: serverTime.toISOString(),
       invalid: v.lower >= v.upper,
       disabled: v.op === 'disable',
-      registrant: v.registrant
+      registrant: v.registrant,
+      membrane: v.membrane || null
     }
   };
   if (result.warnings.length > 0) resp.warnings = result.warnings;
@@ -638,7 +700,7 @@ function runCorrection_(ss, c, row) {
 
 /**
  * 3.6 期管理函式：復原一次更正。在 Apps Script 編輯器執行 revertCorrection('更正ID')（更正ID 見「品名更正紀錄」第 1 欄）。
- * 依「品名更正明細」把那些紀錄的品名改回錯誤品名；錯誤品名追加一列空白狀態（帶原上下限）；更正紀錄標「已復原」。
+ * 依「品名更正明細」把那些紀錄的品名改回錯誤品名；錯誤品名追加一列，狀態、上下限與防爆膜沿用更正前最新一列（停用的仍是停用）；更正紀錄標「已復原」。
  * 更正之後經別名換名寫入的新紀錄不還原。有多次連續更正時，要由新到舊依序復原。可重複執行。
  */
 function revertCorrection(correctionId) {
@@ -719,6 +781,12 @@ function doPost(e) {
     if (!result.ok) {
       var msg = result.errors.map(function (x) { return x.message; }).join('；');
       var rejected = { ok: false, error: msg, errors: result.errors };
+      if (result.membraneRequired === true) {
+        // 3.7 期：品名有防爆膜規格但沒填。帶目前的規格，前端不必等 init 重新讀取
+        rejected.membraneRequired = true;
+        var ms = Object.prototype.hasOwnProperty.call(specs, result.membraneProduct) ? specs[result.membraneProduct] : null;
+        if (ms !== null) rejected.currentSpec = ms;
+      }
       var correctedTo = correctedToOf_(result.errors);
       if (correctedTo !== '') {
         // 3.6 期：品名已更正，前端自動換名。同時帶正確品名目前的規格與完整別名表，前端不必等 init 重新讀取

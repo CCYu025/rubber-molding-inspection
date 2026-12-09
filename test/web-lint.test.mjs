@@ -472,7 +472,7 @@ test('3.3 app.js：送出前把 inspector 設為登入人員；新增品名規�
   assert.match(js, /S\.form\.inspector = S\.session\.inspector;\s*\/\/ 記在登入人員名下/);
   assert.match(js, /Core\.newSpecDraft\(keyword, S\.session\.inspector\)/);
   assert.match(js, /d\.registrant = S\.session\.inspector/);
-  assert.match(js, /var rejKind = Core\.classifySubmitRejection\(r\.errors\);\s*if \(rejKind === 'relogin'\) \{ reloginAfterRejection\(\); return; \}/);
+  assert.match(js, /var rejKind = Core\.classifySubmitRejection\(r\.errors, r\.info\);\s*if \(rejKind === 'relogin'\) \{ reloginAfterRejection\(\); return; \}/);
   assert.match(js, /pushState\(\{ screen: Core\.FORM_SCREEN \}/);
   assert.match(js, /Core\.switchPlan\(S\.form\)/);
   assert.match(js, /Core\.draftOwnership\(owner, S\.session\.inspector\)/);
