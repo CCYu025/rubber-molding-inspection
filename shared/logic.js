@@ -23,8 +23,14 @@
     '紀錄ID', '伺服器時間', '機台', '檢查人員', '檢驗類別', '模號', '品名',
     '上模溫度', '下模溫度1', '下模溫度2', '下模溫度3', '厚度最小值', '厚度最大值',
     '厚度下限', '厚度上限', '規格時間戳記',
-    '外觀檢查', '判定', '異常內容', '改善處置措施', '用戶端時間'
+    '外觀檢查', '判定', '異常內容', '改善處置措施', '用戶端時間',
+    '防爆膜最小值', '防爆膜最大值', '防爆膜下限', '防爆膜上限' // 3.7 期：加在最後
   ];
+  // 3.7 期以前的舊版標題（21 欄）。setupSheets 欄位延伸與 migrateRecords32 用。
+  var LEGACY_RECORD_HEADERS_37 = RECORD_HEADERS.slice(0, 21);
+  // 3.7 期：「品名規格」新增的欄（第 7、8 欄）
+  var SPEC_NEW_HEADERS = ['防爆膜下限', '防爆膜上限'];
+  var SPEC_LEGACY_COLUMNS = 6;
   // 3.1 期以前的舊版標題（18 欄）。只供 migrateRecords32 辨識舊版試算表。
   var LEGACY_RECORD_HEADERS_32 = [
     '紀錄ID', '伺服器時間', '機台', '檢查人員', '檢驗類別', '模號', '品名',
@@ -63,6 +69,7 @@
   var FUTURE_TOLERANCE_MS = 60 * 1000;
   var SPEC_CHANGE_WARN_RATIO = 0.2;
   var SPEC_MAX_UPPER = 50;
+  var MEMBRANE_MAX = 5; // 3.7 期：防爆膜厚度（規格與量測）上限 mm
   var SPEC_MAX_DECIMALS = 3;
   var MAX_EXISTING_PRODUCT = 60;
 
@@ -146,7 +153,35 @@
     return typeof v === 'string' ? v : (v == null ? '' : String(v));
   }
 
+  function isBlankCell(v) {
+    return v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+  }
+
+  function decimalsOkN(n) {
+    return Math.round(n * Math.pow(10, 3)) / Math.pow(10, 3) === n;
+  }
+
+  // 3.7 期：防爆膜上下限兩個儲存格 → { membrane: {lower, upper} | null, invalid: bool }
+  // 兩格都空白＝沒有；兩格都是數字且 0 < 下限 < 上限 ≤ MEMBRANE_MAX、小數 ≤ 3 位＝有效；其他＝無效（membrane null）
+  function parseMembraneCells(a, b) {
+    if (isBlankCell(a) && isBlankCell(b)) return { membrane: null, invalid: false };
+    var lo = parseNumber(a);
+    var up = parseNumber(b);
+    if (lo === null || up === null || !(lo > 0) || !(lo < up) || up > MEMBRANE_MAX || !decimalsOkN(lo) || !decimalsOkN(up)) {
+      return { membrane: null, invalid: true };
+    }
+    return { membrane: { lower: lo, upper: up }, invalid: false };
+  }
+
+  function membraneEqual(a, b) {
+    var x = a || null;
+    var y = b || null;
+    if (x === null || y === null) return x === y;
+    return x.lower === y.lower && x.upper === y.upper;
+  }
+
   // 解析規格分頁的一列；不合格回 { skip: 原因 }。status 為第 6 欄去頭尾空白後的原文
+  // 第 7、8 欄（3.7 期）為防爆膜下限、上限：壞掉的值不略過整列，只標 membraneInvalid
   function parseSpecRow(r, idx) {
     r = r || [];
     var key = normalizeText(cellStr(r[1]));
@@ -157,8 +192,10 @@
     var ms = parseTimestamp(r[0]);
     if (ms === null) return { skip: '時間戳記無法解析' };
     var status = cellStr(r[5]).trim();
+    var mem = parseMembraneCells(r[6], r[7]);
     return {
       key: key, lower: lower, upper: upper, ms: ms, idx: idx,
+      membrane: mem.membrane, membraneInvalid: mem.invalid,
       registrant: cellStr(r[4]).trim(),
       status: status,
       disabled: status === STATUS_DISABLED,
@@ -174,14 +211,16 @@
       timestamp: new Date(p.ms).toISOString(),
       invalid: p.lower >= p.upper,
       disabled: p.disabled,
-      registrant: p.registrant
+      registrant: p.registrant,
+      membrane: p.membrane || null
     };
+    if (p.membraneInvalid === true) out.membraneInvalid = true;
     if (p.merged) out.merged = true; // 3.6 期：已併入（更正品名後的錯誤品名）
     return out;
   }
 
   /**
-   * rows: 規格 Sheet 資料列（不含標題列）[時間戳記, 品名, 下限, 上限, 登錄人員, 狀態]
+   * rows: 規格 Sheet 資料列（不含標題列）[時間戳記, 品名, 下限, 上限, 登錄人員, 狀態, 防爆膜下限, 防爆膜上限]
    * skipped 的 row 為 Sheet 列號（資料第 1 列 = 第 2 列）。
    * 狀態（第 6 欄）為「停用」→ disabled: true；空白或其他值 → 使用中。
    */
@@ -234,7 +273,7 @@
           if (alerts[owner].indexOf(msg) < 0) alerts[owner].push(msg);
           return;
         }
-        addExtra(owner, { ms: p.ms, idx: p.idx, lower: p.lower, upper: p.upper, registrant: p.registrant, status: p.status, origin: e.from });
+        addExtra(owner, { ms: p.ms, idx: p.idx, lower: p.lower, upper: p.upper, membrane: p.membrane, registrant: p.registrant, status: p.status, origin: e.from });
       });
     });
     table.list.forEach(function (c) {
@@ -242,7 +281,7 @@
       if (c.ms === null) return;
       var w = c.wrongSpec || { lower: NaN, upper: NaN };
       addExtra(owner, {
-        ms: c.ms, idx: 1e9 + c.idx, lower: w.lower, upper: w.upper, registrant: c.registrant, status: STATUS_CORRECTED,
+        ms: c.ms, idx: 1e9 + c.idx, lower: w.lower, upper: w.upper, membrane: w.membrane || null, registrant: c.registrant, status: STATUS_CORRECTED,
         origin: c.wrongKey, mode: c.mode, count: c.count, correction: true
       });
     });
@@ -257,13 +296,14 @@
         return !table.list.some(function (c) {
           return c.mode === MODE_RENAME && c.targetKey === key && c.ms !== null && Math.abs(p.ms - c.ms) <= SAME_MS_TOLERANCE && !p.merged;
         });
-      }).map(function (p) { return { ms: p.ms, idx: p.idx, lower: p.lower, upper: p.upper, registrant: p.registrant, status: p.status }; });
+      }).map(function (p) { return { ms: p.ms, idx: p.idx, lower: p.lower, upper: p.upper, membrane: p.membrane, registrant: p.registrant, status: p.status }; });
       hist = hist.concat(extra[key] || []).sort(function (a, b) { return a.ms !== b.ms ? b.ms - a.ms : b.idx - a.idx; });
       item.history = hist.slice(0, SPEC_HISTORY_MAX).map(function (h) {
         var o = {
           timestamp: new Date(h.ms).toISOString(),
           lower: h.lower,
           upper: h.upper,
+          membrane: h.membrane || null,
           registrant: h.registrant,
           status: h.status
         };
@@ -298,6 +338,18 @@
     if (n === null) { err(field, label + '必須為數字'); return null; }
     if (!(n > 0)) { err(field, label + '必須大於 0'); return null; }
     if (n > SPEC_MAX_UPPER) { err(field, '厚度不得超過 ' + SPEC_MAX_UPPER + ' mm，請確認小數點'); return null; }
+    if (!decimalsOk(n)) { err(field, label + '最多 ' + SPEC_MAX_DECIMALS + ' 位小數'); return null; }
+    return n;
+  }
+
+  var MEMBRANE_TOO_BIG = '防爆膜厚度不得超過 ' + MEMBRANE_MAX + ' mm，請確認小數點';
+
+  // 防爆膜量測值（最小值或最大值）：數字、> 0、≤ MEMBRANE_MAX、小數位數。通過回數字，否則記錯誤並回 null。
+  function checkMembraneValue(raw, field, label, err) {
+    var n = parseNumber(raw);
+    if (n === null) { err(field, label + '必須為數字'); return null; }
+    if (!(n > 0)) { err(field, label + '必須大於 0'); return null; }
+    if (n > MEMBRANE_MAX) { err(field, MEMBRANE_TOO_BIG); return null; }
     if (!decimalsOk(n)) { err(field, label + '最多 ' + SPEC_MAX_DECIMALS + ' 位小數'); return null; }
     return n;
   }
@@ -346,6 +398,8 @@
 
     // 品名
     var retryLater = false;
+    var membraneRequired = false;
+    var membraneProduct = '';
     var product = normalizeText(input.product);
     var al = aliasOf(ctx.aliases, product);
     if (al.state === 'broken') {
@@ -417,6 +471,34 @@
       }
     }
 
+    // 3.7 期：防爆膜厚度（選填規格）。必填判斷以後端當下、最終品名的規格為準
+    var memHasKeys = hasOwn(input, 'membraneMin') || hasOwn(input, 'membraneMax');
+    var memMinBlank = isBlankCell(input.membraneMin);
+    var memMaxBlank = isBlankCell(input.membraneMax);
+    var memSpec = typeof value.product === 'string' && ctx.specs && hasOwn(ctx.specs, value.product) ? ctx.specs[value.product].membrane : null;
+    if (memMinBlank && memMaxBlank) {
+      if (memSpec && memHasKeys && input.fromQueue !== true) {
+        membraneRequired = true;
+        membraneProduct = value.product;
+        err('membraneMin', '這個品名有防爆膜厚度規格，請填防爆膜最小值與最大值');
+      }
+    } else {
+      var mMin = null;
+      var mMax = null;
+      if (memMinBlank) err('membraneMin', '防爆膜最小值必填（防爆膜厚度兩格要一起填）');
+      else mMin = checkMembraneValue(input.membraneMin, 'membraneMin', '防爆膜最小值', err);
+      if (memMaxBlank) err('membraneMax', '防爆膜最大值必填（防爆膜厚度兩格要一起填）');
+      else mMax = checkMembraneValue(input.membraneMax, 'membraneMax', '防爆膜最大值', err);
+      if ((memMinBlank || memMaxBlank) && memSpec && input.fromQueue !== true) {
+        membraneRequired = true;
+        membraneProduct = value.product;
+      }
+      if (mMin !== null && mMax !== null) {
+        if (mMin > mMax) err('membraneMax', MIN_GT_MAX_MESSAGE);
+        else { value.membraneMin = mMin; value.membraneMax = mMax; }
+      }
+    }
+
     // 外觀檢查
     var defects = input.defects == null ? [] : input.defects;
     if (!Array.isArray(defects)) {
@@ -467,7 +549,9 @@
 
     if (!retryLater && errors.length === 0 && typeof value.product !== 'string') err('product', '品名無效'); // 不靠例外兜底
     var good = errors.length === 0 && !retryLater;
-    return { ok: good, errors: errors, value: good ? value : null, retry: retryLater && errors.length === 0 };
+    var res = { ok: good, errors: errors, value: good ? value : null, retry: retryLater && errors.length === 0 };
+    if (membraneRequired && !good) { res.membraneRequired = true; res.membraneProduct = membraneProduct; }
+    return res;
   }
 
   // 防公式注入：字串以 = + - @ 開頭時前面加 '
@@ -532,6 +616,51 @@
     return { lower: lower, upper: upper, lowerOk: lowerOk, upperOk: upperOk, ok: ok };
   }
 
+  // 防爆膜規格輸入（membraneLower、membraneUpper）的驗證。existing：目前的規格（可為 null）。
+  // 回 { ok, membrane: {lower, upper} | null, absent }。兩個鍵都沒有（舊版網頁）→ absent，沿用 existing 的防爆膜
+  function checkSpecMembrane(input, existing, err) {
+    var present = hasOwn(input, 'membraneLower') || hasOwn(input, 'membraneUpper');
+    if (!present) return { ok: true, membrane: existing && existing.membrane ? existing.membrane : null, absent: true };
+    var loBlank = isBlankCell(input.membraneLower);
+    var upBlank = isBlankCell(input.membraneUpper);
+    if (loBlank && upBlank) return { ok: true, membrane: null, absent: false };
+    var lo = null;
+    var up = null;
+    var okLo = false;
+    var okUp = false;
+    function one(raw, field, label) {
+      var n = parseNumber(raw);
+      if (n === null) { err(field, label + '必須為數字'); return null; }
+      if (!(n > 0)) { err(field, label + '必須大於 0'); return null; }
+      if (n > MEMBRANE_MAX) { err(field, MEMBRANE_TOO_BIG); return null; }
+      if (!decimalsOk(n)) { err(field, label + '最多 ' + SPEC_MAX_DECIMALS + ' 位小數'); return null; }
+      return n;
+    }
+    if (loBlank) err('membraneLower', '防爆膜下限也要填；沒有防爆膜就兩格都清空');
+    else { lo = one(input.membraneLower, 'membraneLower', '防爆膜下限'); okLo = lo !== null; }
+    if (upBlank) err('membraneUpper', '防爆膜上限也要填；沒有防爆膜就兩格都清空');
+    else { up = one(input.membraneUpper, 'membraneUpper', '防爆膜上限'); okUp = up !== null; }
+    if (okLo && okUp) {
+      if (!(lo < up)) {
+        err('membraneLower', '防爆膜下限必須小於上限');
+        err('membraneUpper', '防爆膜下限必須小於上限');
+        return { ok: false, membrane: null, absent: false };
+      }
+      return { ok: true, membrane: { lower: lo, upper: up }, absent: false };
+    }
+    return { ok: false, membrane: null, absent: false };
+  }
+
+  // 防爆膜規格的 20% 警告。有→有：任一值變動超過 20%；有→沒有：提醒不再要求；沒有→有：不警告
+  function pushMembraneWarnings(warnings, existing, newMembrane) {
+    var old = existing && existing.membrane ? existing.membrane : null;
+    if (old && newMembrane) {
+      if (ratioExceeds(old.lower, newMembrane.lower) || ratioExceeds(old.upper, newMembrane.upper)) warnings.push('防爆膜規格變動超過 20%');
+    } else if (old && !newMembrane) {
+      warnings.push('移除後，填這個品名不再要求防爆膜');
+    }
+  }
+
   /**
    * 新增／更新品名規格的驗證。ctx：{ inspectors: Set, specs: {正規化品名: spec} }。
    * 回傳 { ok, errors, value, existing, warnings }；existing 為已存在品名的最新規格（沒有則 null）。
@@ -560,7 +689,11 @@
     var existing = null;
     if (exists) {
       var sp = specs[product];
-      existing = { product: sp.product, lower: sp.lower, upper: sp.upper, timestamp: sp.timestamp, disabled: sp.disabled === true };
+      existing = {
+        product: sp.product, lower: sp.lower, upper: sp.upper, timestamp: sp.timestamp, disabled: sp.disabled === true,
+        membrane: sp.membrane || null
+      };
+      if (sp.membraneInvalid === true) existing.membraneInvalid = true;
     }
     if (retired) {
       // 3.6 期：已更正（或已併入）的品名不能再新增
@@ -588,6 +721,10 @@
     var lower = lim.lower;
     var upper = lim.upper;
 
+    // 防爆膜規格（3.7 期）。請求完全沒有兩個鍵（舊版網頁）：新品名＝沒有；既有品名＝保留目前的
+    var mem = checkSpecMembrane(input, existing, err);
+    if (mem.ok) value.membrane = mem.membrane;
+
     // 登錄人員
     if (typeof input.registrant === 'string' && ctx.inspectors && ctx.inspectors.has(input.registrant)) {
       value.registrant = input.registrant;
@@ -604,6 +741,7 @@
     if (exists && lowerOk && upperOk && specChangeExceeds(existing, lower, upper)) {
       warnings.push('厚度規格變動超過 20%');
     }
+    if (exists && mem.ok) pushMembraneWarnings(warnings, existing, mem.membrane);
     if (errors.length === 0) {
       value.updated = exists;
       value.reenabled = exists && existing.disabled === true;
@@ -617,10 +755,11 @@
     };
   }
 
-  // 「品名規格」分頁的一列：[伺服器時間, 品名, 下限, 上限, 登錄人員, 狀態]。使用中的列狀態留空；停用列狀態為「停用」；更正品名後的錯誤品名為「已併入」
+  // 「品名規格」分頁的一列：[伺服器時間, 品名, 下限, 上限, 登錄人員, 狀態, 防爆膜下限, 防爆膜上限]（value.membrane 為 {lower, upper} 或空）。使用中的列狀態留空；停用列狀態為「停用」；更正品名後的錯誤品名為「已併入」
   function buildSpecRow(value, serverTime, status) {
     var st = status === STATUS_DISABLED ? STATUS_DISABLED : (status === STATUS_MERGED ? STATUS_MERGED : '');
-    return [serverTime, value.product, value.lower, value.upper, value.registrant, st]
+    var m = value.membrane || null;
+    return [serverTime, value.product, value.lower, value.upper, value.registrant, st, m ? m.lower : '', m ? m.upper : '']
       .map(escapeCell);
   }
 
@@ -672,8 +811,10 @@
       var sp = specs[product];
       current = {
         product: sp.product, lower: sp.lower, upper: sp.upper, timestamp: sp.timestamp,
-        disabled: sp.disabled === true, registrant: sp.registrant || '', invalid: sp.invalid === true
+        disabled: sp.disabled === true, registrant: sp.registrant || '', invalid: sp.invalid === true,
+        membrane: sp.membrane || null
       };
+      if (sp.membraneInvalid === true) current.membraneInvalid = true;
       value.product = product;
     } else {
       err('product', '品名不存在');
@@ -695,17 +836,23 @@
         } else if (op === 'disable') {
           value.lower = current.lower;
           value.upper = current.upper;
+          value.membrane = current.membrane;
         } else {
           var lim = checkSpecLimits(input, err);
-          if (lim.ok) {
+          var mem = checkSpecMembrane(input, current, err);
+          if (lim.ok && mem.ok) {
             value.lower = lim.lower;
             value.upper = lim.upper;
-            if (op === 'update' && lim.lower === current.lower && lim.upper === current.upper) {
+            value.membrane = mem.membrane;
+            // 防爆膜壞掉（membraneInvalid）時，明確清空（兩格空白）算一項變更；舊版網頁（缺鍵）不算
+            var memSame = membraneEqual(current.membrane, mem.membrane) && (mem.absent || current.membraneInvalid !== true);
+            if (op === 'update' && lim.lower === current.lower && lim.upper === current.upper && memSame) {
               err('unchanged', '規格沒有變更');
             }
             if (op === 'update' && specChangeExceeds(current, lim.lower, lim.upper)) {
               warnings.push('厚度規格變動超過 20%');
             }
+            if (op === 'update') pushMembraneWarnings(warnings, current, mem.membrane);
           }
         }
       }
@@ -729,7 +876,9 @@
       blank(value.tempLower1), blank(value.tempLower2), blank(value.tempLower3),
       blank(value.thicknessMin), blank(value.thicknessMax),
       spec.lower, spec.upper, specTime(spec.timestamp),
-      value.defects.join('、'), value.judgment, value.abnormal, value.measure, clientTimeText(value.clientTime)
+      value.defects.join('、'), value.judgment, value.abnormal, value.measure, clientTimeText(value.clientTime),
+      blank(value.membraneMin), blank(value.membraneMax),
+      spec.membrane ? spec.membrane.lower : '', spec.membrane ? spec.membrane.upper : ''
     ];
     return row.map(escapeCell);
   }
@@ -856,8 +1005,10 @@
   var ALIAS_MAX_DEPTH = 10;
   var CORRECTION_HEADERS = [
     '更正ID', '時間', '錯誤品名', '正確品名', '方式', '錯誤下限', '錯誤上限', '錯誤規格時間戳記',
-    '正確下限', '正確上限', '正確規格時間戳記', '人員', '筆數', '狀態'
+    '正確下限', '正確上限', '正確規格時間戳記', '人員', '筆數', '狀態',
+    '錯誤防爆膜下限', '錯誤防爆膜上限', '正確防爆膜下限', '正確防爆膜上限' // 3.7 期：加在最後
   ];
+  var LEGACY_CORRECTION_HEADERS_37 = CORRECTION_HEADERS.slice(0, 14);
   var CORRECTION_DETAIL_HEADERS = ['更正ID', '紀錄ID'];
   // 欄位索引（0 起算）由標題名稱推導
   var CORR = {
@@ -867,7 +1018,9 @@
     wUpper: CORRECTION_HEADERS.indexOf('錯誤上限'), wTs: CORRECTION_HEADERS.indexOf('錯誤規格時間戳記'),
     tLower: CORRECTION_HEADERS.indexOf('正確下限'), tUpper: CORRECTION_HEADERS.indexOf('正確上限'),
     tTs: CORRECTION_HEADERS.indexOf('正確規格時間戳記'), who: CORRECTION_HEADERS.indexOf('人員'),
-    count: CORRECTION_HEADERS.indexOf('筆數'), status: CORRECTION_HEADERS.indexOf('狀態')
+    count: CORRECTION_HEADERS.indexOf('筆數'), status: CORRECTION_HEADERS.indexOf('狀態'),
+    wmLower: CORRECTION_HEADERS.indexOf('錯誤防爆膜下限'), wmUpper: CORRECTION_HEADERS.indexOf('錯誤防爆膜上限'),
+    tmLower: CORRECTION_HEADERS.indexOf('正確防爆膜下限'), tmUpper: CORRECTION_HEADERS.indexOf('正確防爆膜上限')
   };
   // 更正紀錄分頁的文字欄（1 起算，由標題推導）：更正ID、錯誤品名、正確品名、方式、人員、狀態
   var CORRECTION_TEXT_COLUMNS = ['更正ID', '錯誤品名', '正確品名', '方式', '人員', '狀態'].map(function (n) {
@@ -889,11 +1042,12 @@
     var wu = parseNumber(r[CORR.wUpper]);
     var wms = parseTimestamp(r[CORR.wTs]);
     var tms = parseTimestamp(r[CORR.time]);
+    var wmem = parseMembraneCells(r[CORR.wmLower], r[CORR.wmUpper]).membrane; // 舊的 14 欄紀錄沒有這兩欄＝沒有
     return {
       id: id, idx: idx, ms: tms,
       wrongKey: wrong, wrong: wrong, targetKey: target, target: target,
       mode: cellStr(r[CORR.mode]).trim(),
-      wrongSpec: wl !== null && wu !== null ? { lower: wl, upper: wu, timestamp: wms === null ? '' : new Date(wms).toISOString() } : null,
+      wrongSpec: wl !== null && wu !== null ? { lower: wl, upper: wu, timestamp: wms === null ? '' : new Date(wms).toISOString(), membrane: wmem } : null,
       registrant: cellStr(r[CORR.who]).trim(),
       count: parseNumber(r[CORR.count]),
       status: cellStr(r[CORR.status]).trim()
@@ -1111,10 +1265,18 @@
 
   // ----- 更正的驗證 -----
   function describeSpec(sp) {
-    return {
+    var o = {
       product: sp.product, lower: sp.lower, upper: sp.upper, timestamp: sp.timestamp,
-      disabled: sp.disabled === true, registrant: sp.registrant || '', invalid: sp.invalid === true
+      disabled: sp.disabled === true, registrant: sp.registrant || '', invalid: sp.invalid === true,
+      membrane: sp.membrane || null
     };
+    if (sp.membraneInvalid === true) o.membraneInvalid = true;
+    return o;
+  }
+
+  // 兩邊規格（上下限或防爆膜）是否不同
+  function specsDiffer(a, b) {
+    return a.lower !== b.lower || a.upper !== b.upper || !membraneEqual(a.membrane, b.membrane);
   }
 
   // 錯誤品名與正確品名的共同檢查（預覽與正式更正共用）。ctx：{ specs, aliases }
@@ -1207,7 +1369,7 @@
       checkLock(input.baseTimestamp, t.wrong.timestamp, 'baseTimestamp', '缺少規格時間戳記，請重新讀取', '規格已被更新，請重新確認', err);
       if (t.mode === MODE_MERGE && t.targetSpec !== null) {
         checkLock(input.targetBaseTimestamp, t.targetSpec.timestamp, 'stale', '正確品名的規格已被更新或剛被建立，請重新檢查', '正確品名的規格已被更新或剛被建立，請重新檢查', err);
-        if (t.wrong.lower !== t.targetSpec.lower || t.wrong.upper !== t.targetSpec.upper) {
+        if (specsDiffer(t.wrong, t.targetSpec)) {
           warnings.push('兩邊規格不同，以正確品名的規格為準');
         }
       }
@@ -1264,7 +1426,7 @@
       target: t.target,
       wrong: t.wrong,
       targetSpec: t.targetSpec,
-      specDiffers: t.targetSpec !== null && (t.wrong.lower !== t.targetSpec.lower || t.wrong.upper !== t.targetSpec.upper),
+      specDiffers: t.targetSpec !== null && specsDiffer(t.wrong, t.targetSpec),
       count: count,
       byMachine: by
     };
@@ -1274,11 +1436,14 @@
   // 「品名更正紀錄」新增一列（狀態「進行中」）
   function buildCorrectionRow(v, serverTime) {
     var ts = v.targetSpec;
+    var wm = v.wrong.membrane || null;
+    var tm = ts && ts.membrane ? ts.membrane : null;
     return [
       v.requestId, serverTime, v.product, v.target, v.mode === MODE_RENAME ? MODE_RENAME : MODE_MERGE,
       v.wrong.lower, v.wrong.upper, specTime(v.wrong.timestamp),
       ts ? ts.lower : '', ts ? ts.upper : '', ts ? specTime(ts.timestamp) : '',
-      v.registrant, '', CORR_RUNNING
+      v.registrant, '', CORR_RUNNING,
+      wm ? wm.lower : '', wm ? wm.upper : '', tm ? tm.lower : '', tm ? tm.upper : ''
     ].map(escapeCell);
   }
 
@@ -1306,10 +1471,10 @@
     var w = c.wrongSpec;
     var out = [];
     if (c.mode === MODE_RENAME && !haveTarget) {
-      out.push(buildSpecRow({ product: c.targetKey, lower: w.lower, upper: w.upper, registrant: c.registrant }, when, wrongDisabled ? STATUS_DISABLED : ''));
+      out.push(buildSpecRow({ product: c.targetKey, lower: w.lower, upper: w.upper, membrane: w.membrane, registrant: c.registrant }, when, wrongDisabled ? STATUS_DISABLED : ''));
     }
     if (!haveWrong) {
-      out.push(buildSpecRow({ product: c.wrongKey, lower: w.lower, upper: w.upper, registrant: c.registrant }, when, STATUS_MERGED));
+      out.push(buildSpecRow({ product: c.wrongKey, lower: w.lower, upper: w.upper, membrane: w.membrane, registrant: c.registrant }, when, STATUS_MERGED));
     }
     return out;
   }
@@ -1326,7 +1491,7 @@
   }
 
   // 復原時，錯誤品名追加的一列（狀態空白＝使用中，帶原上下限）
-  // 狀態與上下限沿用「更正前錯誤品名最新一列（非已併入）」：停用的品名復原後仍是停用。specRows 沒給或找不到時用更正紀錄存的規格、使用中
+  // 狀態、上下限與防爆膜沿用「更正前錯誤品名最新一列（非已併入）」：停用的品名復原後仍是停用。specRows 沒給或找不到時用更正紀錄存的規格、使用中
   function buildRevertSpecRow(c, serverTime, who, specRows) {
     var latest = null;
     (Array.isArray(specRows) ? specRows : []).forEach(function (r, idx) {
@@ -1337,7 +1502,8 @@
     var w = c.wrongSpec;
     var lower = latest !== null ? latest.lower : w.lower;
     var upper = latest !== null ? latest.upper : w.upper;
-    return buildSpecRow({ product: c.wrongKey, lower: lower, upper: upper, registrant: who }, serverTime, latest !== null && latest.disabled === true ? STATUS_DISABLED : '');
+    var membrane = latest !== null ? latest.membrane : (w.membrane || null);
+    return buildSpecRow({ product: c.wrongKey, lower: lower, upper: upper, membrane: membrane, registrant: who }, serverTime, latest !== null && latest.disabled === true ? STATUS_DISABLED : '');
   }
 
   /**
@@ -1384,6 +1550,14 @@
     DEFECTS: DEFECTS,
     RECORD_HEADERS: RECORD_HEADERS,
     LEGACY_RECORD_HEADERS_32: LEGACY_RECORD_HEADERS_32,
+    LEGACY_RECORD_HEADERS_37: LEGACY_RECORD_HEADERS_37,
+    LEGACY_CORRECTION_HEADERS_37: LEGACY_CORRECTION_HEADERS_37,
+    SPEC_NEW_HEADERS: SPEC_NEW_HEADERS,
+    SPEC_LEGACY_COLUMNS: SPEC_LEGACY_COLUMNS,
+    MEMBRANE_MAX: MEMBRANE_MAX,
+    NEW_MEASURE_KEYS: NEW_MEASURE_KEYS,
+    membraneEqual: membraneEqual,
+    parseMembraneCells: parseMembraneCells,
     COL: COL,
     TEXT_COLUMN_NAMES: TEXT_COLUMN_NAMES,
     textColumns: textColumns,

@@ -18,10 +18,12 @@ const input = (extra = {}) => ({
 });
 const fieldsOf = (r) => r.errors.map((e) => e.field);
 
-test('常數：21 項外觀、21 欄標題', () => {
+test('常數：21 項外觀、25 欄標題', () => {
   assert.equal(L.DEFECTS.length, 21);
   assert.equal(new Set(L.DEFECTS).size, 21);
-  assert.equal(L.RECORD_HEADERS.length, 21);
+  assert.equal(L.RECORD_HEADERS.length, 25);
+  assert.deepEqual(L.RECORD_HEADERS.slice(21), ['防爆膜最小值', '防爆膜最大值', '防爆膜下限', '防爆膜上限']);
+  assert.deepEqual(L.LEGACY_RECORD_HEADERS_37, L.RECORD_HEADERS.slice(0, 21));
   assert.deepEqual(L.RECORD_HEADERS.slice(7, 15), ['上模溫度', '下模溫度1', '下模溫度2', '下模溫度3', '厚度最小值', '厚度最大值', '厚度下限', '厚度上限']);
   assert.equal(L.COL.judgment, 17);
   assert.equal(L.COL.serverTime, 1);
@@ -253,7 +255,7 @@ test('A7/A10：buildRecordRow 欄位順序、外觀以「、」連接、含規�
   const row = L.buildRecordRow(v, spec, t);
   assert.equal(row.length, L.RECORD_HEADERS.length);
   assert.deepEqual(row, [UUID, t, 'H2', '測試甲', '巡檢', 'M1', 'ABC-1', 150, 148, 149, 150.5, 1.8, 1.9, 1.5, 2,
-    new Date('2026-12-01T00:00:00.000Z'), '針孔拉傷、塞孔', 'OK', '有', '無', '2026-12-04 09:30:00']);
+    new Date('2026-12-01T00:00:00.000Z'), '針孔拉傷、塞孔', 'OK', '有', '無', '2026-12-04 09:30:00', '', '', '', '']);
 });
 test('A7：buildRecordRow 無外觀 → 空字串', () => {
   const v = L.validateSubmission(input(), ctx()).value;
@@ -466,7 +468,7 @@ const specIn = (extra = {}) => ({
 test('validateSpecAdd：新品名通過，value 正規化、updated=false', () => {
   const r = L.validateSpecAdd(specIn({ product: ' ｎｅｗ-1 ' }), specCtx());
   assert.equal(r.ok, true);
-  assert.deepEqual(r.value, { requestId: RID, product: 'NEW-1', lower: 1.1, upper: 1.3, registrant: '測試甲', updated: false, reenabled: false });
+  assert.deepEqual(r.value, { requestId: RID, product: 'NEW-1', lower: 1.1, upper: 1.3, membrane: null, registrant: '測試甲', updated: false, reenabled: false });
   assert.equal(r.existing, null);
   assert.deepEqual(r.warnings, []);
 });
@@ -567,12 +569,12 @@ test('validateSpecAdd：非物件輸入、同時多項錯誤', () => {
   const r = L.validateSpecAdd({}, specCtx());
   assert.deepEqual(fieldsOf(r).sort(), ['lower', 'product', 'registrant', 'requestId', 'upper']);
 });
-test('buildSpecRow：6 欄（狀態留空）、Date、escapeCell', () => {
+test('buildSpecRow：8 欄（狀態留空、防爆膜空白）、Date、escapeCell', () => {
   const t = new Date('2026-12-05T01:00:00Z');
   const row = L.buildSpecRow({ product: 'NEW-1', lower: 1.1, upper: 1.3, registrant: '測試甲' }, t);
-  assert.equal(row.length, 6);
+  assert.equal(row.length, 8);
   assert.equal(row[0], t);
-  assert.deepEqual(row.slice(1), ['NEW-1', 1.1, 1.3, '測試甲', '']);
+  assert.deepEqual(row.slice(1), ['NEW-1', 1.1, 1.3, '測試甲', '', '', '']);
   const inj = L.buildSpecRow({ product: '=1+1', lower: 1, upper: 2, registrant: '+x' }, t);
   assert.equal(inj[1], "'=1+1");
   assert.equal(inj[4], "'+x");
@@ -693,12 +695,12 @@ test('3.2 厚度：min、max 任一缺少只報缺的那一格，不另報大小
   assert.deepEqual(fieldsOf(V({ thicknessMin: '' })), ['thicknessMin']);
   assert.deepEqual(fieldsOf(V({ thicknessMax: undefined })), ['thicknessMax']);
 });
-test('3.2 新格式 payload 的 value 與 buildRecordRow：長度 21、順序正確、不含舊鍵', () => {
+test('3.2 新格式 payload 的 value 與 buildRecordRow：長度 25、順序正確、不含舊鍵', () => {
   const r = V();
   assert.equal(r.value.tempLower, undefined);
   assert.equal(r.value.thickness, undefined);
   const row = L.buildRecordRow(r.value, spec, new Date('2026-12-04T02:00:00Z'));
-  assert.equal(row.length, 21);
+  assert.equal(row.length, 25);
   assert.deepEqual(row.slice(7, 15), [150, 148, 149, 150.5, 1.8, 1.9, 1.5, 2]);
 });
 
@@ -716,7 +718,7 @@ test('3.2 舊格式（5 個新鍵都不存在）：tempLower → 下模溫度1�
   assert.equal(r.value.thicknessMax, undefined);
   assert.equal(r.value.tempLower2, undefined);
   const row = L.buildRecordRow(r.value, spec, new Date());
-  assert.equal(row.length, 21);
+  assert.equal(row.length, 25);
   assert.deepEqual(row.slice(7, 15), [150, 148, '', '', 1.8, '', 1.5, 2]);
 });
 test('3.2 舊格式只有 tempLower 或只有 thickness 也算舊格式（缺的那個報舊鍵錯誤）', () => {

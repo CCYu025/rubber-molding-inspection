@@ -104,9 +104,9 @@ test('B2 變更紀錄由新到舊；每筆 { timestamp, lower, upper, registrant
   ]);
   assert.equal(cat.length, 1);
   assert.deepEqual(cat[0].history, [
-    { timestamp: T3.toISOString(), lower: 1.2, upper: 2.2, registrant: '乙', status: '停用' },
-    { timestamp: T2.toISOString(), lower: 1.1, upper: 2.1, registrant: '丙', status: '暫停' },
-    { timestamp: T1.toISOString(), lower: 1, upper: 2, registrant: '甲', status: '' },
+    { timestamp: T3.toISOString(), lower: 1.2, upper: 2.2, membrane: null, registrant: '乙', status: '停用' },
+    { timestamp: T2.toISOString(), lower: 1.1, upper: 2.1, membrane: null, registrant: '丙', status: '暫停' },
+    { timestamp: T1.toISOString(), lower: 1, upper: 2, membrane: null, registrant: '甲', status: '' },
   ]);
 });
 test('B2 每個品名最多 20 筆（保留最新的 20 筆）', () => {
@@ -144,7 +144,7 @@ const act = (extra = {}) => ({
 test('validateSpecAction：update 成功，value 與 current', () => {
   const r = L.validateSpecAction(act(), ctxAct());
   assert.equal(r.ok, true);
-  assert.deepEqual(r.value, { requestId: RID(1), op: 'update', registrant: '測試甲', product: 'ABC-1', baseTimestamp: T3.toISOString(), lower: 1.7, upper: 2.1 });
+  assert.deepEqual(r.value, { requestId: RID(1), op: 'update', registrant: '測試甲', product: 'ABC-1', baseTimestamp: T3.toISOString(), lower: 1.7, upper: 2.1, membrane: null });
   assert.equal(r.current.disabled, false);
   assert.deepEqual(r.warnings, []);
 });
@@ -223,8 +223,8 @@ test('B4 update 成功：追加一列（狀態空白、人員、品名正規化�
   assert.equal(r.spec.registrant, '測試甲');
   const row = lastRow(env);
   assert.equal(env.specSheet.rows.length, 5);
-  assert.equal(row.length, 6);
-  assert.deepEqual(row.slice(1), ['ABC-1', 1.7, 2.1, '測試甲', '']);
+  assert.equal(row.length, 8);
+  assert.deepEqual(row.slice(1), ['ABC-1', 1.7, 2.1, '測試甲', '', '', '']);
   assert.deepEqual(env.specSheet.rows.slice(1, 4), before); // 既有資料列一個字都沒動
   assert.equal(get(env, { action: 'init', m: 'H2' }).specs.find((s) => s.product === 'ABC-1').lower, 1.7);
 });
@@ -240,9 +240,9 @@ test('B4/B5 disable：停用列內容 [時間, 品名, 原下限, 原上限, 人
   assert.equal(r.ok, true);
   assert.equal(r.spec.disabled, true);
   const row = lastRow(env);
-  assert.equal(row.length, 6);
+  assert.equal(row.length, 8);
   assert.equal(Object.prototype.toString.call(row[0]), '[object Date]');
-  assert.deepEqual(row.slice(1), ['ABC-1', 1.6, 2.1, '測試甲', '停用']);
+  assert.deepEqual(row.slice(1), ['ABC-1', 1.6, 2.1, '測試甲', '停用', '', '']);
   assert.equal(row[0].toISOString(), r.spec.timestamp);
   assert.equal(env.specSheet.cellFormats['5,6'], '@');
   assert.deepEqual(initSpecs(env), ['XYZ-9']);
@@ -257,7 +257,7 @@ test('B4 enable：已停用的品名重新啟用，寫一般列（狀態空白�
   const e = post(env, body(2, { op: 'enable', baseTimestamp: d.spec.timestamp, lower: '1.6', upper: '2.1' }));
   assert.equal(e.ok, true);
   assert.equal(e.spec.disabled, false);
-  assert.deepEqual(lastRow(env).slice(1), ['ABC-1', 1.6, 2.1, '測試甲', '']);
+  assert.deepEqual(lastRow(env).slice(1), ['ABC-1', 1.6, 2.1, '測試甲', '', '', '']);
   assert.deepEqual(initSpecs(env).sort(), ['ABC-1', 'XYZ-9']);
   // 連續停用／啟用再停用
   const d2 = post(env, body(3, { op: 'disable', baseTimestamp: e.spec.timestamp }));
@@ -437,7 +437,7 @@ test('B6 addSpec 遇已停用品名：須 confirmUpdate、existing.disabled、�
   assert.equal(ok.reenabled, true);
   assert.equal(ok.updated, true);
   assert.equal(ok.spec.disabled, false);
-  assert.deepEqual(lastRow(env).slice(1), ['ABC-1', 1.5, 2, '測試甲', '']);
+  assert.deepEqual(lastRow(env).slice(1), ['ABC-1', 1.5, 2, '測試甲', '', '', '']);
   assert.ok(initSpecs(env).includes('ABC-1'));
 });
 test('B6 addSpec 遇使用中品名：existing.disabled 為 false、reenabled 為 false；舊前端（3.3 版請求）照常可用', () => {
