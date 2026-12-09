@@ -454,6 +454,7 @@ test('handleMembraneRequired（vm）：有 currentSpec → 立即顯示欄位與
   for (const refreshFails of [false, true]) {
     const { calls, box, S } = await runMembraneRequired({ membraneRequired: true, currentSpec: spec }, { refreshFails });
     assert.deepEqual(C.buildCtx(S.init).specs['MEM-1'].membrane, { lower: 0.3, upper: 0.5 });
+    assert.ok(calls.includes('renderSpec'));
     assert.ok(calls.includes('applyMembraneState'));
     assert.ok(calls.includes('toast:' + C.MEMBRANE_REQUIRED_NOTICE));
     assert.ok(calls.includes('focus:membraneMin'));

@@ -759,7 +759,7 @@
     var m = value.membrane || null;
     var raw = !m && Array.isArray(value.membraneRaw) ? value.membraneRaw : null; // 有誤的原始儲存格值，原樣寫回
     var row = [serverTime, value.product, value.lower, value.upper, value.registrant, st].map(escapeCell);
-    row.push(m ? m.lower : (raw ? blank(raw[0]) : ''), m ? m.upper : (raw ? blank(raw[1]) : ''));
+    row.push(m ? m.lower : (raw ? escapeCell(blank(raw[0])) : ''), m ? m.upper : (raw ? escapeCell(blank(raw[1])) : ''));
     return row;
   }
 

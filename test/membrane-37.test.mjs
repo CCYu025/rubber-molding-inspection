@@ -574,6 +574,11 @@ test('舊版網頁缺鍵 update／enable／disable：防爆膜有誤的規格列
     assert.deepEqual(L.buildSpecRow(fixed.value, new Date()).slice(6), [0.2, 0.3]);
   }
 });
+test('buildSpecRow：有誤的原始值寫回時與其他字串欄一致做公式跳脫；數字原樣', () => {
+  const row = L.buildSpecRow({ product: 'A-1', lower: 1, upper: 2, registrant: '甲', membrane: null, membraneRaw: ['=1+1', 0.9] }, new Date());
+  assert.equal(row[6], "'=1+1");
+  assert.equal(row[7], 0.9);
+});
 test('後端：缺鍵 update、停用，第 7、8 欄有誤的原始值原樣保留', () => {
   const rows = SPEC_ROWS();
   rows.push([T2, 'BAD-1', 1, 2, '測試甲', '', 0.9, 0.1]);
