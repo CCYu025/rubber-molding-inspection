@@ -288,6 +288,7 @@
     var memLine = $('spec-membrane');
     var mr = spec ? Core.membraneRangeText(Core.membraneOf(spec)) : '';
     memLine.hidden = mr === '';
+    memLine.classList.add('nb');
     memLine.textContent = mr !== '' ? '防爆膜厚度 下限 ' + Core.membraneOf(spec).lower + '　上限 ' + Core.membraneOf(spec).upper : '';
     if (!spec) {
       body.textContent = '選擇品名後顯示';
@@ -435,7 +436,7 @@
     $('toast').hidden = true;
   }
   function showToast(text) {
-    $('toast-text').textContent = text;
+    $('toast-text').textContent = Core.noBreakRanges(text);
     $('toast').hidden = false;
     if (S.toastTimer !== null) clearTimeout(S.toastTimer);
     S.toastTimer = setTimeout(hideToast, TOAST_MS);
@@ -771,7 +772,7 @@
     Core.buildSummary(payload).forEach(function (row) {
       var tr = el('tr');
       tr.appendChild(el('th', '', row.label)).scope = 'row';
-      tr.appendChild(el('td', row.ng ? 'ng' : '', row.value));
+      tr.appendChild(el('td', row.ng ? 'ng' : '', Core.noBreakRanges(row.value)));
       tbody.appendChild(tr);
     });
     $('done-headline').textContent = Core.doneHeadline(S.machine, payload.category, queued);
@@ -1088,7 +1089,10 @@
       var when = specDate(existing.timestamp);
       var exMem = Core.membraneRangeText(Core.membraneOf(existing));
       $('s-existing-line').textContent = Core.fmtMm(existing.lower) + ' – ' + Core.fmtMm(existing.upper) + ' mm' +
-        (exMem !== '' ? '・防爆膜 ' + exMem : '') + (when ? '（' + when + ' 版）' : '');
+        (when ? '（' + when + ' 版）' : '');
+      // 防爆膜另起一行，範圍不斷行
+      $('s-existing-mem').hidden = exMem === '';
+      $('s-existing-mem-range').textContent = exMem !== '' ? exMem.replace('–', ' – ') + ' mm' : '';
     }
     $('s-existing-note').textContent = wasOff ? '這個品名曾停用，儲存後會重新啟用' : '儲存後以新規格為準，舊紀錄的規格快照不受影響。';
     $('s-confirm-text').textContent = wasOff ? '確認重新啟用這個品名' : '確認更新這個品名的規格';
@@ -1663,7 +1667,7 @@
     $('md-cur-box').classList.toggle('fresh', m.fresh === true);
     $('md-current').textContent = it.invalid ? '規格有誤' : Core.fmtMm(it.lower) + ' – ' + Core.fmtMm(it.upper) + ' mm';
     var itMem = Core.membraneOf(it);
-    $('md-current-mem').textContent = it.membraneInvalid === true ? '防爆膜規格有誤' : '防爆膜 ' + (itMem ? Core.membraneRangeText(itMem).replace('–', ' – ') + ' mm' : '沒有');
+    $('md-current-mem-range').textContent = it.membraneInvalid === true ? '規格有誤' : (itMem ? Core.membraneRangeText(itMem).replace('–', ' – ') + ' mm' : '沒有');
     $('md-current-mem').classList.toggle('bad', it.membraneInvalid === true);
     $('md-mem-clear').hidden = it.membraneInvalid !== true;
     $('md-meta').textContent = off ? '' : Core.updatedByText(it);
@@ -1681,7 +1685,7 @@
       var li = el('li');
       li.appendChild(el('span', 'md-h-when', l.when));
       li.appendChild(el('span', 'md-h-range', l.range));
-      li.appendChild(el('span', 'md-h-mem', l.membrane));
+      li.appendChild(el('span', 'md-h-mem', Core.noBreakRanges(l.membrane)));
       li.appendChild(el('span', 'md-h-who', l.who));
       if (l.tag !== '') li.appendChild(el('span', 'md-h-tag', l.tag));
       appendHistNote(li, l);
@@ -1836,8 +1840,12 @@
     var lines = $('mgr-panel-lines');
     var ok = $('btn-mgr-panel-ok');
     lines.textContent = '';
+    $('mgr-panel-warn').hidden = true;
     ok.classList.remove('danger');
     if (m.panel === 'confirm') {
+      var warns = Core.specConfirmWarnings(m.item, m.draft); // 防爆膜被移除：醒目提示
+      $('mgr-panel-warn').textContent = warns.join('\n');
+      $('mgr-panel-warn').hidden = warns.length === 0;
       $('mgr-panel-msg').textContent = '確認修改 ' + m.item.product;
       Core.specDiffLines(m.item, m.draft).forEach(function (l) {
         lines.appendChild(el('li', l.changed ? 'changed' : '', l.text));

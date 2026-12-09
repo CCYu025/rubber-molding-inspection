@@ -264,7 +264,13 @@ select.ctl { appearance: auto; }
 .membrane-group { border-left: 6px solid #3A3E43; padding-left: 10px; }
 .membrane-group > .lbl { margin: 0 0 6px; }
 .spec-mem { font-size: 18px; }
-.md-current-mem { font-size: 18px; margin-top: 2px; }
+.nb { white-space: nowrap; }
+.md-current { white-space: nowrap; }
+.md-current-mem { font-size: 18px; font-weight: 700; margin: 2px 0 4px; }
+.md-current-mem.bad { color: var(--ng); }
+.md-mem-label { font-size: 14px; font-weight: 700; color: var(--text2); }
+.spec-existing-mem { font-size: 16px; }
+.md-h-mem { white-space: nowrap; }
 .md-mem-clear { margin: 6px 0 0; min-height: 44px; }
 .spec-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0 0 18px; }
 .spec-pair .field { margin: 0; }

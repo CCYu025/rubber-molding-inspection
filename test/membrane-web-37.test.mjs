@@ -341,6 +341,37 @@ test('applySpecActionResult：更新後的規格（含防爆膜）併入 init，
   assert.equal(C.membraneVisible(C.buildCtx(rm.init).specs['MEM-1']), false);
 });
 
+test('確認面板警告：防爆膜 有 → 沒有 才出現「移除後，填這個品名不再要求防爆膜」；其他情況不出現', () => {
+  const it = mitem();
+  const d = C.newActionDraft(it, () => uid('4'));
+  const W = '移除後，填這個品名不再要求防爆膜';
+  assert.deepEqual(C.specConfirmWarnings(it, { ...d, membraneLower: '', membraneUpper: '' }), [W]);
+  assert.deepEqual(C.specConfirmWarnings(it, { ...d, membraneLower: ' ', membraneUpper: '' }), [W]);
+  assert.deepEqual(C.specConfirmWarnings(it, d), []); // 不變
+  assert.deepEqual(C.specConfirmWarnings(it, { ...d, membraneUpper: '0.9' }), []); // 改值
+  assert.deepEqual(C.specConfirmWarnings(it, { ...d, membraneLower: '', membraneUpper: '0.4' }), []); // 只清一格：不是移除（會被驗證擋下）
+  const none = mitem({ membrane: null });
+  assert.deepEqual(C.specConfirmWarnings(none, { lower: '1', upper: '2', membraneLower: '', membraneUpper: '' }), []); // 沒有 → 沒有
+  assert.deepEqual(C.specConfirmWarnings(none, { membraneLower: '0.2', membraneUpper: '0.3' }), []); // 沒有 → 有
+  assert.deepEqual(C.specConfirmWarnings(mitem({ membrane: null, membraneInvalid: true }), { membraneLower: '', membraneUpper: '' }), []);
+  // 面板原始碼：確認面板顯示這句，樣式用既有的 mgr-warn
+  assert.match(app, /var warns = Core\.specConfirmWarnings\(m\.item, m\.draft\)/);
+  assert.match(html, /id="mgr-panel-warn" role="alert" hidden/);
+  assert.match(html, /class="mgr-warn" id="mgr-panel-warn"/);
+});
+test('範圍文字不斷行：noBreakRanges 把數字間的空白、單位前的空白換成不斷行；畫面元素有 nb', () => {
+  const t = C.noBreakRanges('已儲存 A：1.50–2.00 mm・防爆膜 0.25 – 0.40 mm');
+  assert.ok(!/\d–\d/.test(t) && !/\d – \d/.test(t) && !/\d mm/.test(t));
+  assert.equal(t.replace(/[\u00a0\u2060]/g, (c) => (c === '\u00a0' ? ' ' : '')), '已儲存 A：1.50–2.00 mm・防爆膜 0.25 – 0.40 mm');
+  assert.equal(C.noBreakRanges(undefined), '');
+  assert.equal(C.noBreakRanges('下限 1　上限 2'), '下限 1　上限 2');
+  assert.match(html, /id="md-current-mem-range"/);
+  assert.match(html, /class="nb mono" id="md-current-mem-range"/);
+  assert.match(html, /class="spec-existing-line spec-existing-mem" id="s-existing-mem"/);
+  assert.match(app, /Core\.noBreakRanges\(text\)/);
+  assert.match(app, /Core\.noBreakRanges\(l\.membrane\)/);
+});
+
 // ---------- 更正品名確認畫面 ----------
 test('更正確認畫面：兩邊規格不同含防爆膜（一邊有一邊沒有也算），警示列出兩邊防爆膜', () => {
   const pv = {

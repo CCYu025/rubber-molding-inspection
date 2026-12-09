@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#3A3E43">
 <title>橡膠成型檢查紀錄表</title>
-<link rel="stylesheet" href="style.css?v=d4111f63cf">
+<link rel="stylesheet" href="style.css?v=e0327da07b">
 </head>
 <body>
 <header id="hdr" class="hdr" hidden>
@@ -269,7 +269,8 @@
 
         <section class="recent spec-existing" id="s-existing" hidden>
           <h2 class="recent-title" id="s-existing-title"></h2>
-          <p class="spec-existing-line" id="s-existing-line"></p>
+          <p class="spec-existing-line nb" id="s-existing-line"></p>
+          <p class="spec-existing-line spec-existing-mem" id="s-existing-mem" hidden><span class="md-mem-label">防爆膜厚度</span> <span class="nb" id="s-existing-mem-range"></span></p>
           <p class="recent-note" id="s-existing-note">儲存後以新規格為準，舊紀錄的規格快照不受影響。</p>
           <div class="field spec-confirm" data-sfield="confirmUpdate">
             <button type="button" class="chk" id="s-confirm" role="checkbox" aria-checked="false">
@@ -363,7 +364,7 @@
       <p class="form-err" id="md-retry-msg" role="alert" hidden>不確定是否已儲存，請按重試（不會重複）</p>
       <section class="sec">
         <h2 class="sec-title" id="md-current-title">目前規格</h2>
-        <div class="md-cur-box" id="md-cur-box"><div class="md-current mono" id="md-current"></div><div class="md-current md-current-mem mono" id="md-current-mem"></div></div>
+        <div class="md-cur-box" id="md-cur-box"><div class="md-current mono" id="md-current"></div><div class="md-current-mem" id="md-current-mem"><span class="md-mem-label">防爆膜厚度</span> <span class="nb mono" id="md-current-mem-range"></span></div></div>
         <p class="hint" id="md-meta"></p>
       </section>
       <section class="sec">
@@ -543,6 +544,7 @@
   <div class="switch-in">
     <p class="switch-msg" id="mgr-panel-msg" tabindex="-1"></p>
     <ul class="mgr-diff" id="mgr-panel-lines"></ul>
+    <p class="mgr-warn" id="mgr-panel-warn" role="alert" hidden></p>
     <p class="mgr-panel-sub" id="mgr-panel-sub"></p>
     <p class="mgr-panel-retry" id="mgr-panel-retry" role="alert" hidden>不確定是否已儲存，請按重試（不會重複）</p>
     <button type="button" class="switch-btn" id="btn-mgr-panel-ok"></button>
@@ -552,7 +554,7 @@
 
 <script src="config.js?v=dfa4c1fb3d"></script>
 <script src="logic.js?v=5bf4dd05e9"></script>
-<script src="core.js?v=41a724cf57"></script>
-<script src="app.js?v=994d7bcbad"></script>
+<script src="core.js?v=41d9596797"></script>
+<script src="app.js?v=8cac3e6212"></script>
 </body>
 </html>

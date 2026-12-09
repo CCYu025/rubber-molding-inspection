@@ -1402,6 +1402,22 @@
     };
   }
 
+  // 詳細頁確認面板的警告（簡報 §2.2）：防爆膜 有 → 沒有 → 「移除後，填這個品名不再要求防爆膜」；其他情況沒有
+  // （產品厚度與防爆膜的 20% 比例警告在詳細頁確認面板本來就沒有）
+  function specConfirmWarnings(item, draft) {
+    var d = isObject(draft) ? draft : {};
+    var removing = membraneOf(item) !== null && str(d.membraneLower).trim() === '' && str(d.membraneUpper).trim() === '';
+    return removing ? ['移除後，填這個品名不再要求防爆膜'] : [];
+  }
+
+  // 範圍文字不從中間斷行：數字之間的「 – 」與數字後的「 mm」、「–」前後換成不斷行的空白／接合符
+  function noBreakRanges(text) {
+    return String(text === undefined || text === null ? '' : text)
+      .replace(/(\d) – (?=\d)/g, '$1\u00a0–\u00a0')
+      .replace(/(\d)–(?=\d)/g, '$1\u2060–\u2060')
+      .replace(/(\d) mm/g, '$1\u00a0mm');
+  }
+
   // 確認面板的差異列表：改過的在前。[{ field, label, changed, text }]
   function specDiffLines(item, draft) {
     var ch = specFieldChanges(item, draft);
@@ -2359,6 +2375,8 @@
     lastTemps: lastTemps,
     remapThicknessErrors: remapThicknessErrors,
     membraneOf: membraneOf,
+    specConfirmWarnings: specConfirmWarnings,
+    noBreakRanges: noBreakRanges,
     membraneVisible: membraneVisible,
     specOfProduct: specOfProduct,
     membraneOnProductChange: membraneOnProductChange,
