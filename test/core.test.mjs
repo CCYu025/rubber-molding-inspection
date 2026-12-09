@@ -40,7 +40,7 @@ function fullForm(over = {}) {
   return {
     recordId: UUID_A, machine: 'H2', inspector: '測試員A', category: '首模', product: 'TEST-A100',
     mold: 'twg-10', tempUpper: '165', tempLower1: '160', tempLower2: '161', tempLower3: '162.5',
-    thicknessMin: '1.85', thicknessMax: '1.95',
+    thicknessMin: '1.85', thicknessMax: '1.95', membraneMin: '', membraneMax: '',
     defects: ['塞孔', '針孔拉傷'], judgment: 'OK', abnormal: '', measure: '', ...over,
   };
 }
@@ -948,9 +948,9 @@ const draftOf = (over = {}) => ({ ...core.newSpecDraft('', '測試員A', () => U
 
 test('newSpecDraft：初始狀態、帶入關鍵字與人員、requestId 由 uuidFn 產生', () => {
   assert.deepEqual(core.newSpecDraft('  twg ', '測試員A', () => U3),
-    { requestId: U3, product: 'twg', lower: '', upper: '', registrant: '測試員A', confirmUpdate: false });
+    { requestId: U3, product: 'twg', lower: '', upper: '', membraneLower: '', membraneUpper: '', membraneTouched: false, registrant: '測試員A', confirmUpdate: false });
   assert.deepEqual(core.newSpecDraft(undefined, undefined, () => U4),
-    { requestId: U4, product: '', lower: '', upper: '', registrant: '', confirmUpdate: false });
+    { requestId: U4, product: '', lower: '', upper: '', membraneLower: '', membraneUpper: '', membraneTouched: false, registrant: '', confirmUpdate: false });
 });
 test('newSpecDraft：未給 uuidFn 時用 crypto.randomUUID', () => {
   assert.match(core.newSpecDraft('', '', undefined).requestId, /^[0-9a-f-]{36}$/);
@@ -1018,7 +1018,7 @@ test('specAddCheck：壞資料不拋錯', () => {
 });
 test('buildSpecPayload：欄位、數字轉換、品名正規化、confirmUpdate 只認 true', () => {
   const p = core.buildSpecPayload(draftOf({ product: ' ｎew-1 ', lower: '1.10', upper: '１．３', confirmUpdate: true }));
-  assert.deepEqual(p, { action: 'addSpec', requestId: U3, product: 'NEW-1', lower: 1.1, upper: 1.3, registrant: '測試員A', confirmUpdate: true });
+  assert.deepEqual(p, { action: 'addSpec', requestId: U3, product: 'NEW-1', lower: 1.1, upper: 1.3, membraneLower: '', membraneUpper: '', registrant: '測試員A', confirmUpdate: true });
   assert.equal(core.buildSpecPayload(draftOf({ confirmUpdate: 'yes' })).confirmUpdate, false);
   assert.equal(core.buildSpecPayload(draftOf({ lower: 'abc' })).lower, 'abc');
 });
@@ -1041,7 +1041,7 @@ test('mergeSpec：新品名加入、既有品名（含大小寫全形不同）�
   const before = JSON.stringify(INIT);
   const add = core.mergeSpec(INIT, { product: 'NEW-1', lower: 1.1, upper: 1.3, timestamp: '2026-12-05T02:00:00.000Z', invalid: false });
   assert.equal(add.specs.length, 4);
-  assert.deepEqual(add.specs.find((s) => s.product === 'NEW-1'), { product: 'NEW-1', lower: 1.1, upper: 1.3, timestamp: '2026-12-05T02:00:00.000Z', invalid: false });
+  assert.deepEqual(add.specs.find((s) => s.product === 'NEW-1'), { product: 'NEW-1', lower: 1.1, upper: 1.3, timestamp: '2026-12-05T02:00:00.000Z', invalid: false, membrane: null });
   assert.equal(add.machine, 'H2');
   assert.deepEqual(add.inspectors, INIT.inspectors);
   const rep = core.mergeSpec(INIT, { product: 'ｔest-a100', lower: 1.8, upper: 2, timestamp: '2026-12-05T02:00:00.000Z' });

@@ -195,7 +195,7 @@ test('C4 儲存成功後狀態重設：新值、未存修改歸零、改過欄�
   assert.deepEqual([r.draft.lower, r.draft.upper], ['1.80', '2.05']);
   assert.equal(r.draft.requestId, fixedUuid());
   assert.equal(r.dirty, false);
-  assert.deepEqual(C.specFieldChanges(r.item, r.draft), { lower: false, upper: false, any: false });
+  assert.deepEqual(C.specFieldChanges(r.item, r.draft), { lower: false, upper: false, membraneLower: false, membraneUpper: false, any: false });
   assert.equal(C.discardSummaryText(r.item, r.draft), '');
   assert.equal(r.item.history.length, 2);
   assert.equal(r.item.history[0].upper, 2.05);

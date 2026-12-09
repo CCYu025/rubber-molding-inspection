@@ -22,7 +22,7 @@
   // 畫面順序（規格 §4）
   var FIELD_ORDER = [
     'machine', 'inspector', 'category', 'product', 'mold',
-    'tempUpper', 'tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax', 'defects', 'judgment', 'abnormal', 'measure'
+    'tempUpper', 'tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax', 'membraneMin', 'membraneMax', 'defects', 'judgment', 'abnormal', 'measure'
   ];
   var IGNORED_FIELDS = { recordId: true, clientTime: true };
 
@@ -87,11 +87,70 @@
       (Array.isArray(init.specs) ? init.specs : []).forEach(function (s) {
         if (isObject(s) && typeof s.product === 'string') {
           var k = Logic.normalizeText(s.product);
-          if (k !== '') specs[k] = s;
+          if (k !== '') specs[k] = cleanMembrane(s);
         }
       });
     }
     return { machines: machines, inspectors: inspectors, specs: specs, aliases: aliases };
+  }
+
+  // ---------- 3.7 期：防爆膜厚度（選填規格）----------
+  // 規格的防爆膜：{ lower, upper }（數字、0 < 下限 < 上限 ≤ 5）或 null。沒有 membrane 欄位（舊快取、舊後端）＝沒有
+  function membraneOf(spec) {
+    if (!isObject(spec) || !isObject(spec.membrane)) return null;
+    return Logic.parseMembraneCells(spec.membrane.lower, spec.membrane.upper).membrane;
+  }
+
+  // 規格物件的 membrane 欄位整理成有效值或 null（其他欄位照舊）
+  function cleanMembrane(spec) {
+    var m = membraneOf(spec);
+    if (spec.membrane === m || (m === null && (spec.membrane === undefined || spec.membrane === null))) return spec;
+    return Object.assign({}, spec, { membrane: m });
+  }
+
+  // 這個規格要不要顯示防爆膜厚度欄位（有有效的防爆膜規格才顯示）
+  function membraneVisible(spec) {
+    return membraneOf(spec) !== null;
+  }
+
+  function specOfProduct(specs, product) {
+    var map = specsMap(specs);
+    var k = Logic.normalizeText(typeof product === 'string' ? product : '');
+    return k !== '' && Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null;
+  }
+
+  // 換品名：換到沒有防爆膜規格的品名 → 清空兩格並隱藏（D4）；有換有 → 保留數值；
+  // 因換品名才從無變有 → hint（呼叫端提示一次）。回 { form（新物件）, visible, cleared, hint }
+  function membraneOnProductChange(form, prevSpec, nextSpec) {
+    var f = Object.assign({}, form);
+    var prev = membraneVisible(prevSpec);
+    var next = membraneVisible(nextSpec);
+    var cleared = false;
+    if (!next) {
+      cleared = textField(f.membraneMin) !== '' || textField(f.membraneMax) !== '';
+      f.membraneMin = '';
+      f.membraneMax = '';
+    }
+    return { form: f, visible: next, cleared: cleared, hint: next && !prev };
+  }
+
+  var MEMBRANE_HINT = '這個品名要填防爆膜厚度';
+  var MEMBRANE_REQUIRED_NOTICE = '這個品名已加上防爆膜厚度規格，請補填後再送出';
+
+  // 後端回 membraneRequired（品名剛被加上防爆膜規格）：用回應的 currentSpec 在本機更新規格（不依賴重新讀取成功）。
+  // 回 { init, visible, notice, needsReload }；沒有 currentSpec 時無法本機更新，要求呼叫端重新讀取
+  function membraneRequiredApply(init, info, product) {
+    var inf = isObject(info) ? info : {};
+    var spec = isObject(inf.currentSpec) ? inf.currentSpec : null;
+    if (spec === null || !membraneVisible(spec)) return { init: init, visible: false, notice: '', needsReload: true };
+    var base = isObject(init) ? init : {};
+    var next = mergeSpec(base, Object.assign({}, spec, { product: typeof spec.product === 'string' && spec.product !== '' ? spec.product : product }));
+    return { init: next, visible: true, notice: MEMBRANE_REQUIRED_NOTICE, needsReload: false };
+  }
+
+  // 防爆膜範圍文字：「0.25–0.40」
+  function membraneRangeText(m) {
+    return isObject(m) && finiteOrNull(m.lower) !== null && finiteOrNull(m.upper) !== null ? fmtMm(m.lower) + '–' + fmtMm(m.upper) : '';
   }
 
   function numOrRaw(v) {
@@ -116,6 +175,8 @@
       tempLower3: numOrRaw(form.tempLower3),
       thicknessMin: numOrRaw(form.thicknessMin),
       thicknessMax: numOrRaw(form.thicknessMax),
+      membraneMin: form.membraneMin === undefined || form.membraneMin === null ? '' : numOrRaw(form.membraneMin), // 3.7 期：新版一律帶（隱藏時為空字串）
+      membraneMax: form.membraneMax === undefined || form.membraneMax === null ? '' : numOrRaw(form.membraneMax),
       defects: Array.isArray(form.defects) ? form.defects.slice() : [],
       judgment: form.judgment,
       abnormal: typeof form.abnormal === 'string' ? form.abnormal : '',
@@ -134,9 +195,13 @@
   // 「最小值不能大於最大值」後端錯誤鍵固定為 thicknessMax；畫面上改標在使用者最後編輯的那一格
   function remapThicknessErrors(errors, lastEdited) {
     var target = lastEdited === 'thicknessMin' ? 'thicknessMin' : 'thicknessMax';
+    var mtarget = lastEdited === 'membraneMin' ? 'membraneMin' : 'membraneMax'; // 3.7 期：防爆膜同樣處理
     return (Array.isArray(errors) ? errors : []).map(function (e) {
       if (isObject(e) && e.field === 'thicknessMax' && e.message === Logic.MIN_GT_MAX_MESSAGE) {
         return { field: target, message: e.message };
+      }
+      if (isObject(e) && e.field === 'membraneMax' && e.message === Logic.MIN_GT_MAX_MESSAGE) {
+        return { field: mtarget, message: e.message };
       }
       return e;
     });
@@ -164,6 +229,8 @@
       tempLower3: '',
       thicknessMin: '',
       thicknessMax: '',
+      membraneMin: '',
+      membraneMax: '',
       defects: [],
       judgment: '',
       abnormal: '',
@@ -341,7 +408,7 @@
 
   // 使用者已填的項目數（機台、人員、recordId 等系統欄位不算）；空白字串不算
   var FILLED_TEXT_FIELDS = ['category', 'product', 'mold', 'tempUpper', 'tempLower1', 'tempLower2', 'tempLower3',
-    'thicknessMin', 'thicknessMax', 'judgment', 'abnormal', 'measure'];
+    'thicknessMin', 'thicknessMax', 'membraneMin', 'membraneMax', 'judgment', 'abnormal', 'measure'];
   function filledCount(form) {
     if (!isObject(form)) return 0;
     var n = 0;
@@ -372,10 +439,13 @@
   }
 
   // 送出被退回時怎麼處理：錯誤含 inspector 欄位 → 'relogin'（回登入頁、保留內容）；其他 → 'inline'（照常在表單標錯）
-  function classifySubmitRejection(errors) {
+  // 3.7 期：info.membraneRequired（後端回 membraneRequired:true）→ 'membraneRequired'（品名剛被加上防爆膜規格，補填後再送）
+  function classifySubmitRejection(errors, info) {
     var list = Array.isArray(errors) ? errors : [];
     if (list.some(function (e) { return isObject(e) && e.field === 'inspector'; })) return 'relogin';
-    return correctedToOf(list) !== '' ? 'corrected' : 'inline';
+    if (correctedToOf(list) !== '') return 'corrected';
+    if (isObject(info) && info.membraneRequired === true) return 'membraneRequired';
+    return 'inline';
   }
 
   // 登入：把表單的檢查人員設為登入人員（回傳新物件，不改原表單）
@@ -518,10 +588,14 @@
     if (kind === 'ok') return { kind: 'ok', errors: [] };
     if (kind === 'rejected') {
       var rej = { kind: 'rejected', errors: rejectionErrors(res) };
-      if (isObject(res.correctedSpec) || isObject(res.productAliases)) {
+      if (isObject(res.correctedSpec) || isObject(res.productAliases) || res.membraneRequired === true) {
         rej.info = {};
         if (isObject(res.correctedSpec)) rej.info.correctedSpec = res.correctedSpec;
         if (isObject(res.productAliases)) rej.info.productAliases = res.productAliases;
+        if (res.membraneRequired === true) {
+          rej.info.membraneRequired = true;
+          if (isObject(res.currentSpec)) rej.info.currentSpec = res.currentSpec;
+        }
       }
       return rej;
     }
@@ -653,18 +727,31 @@
     return '';
   }
 
-  // 摘要表：依畫面順序；判定為 NG 的那格 ng = true
+  // 3.7 期：防爆膜「最小 – 最大 mm」（相等只顯示一個）；沒有值回空字串
+  function membraneText(p) {
+    var lo = p.membraneMin;
+    var hi = p.membraneMax;
+    if (hasVal(lo) && hasVal(hi)) return (String(lo) === String(hi) ? String(lo) : String(lo) + ' – ' + String(hi)) + ' mm';
+    if (hasVal(lo)) return String(lo) + ' mm';
+    if (hasVal(hi)) return String(hi) + ' mm';
+    return '';
+  }
+
+  // 摘要表：依畫面順序；判定為 NG 的那格 ng = true。有防爆膜值時在厚度後多一列
   function buildSummary(payload) {
     var p = isObject(payload) ? payload : {};
     var thick = thicknessText(p);
-    return [
+    var mem = membraneText(p);
+    var rows = [
       { label: '檢查人員', value: str(p.inspector), ng: false },
       { label: '類別', value: str(p.category), ng: false },
       { label: '品名', value: str(p.product), ng: false },
       { label: '模號', value: str(p.mold), ng: false },
-      { label: '厚度', value: thick, ng: false },
-      { label: '判定', value: str(p.judgment), ng: p.judgment === 'NG' }
+      { label: '厚度', value: thick, ng: false }
     ];
+    if (mem !== '') rows.push({ label: '防爆膜', value: mem, ng: false });
+    rows.push({ label: '判定', value: str(p.judgment), ng: p.judgment === 'NG' });
+    return rows;
   }
 
   function doneHeadline(machine, category, queued) {
@@ -731,6 +818,8 @@
       f.thicknessMin = textField(src.thicknessMin);
       f.thicknessMax = textField(src.thicknessMax);
     }
+    f.membraneMin = textField(src.membraneMin); // 3.7 期；舊草稿沒有這兩格＝空白
+    f.membraneMax = textField(src.membraneMax);
     f.judgment = Logic.JUDGMENTS.indexOf(src.judgment) >= 0 ? src.judgment : '';
     f.abnormal = textField(src.abnormal);
     f.measure = textField(src.measure);
@@ -744,6 +833,9 @@
         f.product = '';
       }
       if (f.inspector !== '' && !(ctx.inspectors && ctx.inspectors.has(f.inspector))) f.inspector = '';
+      // 以目前規格為準：品名沒有防爆膜規格就丟掉草稿的防爆膜值
+      var ds = f.product !== '' && ctx.specs ? ctx.specs[Logic.normalizeText(f.product)] : null;
+      if (!membraneVisible(ds)) { f.membraneMin = ''; f.membraneMax = ''; }
     }
     return f;
   }
@@ -751,13 +843,13 @@
   // 草稿是否有使用者新填的內容。人員、類別、模號是送出後保留下來的，不算（只剩這些時靜默還原）
   function draftHasContent(form) {
     if (!isObject(form)) return false;
-    return ['product', 'tempUpper', 'tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax', 'judgment', 'abnormal', 'measure']
+    return ['product', 'tempUpper', 'tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax', 'membraneMin', 'membraneMax', 'judgment', 'abnormal', 'measure']
       .some(function (k) { return typeof form[k] === 'string' && form[k] !== ''; }) ||
       (Array.isArray(form.defects) && form.defects.length > 0);
   }
 
   // ---------- 2.2 期：新增／更新品名規格 ----------
-  var SPEC_FIELD_ORDER = ['product', 'lower', 'upper', 'registrant', 'confirmUpdate'];
+  var SPEC_FIELD_ORDER = ['product', 'lower', 'upper', 'membraneLower', 'membraneUpper', 'registrant', 'confirmUpdate'];
 
   // 新增畫面的初始狀態。keyword：搜尋框目前的關鍵字；inspector：檢查表單目前選的人員
   function newSpecDraft(keyword, inspector, uuidFn) {
@@ -766,9 +858,29 @@
       product: typeof keyword === 'string' ? keyword.trim() : '',
       lower: '',
       upper: '',
+      membraneLower: '', // 3.7 期：選填；兩格都空＝沒有防爆膜
+      membraneUpper: '',
+      membraneTouched: false, // 使用者動過這兩格（沒動過才會帶入既有品名的現值）
       registrant: typeof inspector === 'string' ? inspector : '',
       confirmUpdate: false
     };
+  }
+
+  // 輸入到已存在的品名時，防爆膜兩格使用者沒動過 → 帶入現有防爆膜規格（沒有則空白）；動過的不覆蓋。回新草稿（沒變動回原物件）
+  function specMembraneFill(draft, existing) {
+    if (!isObject(draft) || draft.membraneTouched === true) return draft;
+    var m = isObject(existing) ? membraneOf(existing) : null;
+    var lo = m ? fmtMm(m.lower) : '';
+    var up = m ? fmtMm(m.upper) : '';
+    if (draft.membraneLower === lo && draft.membraneUpper === up) return draft;
+    return Object.assign({}, draft, { membraneLower: lo, membraneUpper: up });
+  }
+
+  // 使用者改了防爆膜其中一格（field：membraneLower｜membraneUpper）：記為動過
+  function onMembraneEdit(draft, field, value) {
+    var next = Object.assign({}, draft, { membraneTouched: true });
+    next[field] = typeof value === 'string' ? value : '';
+    return next;
   }
 
   // 品名欄改變：回新狀態，內容一變就取消「確認更新」
@@ -799,6 +911,8 @@
       product: Logic.normalizeText(draft.product),
       lower: numOrRaw(draft.lower),
       upper: numOrRaw(draft.upper),
+      membraneLower: numOrRaw(str(draft.membraneLower)), // 3.7 期：新版一律帶（空字串＝沒有）
+      membraneUpper: numOrRaw(str(draft.membraneUpper)),
       registrant: draft.registrant,
       confirmUpdate: draft.confirmUpdate === true
     };
@@ -867,9 +981,14 @@
       timestamp: typeof spec.timestamp === 'string' ? spec.timestamp : new Date().toISOString(),
       invalid: lower >= upper
     };
+    var previous = null;
     var specs = (Array.isArray(init.specs) ? init.specs : []).filter(function (s) {
-      return !(isObject(s) && typeof s.product === 'string' && Logic.normalizeText(s.product) === key);
+      var same = isObject(s) && typeof s.product === 'string' && Logic.normalizeText(s.product) === key;
+      if (same) previous = s;
+      return !same;
     });
+    // 3.7 期：回應有 membrane 欄位就用它（null＝沒有）；沒有這個欄位（舊後端）保留原本的
+    entry.membrane = Object.prototype.hasOwnProperty.call(spec, 'membrane') ? membraneOf(spec) : membraneOf(previous);
     specs.push(entry);
     return Object.assign({}, init, { specs: specs });
   }
@@ -884,15 +1003,17 @@
   // 浮動提示：「已新增 XXX（1.10 – 1.30 mm）」；原本選了別的品名時加「，已改選」
   function specToast(spec, updated, switched, reenabled) {
     var s = isObject(spec) ? spec : {};
-    return (reenabled === true ? '已重新啟用 ' : (updated ? '已更新 ' : '已新增 ')) + str(s.product) + '（' + fmtMm(s.lower) + ' – ' + fmtMm(s.upper) + ' mm）' +
-      (switched ? '，已改選' : '');
+    var mem = membraneRangeText(membraneOf(s));
+    return (reenabled === true ? '已重新啟用 ' : (updated ? '已更新 ' : '已新增 ')) + str(s.product) + '（' + fmtMm(s.lower) + ' – ' + fmtMm(s.upper) + ' mm' +
+      (mem !== '' ? '・防爆膜 ' + mem : '') + '）' + (switched ? '，已改選' : '');
   }
 
   // 新增畫面是否有使用者輸入的內容（品名只要和進入時帶入的關鍵字不同、或填了上下限就算）
   function specDraftHasContent(draft, initialProduct) {
     if (!isObject(draft)) return false;
     var init = typeof initialProduct === 'string' ? initialProduct.trim() : '';
-    return str(draft.product).trim() !== init || str(draft.lower).trim() !== '' || str(draft.upper).trim() !== '';
+    return str(draft.product).trim() !== init || str(draft.lower).trim() !== '' || str(draft.upper).trim() !== '' ||
+      (draft.membraneTouched === true && (str(draft.membraneLower).trim() !== '' || str(draft.membraneUpper).trim() !== ''));
   }
 
   // 新增畫面的歷史與返回鍵狀態轉換（純函式，app.js 只負責執行）。
@@ -910,7 +1031,8 @@
     var key = Logic.normalizeText(payload.product);
     var hadBefore = Object.prototype.hasOwnProperty.call(buildCtx(init).specs, key);
     var spec = isObject(res.spec) ? res.spec : {
-      product: key, lower: payload.lower, upper: payload.upper, timestamp: new Date().toISOString()
+      product: key, lower: payload.lower, upper: payload.upper, timestamp: new Date().toISOString(),
+      membrane: Logic.parseMembraneCells(payload.membraneLower, payload.membraneUpper).membrane
     };
     var merged = mergeSpec(init, spec);
     if (merged === init) return null;
@@ -1114,7 +1236,7 @@
         if (!isObject(h)) return;
         var hl = {
           timestamp: str(h.timestamp), lower: finiteOrNull(h.lower), upper: finiteOrNull(h.upper),
-          registrant: str(h.registrant), status: str(h.status)
+          membrane: membraneOf(h), registrant: str(h.registrant), status: str(h.status)
         };
         if (typeof h.origin === 'string' && h.origin !== '') hl.origin = h.origin; // 3.6 期：併入的舊品名歷史
         if (typeof h.mode === 'string') hl.mode = h.mode;
@@ -1123,8 +1245,10 @@
       });
       var entry = {
         product: s.product, lower: lower, upper: upper, timestamp: str(s.timestamp), registrant: str(s.registrant),
-        disabled: s.disabled === true, invalid: s.invalid === true || lower >= upper, history: history
+        disabled: s.disabled === true, invalid: s.invalid === true || lower >= upper, history: history,
+        membrane: membraneOf(s)
       };
+      if (s.membraneInvalid === true) entry.membraneInvalid = true;
       var alerts = (Array.isArray(s.alerts) ? s.alerts : []).filter(function (a) { return typeof a === 'string' && a !== ''; });
       if (alerts.length > 0) entry.alerts = alerts; // 3.6 期：舊品名後來又出現新列的警示
       out.push(entry);
@@ -1190,14 +1314,16 @@
     var out = list.map(function (s) {
       if (Logic.normalizeText(s.product) !== key) return s;
       found = true;
-      return Object.assign({}, s, {
+      var upd = Object.assign({}, s, {
         lower: lower, upper: upper, timestamp: str(spec.timestamp), registrant: str(spec.registrant),
         disabled: op === 'disable', invalid: lower >= upper
       });
+      if (Object.prototype.hasOwnProperty.call(spec, 'membrane')) { upd.membrane = membraneOf(spec); delete upd.membraneInvalid; }
+      return upd;
     });
     if (!found) {
       out.push({ product: key, lower: lower, upper: upper, timestamp: str(spec.timestamp), registrant: str(spec.registrant),
-        disabled: op === 'disable', invalid: lower >= upper, history: [] });
+        disabled: op === 'disable', invalid: lower >= upper, history: [], membrane: membraneOf(spec) });
     }
     out.sort(function (a, b) { return Logic.naturalCompare(a.product, b.product); });
     return out;
@@ -1223,7 +1349,20 @@
 
   // 詳細頁的修改草稿：兩格預填目前值；requestId 每次開頁、或內容一變就換新
   function newActionDraft(item, uuidFn) {
-    return { requestId: (uuidFn || newUuid)(), lower: fmtMm(item.lower), upper: fmtMm(item.upper) };
+    var m = membraneOf(item);
+    return {
+      requestId: (uuidFn || newUuid)(), lower: fmtMm(item.lower), upper: fmtMm(item.upper),
+      membraneLower: m ? fmtMm(m.lower) : '', membraneUpper: m ? fmtMm(m.upper) : '',
+      membraneClear: false // 防爆膜規格有誤時，使用者按「清除」→ 明確清空
+    };
+  }
+
+  // 防爆膜某一格是否和目前規格不同（沒有防爆膜：有填就算改；有：無法解析也算改）
+  function membraneCellChanged(cur, raw) {
+    var blank = str(raw).trim() === '';
+    if (cur === null) return !blank;
+    var n = Logic.parseNumber(raw);
+    return n === null || n !== cur;
   }
 
   // 哪些格子和目前規格不同（輸入無法解析也算改過）。回 { lower, upper, any }
@@ -1233,7 +1372,33 @@
     var up = Logic.parseNumber(d.upper);
     var cl = lo === null || lo !== item.lower;
     var cu = up === null || up !== item.upper;
-    return { lower: cl, upper: cu, any: cl || cu };
+    var m = membraneOf(item);
+    var ml = membraneCellChanged(m ? m.lower : null, d.membraneLower);
+    var mu = membraneCellChanged(m ? m.upper : null, d.membraneUpper);
+    if (item.membraneInvalid === true && d.membraneClear === true) { ml = true; mu = true; }
+    return { lower: cl, upper: cu, membraneLower: ml, membraneUpper: mu, any: cl || cu || ml || mu };
+  }
+
+  // 防爆膜的差異列（一行）：「防爆膜 沒有 → 0.25 – 0.40」「防爆膜 0.25 – 0.40 → 沒有」「防爆膜 0.25 – 0.40（不變）」。
+  // 目前沒有、也沒打算加（沒有改）→ null（不列）
+  function membraneRangeSpaced(m) {
+    return m ? fmtMm(m.lower) + ' – ' + fmtMm(m.upper) : '沒有';
+  }
+  function membraneDiffLine(item, d, changed) {
+    var cur = membraneOf(item);
+    if (!changed && cur === null) return null;
+    var lo = Logic.parseNumber(d.membraneLower);
+    var up = Logic.parseNumber(d.membraneUpper);
+    var blank = str(d.membraneLower).trim() === '' && str(d.membraneUpper).trim() === '';
+    var shown;
+    if (blank) shown = '沒有';
+    else if (lo !== null && up !== null) shown = fmtMm(lo) + ' – ' + fmtMm(up);
+    else shown = (str(d.membraneLower).trim() || '？') + ' – ' + (str(d.membraneUpper).trim() || '？');
+    var label = '防爆膜';
+    return {
+      field: 'membrane', label: label, changed: changed === true,
+      text: changed ? label + ' ' + membraneRangeSpaced(cur) + ' → ' + shown : label + ' ' + membraneRangeSpaced(cur) + '（不變）'
+    };
   }
 
   // 確認面板的差異列表：改過的在前。[{ field, label, changed, text }]
@@ -1252,6 +1417,8 @@
       line('lower', '下限', item.lower, d.lower, ch.lower),
       line('upper', '上限', item.upper, d.upper, ch.upper)
     ];
+    var mline = membraneDiffLine(item, d, ch.membraneLower || ch.membraneUpper);
+    if (mline !== null) lines.push(mline);
     return lines.filter(function (l) { return l.changed; }).concat(lines.filter(function (l) { return !l.changed; }));
   }
 
@@ -1275,7 +1442,8 @@
       when: mdHmText(h.timestamp),
       range: lo !== null && up !== null ? fmtMm(lo) + '–' + fmtMm(up) : '',
       who: str(h.registrant) !== '' ? str(h.registrant) : '人員未記錄',
-      tag: str(h.status)
+      tag: str(h.status),
+      membrane: membraneOf(h) ? '防爆膜 ' + membraneRangeText(membraneOf(h)) : '防爆膜：沒有' // 3.7 期
     };
     var note = historyNote(h);
     if (note !== '') line.note = note;
@@ -1289,11 +1457,13 @@
     var sp = {};
     sp[Logic.normalizeText(item.product)] = {
       product: item.product, lower: item.lower, upper: item.upper, timestamp: item.timestamp,
-      disabled: item.disabled === true, registrant: item.registrant, invalid: item.invalid === true
+      disabled: item.disabled === true, registrant: item.registrant, invalid: item.invalid === true,
+      membrane: membraneOf(item)
     };
+    if (item.membraneInvalid === true) sp[Logic.normalizeText(item.product)].membraneInvalid = true;
     var r = Logic.validateSpecAction({
       requestId: DUMMY_ID, op: op, product: item.product, registrant: registrant, baseTimestamp: item.timestamp,
-      lower: d.lower, upper: d.upper
+      lower: d.lower, upper: d.upper, membraneLower: str(d.membraneLower), membraneUpper: str(d.membraneUpper)
     }, { inspectors: inspectors instanceof Set ? inspectors : new Set([registrant]), specs: sp });
     var seen = {};
     var out = [];
@@ -1317,6 +1487,8 @@
     if (op !== 'disable') {
       p.lower = numOrRaw(draft.lower);
       p.upper = numOrRaw(draft.upper);
+      p.membraneLower = numOrRaw(str(draft.membraneLower)); // 3.7 期：新版一律帶（空字串＝沒有）
+      p.membraneUpper = numOrRaw(str(draft.membraneUpper));
     }
     return p;
   }
@@ -1337,7 +1509,7 @@
     var general = [];
     (Array.isArray(errors) ? errors : []).forEach(function (e) {
       if (!isObject(e) || typeof e.message !== 'string' || e.message === '') return;
-      if (e.field === 'lower' || e.field === 'upper') { if (!fields[e.field]) fields[e.field] = e.message; }
+      if (e.field === 'lower' || e.field === 'upper' || e.field === 'membraneLower' || e.field === 'membraneUpper') { if (!fields[e.field]) fields[e.field] = e.message; }
       else if (general.indexOf(e.message) < 0) general.push(e.message);
     });
     return { fields: fields, general: general };
@@ -1363,12 +1535,14 @@
       toast = cleared ? name + ' 已停用，請重新選擇品名' : '已停用 ' + name;
     } else {
       var spec = isObject(res) && isObject(res.spec) ? res.spec : {
-        product: key, lower: payload.lower, upper: payload.upper, timestamp: new Date().toISOString()
+        product: key, lower: payload.lower, upper: payload.upper, timestamp: new Date().toISOString(),
+        membrane: Logic.parseMembraneCells(payload.membraneLower, payload.membraneUpper).membrane
       };
       var merged = mergeSpec(init, spec);
       if (merged !== init) nextInit = merged;
       var entry = buildCtx(nextInit).specs[key] || spec;
-      toast = ACTION_TOAST[op] + name + '（' + fmtMm(entry.lower) + ' – ' + fmtMm(entry.upper) + ' mm）';
+      var memTxt = membraneRangeText(membraneOf(entry));
+      toast = ACTION_TOAST[op] + name + '（' + fmtMm(entry.lower) + ' – ' + fmtMm(entry.upper) + ' mm' + (memTxt !== '' ? '・防爆膜 ' + memTxt : '') + '）';
     }
     return { init: nextInit, product: cleared ? '' : cur, clearedProduct: cleared, toast: toast };
   }
@@ -1475,10 +1649,12 @@
   }
 
   // 成功後留在詳細頁的浮動提示
-  function mgrSuccessToast(op, name, lower, upper) {
+  function mgrSuccessToast(op, name, lower, upper, membrane) {
     if (op === 'disable') return '已停用 ' + name;
-    if (op === 'enable') return '已重新啟用 ' + name + '：' + fmtMm(lower) + '–' + fmtMm(upper) + ' mm';
-    return '已儲存 ' + name + '：' + fmtMm(lower) + '–' + fmtMm(upper) + ' mm';
+    var mem = membraneRangeText(membrane);
+    var tail = mem !== '' ? '・防爆膜 ' + mem : '';
+    if (op === 'enable') return '已重新啟用 ' + name + '：' + fmtMm(lower) + '–' + fmtMm(upper) + ' mm' + tail;
+    return '已儲存 ' + name + '：' + fmtMm(lower) + '–' + fmtMm(upper) + ' mm' + tail;
   }
 
   // 儲存、停用、重新啟用成功後，詳細頁的新狀態（留在原頁）：
@@ -1493,10 +1669,14 @@
     if (upper === null) upper = item.upper;
     var ts = str(rs.timestamp);
     var who = str(rs.registrant) !== '' ? str(rs.registrant) : str(payload.registrant);
+    var mem = disable ? membraneOf(item)
+      : (Object.prototype.hasOwnProperty.call(rs, 'membrane') ? membraneOf(rs) : Logic.parseMembraneCells(payload.membraneLower, payload.membraneUpper).membrane);
     var next = Object.assign({}, item, {
       lower: lower, upper: upper, timestamp: ts, registrant: who, disabled: disable, invalid: lower >= upper,
-      history: [{ timestamp: ts, lower: lower, upper: upper, registrant: who, status: disable ? '停用' : '' }].concat(item.history || [])
+      membrane: mem,
+      history: [{ timestamp: ts, lower: lower, upper: upper, membrane: mem, registrant: who, status: disable ? '停用' : '' }].concat(item.history || [])
     });
+    if (!disable) delete next.membraneInvalid;
     var draft = newActionDraft(next, uuidFn);
     return {
       item: next,
@@ -1504,7 +1684,7 @@
       layout: next.disabled ? 'disabled' : 'active',
       dirty: specFieldChanges(next, draft).any,
       provisional: ts === '',
-      toast: mgrSuccessToast(op, item.product, lower, upper)
+      toast: mgrSuccessToast(op, item.product, lower, upper, mem)
     };
   }
 
@@ -1515,8 +1695,11 @@
     var bl = Logic.parseNumber(before.lower), bu = Logic.parseNumber(before.upper);
     var al = Logic.parseNumber(after.lower), au = Logic.parseNumber(after.upper);
     if (al === null || au === null || al >= au) return '';
-    if (bl === al && bu === au) return '';
-    return product + ' 規格已更新為 ' + fmtMm(al) + '–' + fmtMm(au);
+    var bm = membraneOf(before);
+    var am = membraneOf(after);
+    if (bl === al && bu === au && Logic.membraneEqual(bm, am)) return '';
+    var tail = am ? '・防爆膜 ' + membraneRangeText(am) : (bm ? '・已無防爆膜' : '');
+    return product + ' 規格已更新為 ' + fmtMm(al) + '–' + fmtMm(au) + tail;
   }
 
   // ---------- 3.5 期（L2 修正）：導覽列狀態與成功後的狀態，抽成純函式讓測試直接驗 ----------
@@ -1919,15 +2102,21 @@
     var t = isObject(pv.targetSpec) ? pv.targetSpec : null;
     if (w.disabled === true) lines.push('此品名已停用，更正後仍為停用');
     if (count === 0) lines.push('目前沒有檢查紀錄用到這個品名，只會更新品名規格。');
+    var wm = membraneOf(w);
+    var tm = t ? membraneOf(t) : null;
+    var anyMem = wm !== null || tm !== null;
+    function fullSpec(sp, m) {
+      return fmtMm(sp.lower) + '–' + fmtMm(sp.upper) + (anyMem ? '・防爆膜 ' + (m ? membraneRangeText(m) : '沒有') : '');
+    }
     if (merge) {
       if (pv.specDiffers === true && t) {
         warn.push('兩邊規格不同：');
-        warn.push('錯誤品名 ' + fmtMm(w.lower) + '–' + fmtMm(w.upper) + '　正確品名 ' + fmtMm(t.lower) + '–' + fmtMm(t.upper));
-        warn.push('合併後一律用 ' + fmtMm(t.lower) + '–' + fmtMm(t.upper) + '。過去紀錄的判定與當時上下限不會改。');
+        warn.push('錯誤品名 ' + fullSpec(w, wm) + '　正確品名 ' + fullSpec(t, tm));
+        warn.push('合併後一律用 ' + fullSpec(t, tm) + '。過去紀錄的判定與當時上下限不會改。');
       }
       lines.push(w.product + ' 之後不再出現在品名清單，也不能再新增或重新啟用。');
     } else {
-      lines.push('規格不變：' + fmtMm(w.lower) + '–' + fmtMm(w.upper) + ' mm，變更紀錄一起帶到新品名下。');
+      lines.push('規格不變：' + fmtMm(w.lower) + '–' + fmtMm(w.upper) + ' mm' + (wm ? '・防爆膜 ' + membraneRangeText(wm) : '') + '，變更紀錄一起帶到新品名下。');
       lines.push('檢查紀錄裡當時的上下限照舊保留。');
     }
     var verb = merge ? '合併' : '更正';
@@ -2038,6 +2227,7 @@
     var mode = isObject(res) && res.mode === 'merge' ? '合併' : '改名';
     var entry = {
       timestamp: typeof nowIso === 'string' ? nowIso : '', lower: wrong ? wrong.lower : lower, upper: wrong ? wrong.upper : upper,
+      membrane: wrong ? wrong.membrane : null,
       registrant: str(payload.registrant), status: '更正', origin: wrong ? wrong.product : str(wrongName), mode: mode,
       count: isObject(res) && typeof res.count === 'number' ? res.count : 0
     };
@@ -2047,6 +2237,7 @@
       timestamp: str(rs.timestamp) !== '' ? str(rs.timestamp) : (cur ? cur.timestamp : ''),
       registrant: str(rs.registrant) !== '' ? str(rs.registrant) : (cur ? cur.registrant : str(payload.registrant)),
       disabled: cur ? cur.disabled : (wrong ? wrong.disabled : false), invalid: lower >= upper,
+      membrane: Object.prototype.hasOwnProperty.call(rs, 'membrane') ? membraneOf(rs) : (cur ? cur.membrane : (wrong ? wrong.membrane : null)),
       history: [entry].concat(cur ? cur.history : [], oldWrong)
     };
     if (cur && cur.alerts) item.alerts = cur.alerts;
@@ -2166,6 +2357,17 @@
     dropCache: dropCache,
     lastTemps: lastTemps,
     remapThicknessErrors: remapThicknessErrors,
+    membraneOf: membraneOf,
+    membraneVisible: membraneVisible,
+    specOfProduct: specOfProduct,
+    membraneOnProductChange: membraneOnProductChange,
+    membraneRequiredApply: membraneRequiredApply,
+    membraneRangeText: membraneRangeText,
+    membraneText: membraneText,
+    MEMBRANE_HINT: MEMBRANE_HINT,
+    MEMBRANE_REQUIRED_NOTICE: MEMBRANE_REQUIRED_NOTICE,
+    specMembraneFill: specMembraneFill,
+    onMembraneEdit: onMembraneEdit,
     saveLastTemps: saveLastTemps,
     loadInspector: loadInspector,
     saveInspector: saveInspector,

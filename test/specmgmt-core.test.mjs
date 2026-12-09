@@ -22,11 +22,11 @@ const catalog = () => [
 // ---------- 差異列表 ----------
 test('B8 specFieldChanges：哪些格子改過（數值比較，不看字串；無法解析算改過）', () => {
   const it = item();
-  assert.deepEqual(C.specFieldChanges(it, { lower: '1.7', upper: '1.9' }), { lower: false, upper: false, any: false });
-  assert.deepEqual(C.specFieldChanges(it, { lower: '1.70', upper: '1.900' }), { lower: false, upper: false, any: false });
-  assert.deepEqual(C.specFieldChanges(it, { lower: '１．７', upper: '1.95' }), { lower: false, upper: true, any: true }); // 全形數字
-  assert.deepEqual(C.specFieldChanges(it, { lower: '1.6', upper: '1.9' }), { lower: true, upper: false, any: true });
-  assert.deepEqual(C.specFieldChanges(it, { lower: '', upper: 'abc' }), { lower: true, upper: true, any: true });
+  assert.deepEqual(C.specFieldChanges(it, { lower: '1.7', upper: '1.9' }), { lower: false, upper: false, membraneLower: false, membraneUpper: false, any: false });
+  assert.deepEqual(C.specFieldChanges(it, { lower: '1.70', upper: '1.900' }), { lower: false, upper: false, membraneLower: false, membraneUpper: false, any: false });
+  assert.deepEqual(C.specFieldChanges(it, { lower: '１．７', upper: '1.95' }), { lower: false, upper: true, membraneLower: false, membraneUpper: false, any: true }); // 全形數字
+  assert.deepEqual(C.specFieldChanges(it, { lower: '1.6', upper: '1.9' }), { lower: true, upper: false, membraneLower: false, membraneUpper: false, any: true });
+  assert.deepEqual(C.specFieldChanges(it, { lower: '', upper: 'abc' }), { lower: true, upper: true, membraneLower: false, membraneUpper: false, any: true });
   assert.equal(C.specFieldChanges(it, undefined).any, true);
 });
 test('B8 specDiffLines：改過的在前「上限 1.90 → 1.95」，沒改的「下限 1.70（不變）」', () => {
@@ -90,9 +90,9 @@ test('B8 updatedByText／disabledBannerText／historyLine', () => {
   assert.equal(C.disabledBannerText(item({ disabled: true })), '已停用・12/3 由 測試甲 停用');
   assert.equal(C.disabledBannerText(item({ disabled: true, registrant: '' })), '已停用・12/3（人員未記錄）');
   assert.deepEqual(C.historyLine({ timestamp: '2026-12-03T01:00:00.000Z', lower: 1.5, upper: 2, registrant: '測試甲', status: '停用' }),
-    { when: '12/3 09:00', range: '1.50–2.00', who: '測試甲', tag: '停用' });
+    { when: '12/3 09:00', range: '1.50–2.00', who: '測試甲', tag: '停用', membrane: '防爆膜：沒有' });
   assert.deepEqual(C.historyLine({ timestamp: '2026-12-03T01:00:00.000Z', lower: 1.5, upper: 2, registrant: '', status: '暫停' }),
-    { when: '12/3 09:00', range: '1.50–2.00', who: '人員未記錄', tag: '暫停' }); // 不認得的狀態原樣顯示
+    { when: '12/3 09:00', range: '1.50–2.00', who: '人員未記錄', tag: '暫停', membrane: '防爆膜：沒有' }); // 不認得的狀態原樣顯示
   assert.equal(C.historyLine({ timestamp: 'x', lower: null, upper: null }).range, '');
 });
 
@@ -126,7 +126,7 @@ test('B8 buildSpecActionPayload：update／enable 帶上下限（轉數字）；
   const d = { requestId: RID, lower: '1.7', upper: '1.95' };
   assert.deepEqual(C.buildSpecActionPayload('update', it, d, '測試甲'), {
     action: 'specAction', requestId: RID, op: 'update', product: 'ABC-1', registrant: '測試甲',
-    baseTimestamp: '2026-12-03T01:00:00.000Z', lower: 1.7, upper: 1.95,
+    baseTimestamp: '2026-12-03T01:00:00.000Z', lower: 1.7, upper: 1.95, membraneLower: '', membraneUpper: '',
   });
   const dis = C.buildSpecActionPayload('disable', it, d, '測試甲');
   assert.equal(dis.op, 'disable');
@@ -245,7 +245,7 @@ test('B8 歷史狀態名稱：重新整理後殘留的管理畫面狀態要清�
 });
 test('B8 newActionDraft：預填目前值；requestId 是新的 UUID', () => {
   const d = C.newActionDraft(item(), () => RID);
-  assert.deepEqual(d, { requestId: RID, lower: '1.70', upper: '1.90' });
+  assert.deepEqual(d, { requestId: RID, lower: '1.70', upper: '1.90', membraneLower: '', membraneUpper: '', membraneClear: false });
   assert.match(C.newActionDraft(item()).requestId, /^[0-9a-f-]{36}$/);
   assert.equal(L.DEFECTS.length, 21);
 });
