@@ -72,7 +72,6 @@
   var FUTURE_TOLERANCE_MS = 60 * 1000;
   var SPEC_CHANGE_WARN_RATIO = 0.2;
   var SPEC_MAX_UPPER = 50;
-  var MEMBRANE_MAX = 5; // 3.7 期：防爆膜厚度（規格與量測）上限 mm
   var SPEC_MAX_DECIMALS = 3;
   var MAX_EXISTING_PRODUCT = 60;
 
@@ -165,12 +164,12 @@
   }
 
   // 3.7 期：防爆膜上下限兩個儲存格 → { membrane: {lower, upper} | null, invalid: bool }
-  // 兩格都空白＝沒有；兩格都是數字且 0 < 下限 < 上限 ≤ MEMBRANE_MAX、小數 ≤ 3 位＝有效；其他＝無效（membrane null）
+  // 兩格都空白＝沒有；兩格都是數字且 0 < 下限 < 上限（不設上限，3.7.1 期）、小數 ≤ 3 位＝有效；其他＝無效（membrane null）
   function parseMembraneCells(a, b) {
     if (isBlankCell(a) && isBlankCell(b)) return { membrane: null, invalid: false };
     var lo = parseNumber(a);
     var up = parseNumber(b);
-    if (lo === null || up === null || !(lo > 0) || !(lo < up) || up > MEMBRANE_MAX || !decimalsOkN(lo) || !decimalsOkN(up)) {
+    if (lo === null || up === null || !(lo > 0) || !(lo < up) ||!decimalsOkN(lo) || !decimalsOkN(up)) {
       return { membrane: null, invalid: true };
     }
     return { membrane: { lower: lo, upper: up }, invalid: false };
@@ -345,14 +344,11 @@
     return n;
   }
 
-  var MEMBRANE_TOO_BIG = '防爆膜厚度不得超過 ' + MEMBRANE_MAX + ' mm，請確認小數點';
-
-  // 防爆膜量測值（最小值或最大值）：數字、> 0、≤ MEMBRANE_MAX、小數位數。通過回數字，否則記錯誤並回 null。
+  // 防爆膜量測值（最小值或最大值）：數字、> 0、小數位數（不設上限，3.7.1 期）。通過回數字，否則記錯誤並回 null。
   function checkMembraneValue(raw, field, label, err) {
     var n = parseNumber(raw);
     if (n === null) { err(field, label + '必須為數字'); return null; }
     if (!(n > 0)) { err(field, label + '必須大於 0'); return null; }
-    if (n > MEMBRANE_MAX) { err(field, MEMBRANE_TOO_BIG); return null; }
     if (!decimalsOk(n)) { err(field, label + '最多 ' + SPEC_MAX_DECIMALS + ' 位小數'); return null; }
     return n;
   }
@@ -633,7 +629,6 @@
       var n = parseNumber(raw);
       if (n === null) { err(field, label + '必須為數字'); return null; }
       if (!(n > 0)) { err(field, label + '必須大於 0'); return null; }
-      if (n > MEMBRANE_MAX) { err(field, MEMBRANE_TOO_BIG); return null; }
       if (!decimalsOk(n)) { err(field, label + '最多 ' + SPEC_MAX_DECIMALS + ' 位小數'); return null; }
       return n;
     }
@@ -1559,7 +1554,6 @@
     LEGACY_CORRECTION_HEADERS_37: LEGACY_CORRECTION_HEADERS_37,
     SPEC_NEW_HEADERS: SPEC_NEW_HEADERS,
     SPEC_LEGACY_COLUMNS: SPEC_LEGACY_COLUMNS,
-    MEMBRANE_MAX: MEMBRANE_MAX,
     NEW_MEASURE_KEYS: NEW_MEASURE_KEYS,
     membraneEqual: membraneEqual,
     parseMembraneCells: parseMembraneCells,

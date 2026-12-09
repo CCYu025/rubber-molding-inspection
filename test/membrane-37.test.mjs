@@ -28,8 +28,15 @@ test('parseSpecRow：正常防爆膜（數字或數字字串）', () => {
   assert.deepEqual(L.latestSpecs([[T1, 'A-1', 1, 2, '甲', '', 0.25, 0.4]]).specs['A-1'].membrane, { lower: 0.25, upper: 0.4 });
   assert.deepEqual(L.latestSpecs([[T1, 'A-1', 1, 2, '甲', '', '0.25', '5']]).specs['A-1'].membrane, { lower: 0.25, upper: 5 });
 });
-test('parseSpecRow：只填一格、非數字、下限>=上限、>5、<=0、小數過多：品名仍在，membrane:null 並標 membraneInvalid', () => {
-  const bad = [[0.25, ''], ['', 0.4], ['x', 0.4], [0.5, 0.5], [0.6, 0.5], [0.5, 5.001], [0, 1], [-1, 1], [0.1234, 0.5], [0.1, 50]];
+test('parseSpecRow：上限不設限（3.7.1）：5.001、6、12.5、100 都有效', () => {
+  for (const up of [5.001, 6, 12.5, 100]) {
+    const s = L.latestSpecs([[T1, 'A-1', 1, 2, '甲', '', 0.25, up]]).specs['A-1'];
+    assert.deepEqual(s.membrane, { lower: 0.25, upper: up }, String(up));
+    assert.ok(!s.membraneInvalid, String(up));
+  }
+});
+test('parseSpecRow：只填一格、非數字、下限>=上限、<=0、小數過多：品名仍在，membrane:null 並標 membraneInvalid', () => {
+  const bad = [[0.25, ''], ['', 0.4], ['x', 0.4], [0.5, 0.5], [0.6, 0.5], [0, 1], [-1, 1], [0.1234, 0.5], [0.1, 0.1234], [0.1, 'x']];
   for (const [a, b] of bad) {
     const r = L.latestSpecs([[T1, 'A-1', 1, 2, '甲', '', a, b]]);
     assert.equal(r.skipped.length, 0, JSON.stringify([a, b]));
@@ -68,16 +75,19 @@ test('validateSpecAdd：只填一格 → 錯誤標在空的那格，訊息正確
   const b = L.validateSpecAdd(addIn({ membraneLower: '', membraneUpper: '0.3' }), specCtx());
   assert.deepEqual(b.errors, [{ field: 'membraneLower', message: '防爆膜下限也要填；沒有防爆膜就兩格都清空' }]);
 });
-test('validateSpecAdd：防爆膜邊界（0、5、5.001、小數位、相等、非數字）', () => {
+test('validateSpecAdd：防爆膜邊界（0、負數、小數位、相等、非數字；不設上限）', () => {
   const v = (lo, up) => L.validateSpecAdd(addIn({ membraneLower: lo, membraneUpper: up }), specCtx());
   assert.equal(v('0.001', '5').ok, true);
   assert.deepEqual(v('0.001', '5').value.membrane, { lower: 0.001, upper: 5 });
   assert.deepEqual(fieldsOf(v('0', '1')), ['membraneLower']);
   assert.deepEqual(fieldsOf(v('-1', '1')), ['membraneLower']);
-  const big = v('1', '5.001');
-  assert.deepEqual(fieldsOf(big), ['membraneUpper']);
-  assert.equal(big.errors[0].message, '防爆膜厚度不得超過 5 mm，請確認小數點');
-  assert.equal(v('1', '50').ok, false); // 不是 50 的上限
+  for (const up of ['5.001', '12.5', '100']) {
+    const big = v('1', up);
+    assert.equal(big.ok, true, up);
+    assert.deepEqual(big.value.membrane, { lower: 1, upper: Number(up) }, up);
+  }
+  assert.deepEqual(v('12.5', '100').value.membrane, { lower: 12.5, upper: 100 });
+  assert.deepEqual(fieldsOf(v('0.5', '100.0001')), ['membraneUpper']); // 小數位數仍檢查
   assert.deepEqual(fieldsOf(v('0.1234', '1')), ['membraneLower']);
   assert.deepEqual(fieldsOf(v('0.5', '0.5')).sort(), ['membraneLower', 'membraneUpper']);
   assert.equal(v('0.6', '0.5').errors[0].message, '防爆膜下限必須小於上限');
@@ -197,12 +207,16 @@ test('submit §2.3：品名沒有防爆膜規格（含 membraneInvalid）兩格�
     assert.deepEqual(L.buildRecordRow(r.value, sctx().specs[p], new Date()).slice(21), [0.3, 0.4, '', '']);
   }
 });
-test('submit 防爆膜量測規則：數字、>0、<=5、小數位、min<=max（可相等）', () => {
+test('submit 防爆膜量測規則：數字、>0、小數位、min<=max（可相等）；不設上限', () => {
   assert.equal(V({ membraneMin: '0.3', membraneMax: '0.3' }).ok, true);
   assert.equal(V({ membraneMin: '5', membraneMax: '5' }).ok, true);
-  const big = V({ membraneMin: '0.3', membraneMax: '5.001' });
-  assert.deepEqual(big.errors, [{ field: 'membraneMax', message: '防爆膜厚度不得超過 5 mm，請確認小數點' }]);
-  assert.equal(V({ membraneMin: '0.3', membraneMax: '50' }).ok, false);
+  for (const mx of ['5.001', '100']) {
+    const big = V({ membraneMin: '0.3', membraneMax: mx });
+    assert.equal(big.ok, true, mx);
+    assert.equal(big.value.membraneMax, Number(mx));
+  }
+  assert.equal(V({ membraneMin: '100', membraneMax: '100' }).ok, true);
+  assert.equal(V({ membraneMin: '0.3', membraneMax: '50' }).ok, true);
   assert.equal(V({ membraneMin: '0', membraneMax: '1' }).ok, false);
   assert.equal(V({ membraneMin: 'x', membraneMax: '1' }).ok, false);
   assert.equal(V({ membraneMin: '0.1234', membraneMax: '1' }).ok, false);
@@ -211,6 +225,13 @@ test('submit 防爆膜量測規則：數字、>0、<=5、小數位、min<=max（
   const ok = V({ membraneMin: '0.30', membraneMax: '0.35' });
   assert.deepEqual([ok.value.membraneMin, ok.value.membraneMax], [0.3, 0.35]);
   assert.deepEqual(L.buildRecordRow(ok.value, sctx().specs['MEM-1'], new Date()).slice(21), [0.3, 0.35, 0.25, 0.4]);
+});
+test('3.7.1：產品厚度 50 mm 上限仍在（51 被擋；防爆膜大值不影響）', () => {
+  const r = V({ thicknessMax: '51', membraneMin: '0.3', membraneMax: '100' });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.errors.map((e) => e.field), ['thicknessMax']);
+  assert.equal(V({ thicknessMin: '51', thicknessMax: '52', membraneMin: '0.3', membraneMax: '0.4' }).ok, false);
+  assert.equal(V({ thicknessMax: '50', membraneMin: '0.3', membraneMax: '0.4' }).ok, true);
 });
 test('NEW_MEASURE_KEYS 不含防爆膜的鍵；舊格式 payload（帶防爆膜鍵也一樣）仍判為舊格式', () => {
   assert.deepEqual(L.NEW_MEASURE_KEYS, ['tempLower1', 'tempLower2', 'tempLower3', 'thicknessMin', 'thicknessMax']);

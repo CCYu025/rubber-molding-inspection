@@ -95,7 +95,7 @@
   }
 
   // ---------- 3.7 期：防爆膜厚度（選填規格）----------
-  // 規格的防爆膜：{ lower, upper }（數字、0 < 下限 < 上限 ≤ 5）或 null。沒有 membrane 欄位（舊快取、舊後端）＝沒有
+  // 規格的防爆膜：{ lower, upper }（數字、0 < 下限 < 上限，不設上限）或 null。沒有 membrane 欄位（舊快取、舊後端）＝沒有
   function membraneOf(spec) {
     if (!isObject(spec) || !isObject(spec.membrane)) return null;
     return Logic.parseMembraneCells(spec.membrane.lower, spec.membrane.upper).membrane;
