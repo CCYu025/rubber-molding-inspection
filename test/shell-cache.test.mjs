@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import vm from 'node:vm';
-import { assetHashes, buildIndexHtml, shellUrls, shellHash, buildSwJs, ASSET_FILES } from '../scripts/build-web.mjs';
+import { assetHashes, buildIndexHtml, buildViewHtml, shellUrls, shellHash, buildSwJs, ASSET_FILES, VIEW_ASSET_FILES } from '../scripts/build-web.mjs';
 
 const webDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'web');
 const read = (f) => readFileSync(join(webDir, f), 'utf8').replace(/\r\n/g, '\n');
@@ -47,18 +47,22 @@ test('C1 hash 與換行無關（CRLF 與 LF 相同）', () => {
 });
 
 // C2
-test('C2 sw.js 的 SHELL 與 index.html 引用的網址完全一致，且含 ./ 與 index.html', () => {
+test('C1 view.html 資源帶 ?v=，而且與目前內容的 hash 相同', () => {
+  const html = read('view.html');
+  const hashes = assetHashes(undefined, VIEW_ASSET_FILES);
+  assert.deepEqual(refsOf(html), VIEW_ASSET_FILES.map((file) => `${file}?v=${hashes[file]}`));
+  assert.equal(html, buildViewHtml());
+});
+test('C2 SHELL 包含兩個 HTML 頁面和兩頁共用或各自使用的所有資源', () => {
   const shell = shellOf(read('sw.js'));
-  assert.ok(shell.includes('./'));
-  assert.ok(shell.includes('index.html'));
-  const refs = refsOf(read('index.html')).filter((r) => !/^https?:/.test(r));
-  assert.deepEqual([...shell].filter((u) => u !== './' && u !== 'index.html').sort(), [...refs].sort());
+  const refs = new Set(['./', 'index.html', 'view.html', ...refsOf(read('index.html')), ...refsOf(read('view.html'))]);
+  assert.deepEqual([...shell].sort(), [...refs].sort());
   assert.deepEqual([...shell], shellUrls());
 });
 test('C2 SHELL 的資源網址都帶 ?v=', () => {
   for (const u of shellOf(read('sw.js'))) {
-    if (u === './' || u === 'index.html') continue;
-    assert.match(u, /^[a-z]+\.(css|js)\?v=[0-9a-f]{10}$/, u);
+    if (u === './' || u.endsWith('.html')) continue;
+    assert.match(u, /^[a-z-]+\.(css|js)\?v=[0-9a-f]{10}$/, u);
   }
 });
 
@@ -94,12 +98,12 @@ test('C4 快取後援：ignoreSearch 只出現在導覽分支；資源請求精�
 });
 
 // C4 行為：以假的 caches／fetch 在 vm 內執行 sw.js
-function runSw({ fetchImpl, cached = {} }) {
+function runSw({ fetchImpl, cached = {}, onPut = () => {} }) {
   const listeners = {};
   const store = new Map(Object.entries(cached));
   const norm = (u, ignoreSearch) => { const x = new URL(u, 'https://x.test/app/'); return ignoreSearch ? x.origin + x.pathname : x.href; };
   const caches = {
-    open: async () => ({ put: async (req, resp) => { store.set(norm(req.url || req), resp); }, addAll: async () => {} }),
+    open: async () => ({ put: async (req, resp) => { onPut(req); store.set(norm(req.url || req), resp); }, addAll: async () => {} }),
     keys: async () => [], delete: async () => true,
     match: async (req, opt) => {
       const target = norm(typeof req === 'string' ? req : req.url, opt && opt.ignoreSearch);
@@ -114,9 +118,11 @@ function runSw({ fetchImpl, cached = {} }) {
     Response: { error: () => 'NETWORK_ERROR' },
   };
   vm.runInNewContext(read('sw.js'), ctx);
-  return (req) => new Promise((resolve) => {
-    listeners.fetch({ request: Object.assign({ method: 'GET', mode: 'no-cors' }, req), respondWith: (p) => resolve(p) });
-  });
+  return (req) => {
+    let response;
+    listeners.fetch({ request: Object.assign({ method: 'GET', mode: 'no-cors' }, req), respondWith: (p) => { response = p; } });
+    return response;
+  };
 }
 const down = () => Promise.reject(new Error('offline'));
 test('C4 行為：離線時資源請求命中同網址才回快取；不同 ?v= 回網路錯誤；導覽請求忽略 ?m=', async () => {
@@ -143,6 +149,34 @@ test('C4 行為：網路請求都帶 no-cache（導覽為新 Request）', async 
   assert.equal(seen[1].r.url, 'https://x.test/app/?m=H2');
   assert.equal(seen[1].r.credentials, 'same-origin');
 });
+test('C4 離線導覽 view.html 回查閱頁，缺查閱頁快取時不回填寫頁', async () => {
+  const index = { 'https://x.test/app/index.html': 'INDEX' };
+  const send = runSw({ fetchImpl: down, cached: { ...index, 'https://x.test/app/view.html': 'VIEW' } });
+  assert.equal(await send({ url: 'https://x.test/app/view.html', mode: 'navigate' }), 'VIEW');
+  assert.equal(await send({ url: 'https://x.test/app/view.html?offline=1', mode: 'navigate' }), 'VIEW');
+  const noView = runSw({ fetchImpl: down, cached: index });
+  assert.equal(await noView({ url: 'https://x.test/app/view.html', mode: 'navigate' }), 'NETWORK_ERROR');
+});
+test('C4 POST、跨來源 GET 與跨來源 POST 都不攔截、不寫快取', async () => {
+  const fetched = [];
+  const cached = [];
+  const send = runSw({
+    fetchImpl: async (request) => {
+      fetched.push(request.url);
+      return { ok: true, clone: () => 'COPY' };
+    },
+    onPut: (request) => cached.push(request.url),
+  });
+  const requests = [
+    { url: 'https://x.test/app/api', method: 'POST' },
+    { url: 'https://other.test/api' },
+    { url: 'https://other.test/api', method: 'POST' },
+  ];
+  const responses = await Promise.all(requests.map(send));
+  assert.deepEqual(cached, []);
+  assert.deepEqual(fetched, []);
+  assert.deepEqual(responses, [undefined, undefined, undefined]);
+});
 
 // C5
 test('C5 VERSION 依 shell 內容自動更新：index.html 或任一資源改變 → VERSION 改變', () => {
@@ -150,11 +184,13 @@ test('C5 VERSION 依 shell 內容自動更新：index.html 或任一資源改變
   const base = shellHash();
   assert.notEqual(base, shellHash((f) => (f === 'style.css' ? real(f) + '\n/* x */' : real(f))));
   assert.notEqual(base, shellHash((f) => (f === 'index.html' ? real(f).replace('<title>', '<title>x') : real(f))));
+  assert.notEqual(base, shellHash((f) => (f === 'view.html' ? real(f).replace('<title>', '<title>x') : real(f))));
+  assert.notEqual(base, shellHash((f) => (f === 'view.js' ? real(f) + '\n// x' : real(f))));
   const sw = read('sw.js');
   assert.equal(sw, buildSwJs());
   assert.match(sw, new RegExp("^var VERSION = '" + base + "';$", 'm'));
 });
 test('C5 index.html 未建置（無 ?v=）時 VERSION 與已建置相同（hash 不依賴 index 是否過期）', () => {
-  const stripped = (f) => (f === 'index.html' ? read(f).replace(/\?v=[0-9a-f]+/g, '') : read(f));
+  const stripped = (f) => (f.endsWith('.html') ? read(f).replace(/\?v=[0-9a-f]+/g, '') : read(f));
   assert.equal(shellHash(stripped), shellHash());
 });
