@@ -5,9 +5,9 @@
  * 安裝時以 cache: 'reload' 抓檔；網路優先時以 no-cache 向伺服器驗證；離線後援只有導覽請求忽略查詢字串。
  * 啟用時會刪掉舊版快取。
  */
-var VERSION = '2f61a961bd';
+var VERSION = 'bc986fee41';
 var CACHE = 'rmi-shell-' + VERSION;
-var SHELL = ['./', 'index.html', 'style.css?v=e0327da07b', 'config.js?v=dfa4c1fb3d', 'logic.js?v=28c615c76c', 'core.js?v=080b4e8906', 'app.js?v=5b363a0a74'];
+var SHELL = ['./', 'index.html', 'view.html', 'style.css?v=de113b8f80', 'config.js?v=81cb84500b', 'logic.js?v=28c615c76c', 'core.js?v=080b4e8906', 'app.js?v=1dfb7a372c', 'view-core.js?v=99df7cbd1a', 'view.js?v=413ef0d029'];
 var NETWORK_WAIT_MS = 4000;
 
 self.addEventListener('install', function (event) {
@@ -49,8 +49,9 @@ function networkFirst(request) {
   return network.catch(function () {
     if (isNav) {
       // 只有頁面導覽忽略查詢字串：index.html?m=H2 也能對到快取的 index.html
+      var page = new URL(request.url).pathname.endsWith('/view.html') ? 'view.html' : 'index.html';
       return caches.match(request, { ignoreSearch: true }).then(function (hit) {
-        return hit || caches.match('index.html');
+        return hit || caches.match(page).then(function (fallback) { return fallback || Response.error(); });
       });
     }
     // js、css 以完整網址（含 ?v=）精確比對；比對不到就回網路錯誤，不拿別版檔案頂替

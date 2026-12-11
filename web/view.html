@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#3A3E43">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<title>查閱檢查紀錄</title>
+<link rel="stylesheet" href="style.css?v=de113b8f80">
+</head>
+<body>
+<header class="hdr">
+  <div class="hdr-main"><h1 class="view-title">查閱檢查紀錄</h1></div>
+</header>
+<main class="wrap view-wrap">
+  <section class="sec" id="view-closed" hidden>
+    <p class="big-msg">查閱功能尚未開放</p>
+  </section>
+
+  <form class="sec" id="view-login" method="post" hidden>
+    <input type="text" name="username" value="查閱" autocomplete="username" hidden>
+    <div class="field">
+      <label class="lbl" for="view-password">查閱密碼</label>
+      <input class="ctl" id="view-password" name="password" type="password" autocomplete="current-password" required>
+    </div>
+    <label class="view-check"><input type="checkbox" id="view-remember">記住這台裝置（7 天）</label>
+    <p class="form-err" id="view-login-error" role="alert" hidden></p>
+    <button class="btn btn-login" type="submit" id="view-login-submit">進入查閱</button>
+    <button class="btn view-secondary" type="button" id="view-login-retry" hidden>重試</button>
+  </form>
+
+  <section id="view-list" hidden>
+    <section class="sec">
+      <div class="view-status" role="status">
+        <p id="view-sync"></p>
+        <p id="view-count"></p>
+      </div>
+      <p class="view-stale" id="view-stale" role="status" hidden>資料超過 1 小時沒有更新，可能不是最新</p>
+      <div class="view-status view-filter-status">
+        <p class="view-summary" id="view-summary"></p>
+        <button class="btn view-secondary" type="button" id="view-clear">清除條件</button>
+      </div>
+      <form id="view-filters">
+        <div class="view-selects">
+          <div>
+            <label class="lbl" for="view-date">日期</label>
+            <select class="ctl" id="view-date">
+              <option value="1">今天</option>
+              <option value="7" selected>近 7 天</option>
+              <option value="30">近 30 天</option>
+              <option value="all">全部</option>
+            </select>
+          </div>
+          <div>
+            <label class="lbl" for="view-machine">機台</label>
+            <select class="ctl" id="view-machine"><option value="">全部</option></select>
+          </div>
+          <div>
+            <label class="lbl" for="view-category">檢驗類別</label>
+            <select class="ctl" id="view-category"><option value="">全部</option></select>
+          </div>
+        </div>
+        <label class="view-check"><input type="checkbox" id="view-ng">只看 NG</label>
+        <label class="lbl" for="view-query">模號或品名</label>
+        <div class="view-search">
+          <input class="ctl" id="view-query" type="search" maxlength="50" enterkeyhint="search">
+          <button class="btn view-secondary" type="submit">搜尋</button>
+        </div>
+      </form>
+    </section>
+    <p class="view-feedback" id="view-refresh" role="status" hidden>資料剛更新，已重新整理</p>
+    <div id="view-rows"></div>
+    <p class="view-feedback" id="view-list-status" role="status" hidden></p>
+    <button class="btn view-secondary" type="button" id="view-list-retry" hidden>重試</button>
+    <button class="btn" type="button" id="view-more" hidden>載入更多</button>
+    <button class="btn view-secondary view-logout" type="button" id="view-logout">登出這台裝置</button>
+  </section>
+
+  <section id="view-detail" hidden>
+    <button class="btn view-secondary view-back" type="button" id="view-back">‹ 回列表</button>
+    <p class="view-feedback" id="view-detail-status" role="status" hidden></p>
+    <button class="btn view-secondary" type="button" id="view-detail-retry" hidden>重試</button>
+    <dl class="sec view-fields" id="view-fields" hidden></dl>
+  </section>
+</main>
+<script src="config.js?v=81cb84500b"></script>
+<script src="logic.js?v=28c615c76c"></script>
+<script src="view-core.js?v=99df7cbd1a"></script>
+<script src="view.js?v=413ef0d029"></script>
+</body>
+</html>

@@ -77,8 +77,8 @@ test('A-lint：config.js 本機 hostname 選測試網址、其餘（含偽裝）
     assert.equal(sha(runConfig(h).apiUrl), PROD_HASH, JSON.stringify(h));
   }
 });
-test('A-lint：config.js 含兩個不同的 /exec 網址，依 hostname 選擇（本機＝測試、其他＝正式）', () => {
-  const urls = read('config.js').match(/https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec/g);
+test('A-lint：config.js 的 apiUrl 依 hostname 從兩個不同的 /exec 網址選擇', () => {
+  const urls = [...read('config.js').matchAll(/var (?:TEST|PROD)_URL = "(https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec)"/g)].map((m) => m[1]);
   assert.equal(new Set(urls).size, 2);
   assert.match(read('config.js'), /location\.hostname/);
   const a = runConfig('127.0.0.1').apiUrl;
