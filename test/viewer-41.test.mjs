@@ -409,6 +409,27 @@ test('兩次輸入不符與取消均不變更密碼；弱密碼須明確批准�
   assert.equal(env.settings().fontColors['2,2'], '#000000');
 });
 
+test('含非數字的密碼 7 碼為弱、8 碼為強', () => {
+  const env = makeEnv();
+  const seven = env.password.slice(0, 6) + '字';
+  env.setPassword(seven, seven, 'YES');
+  assert.match(env.log.alerts[0], /這組密碼太弱/);
+  assert.equal(env.credentials().weak, true);
+
+  env.log.alerts.length = 0;
+  env.setPassword(seven + '字');
+  assert.deepEqual(env.log.alerts, ['已設定查閱密碼，所有裝置需重新輸入']);
+  assert.equal(env.credentials().weak, false);
+});
+
+test('設定查閱密碼拒絕 8 個空白', () => {
+  const env = makeEnv({ setup: true });
+  const previous = env.credentials();
+  env.setPassword(' '.repeat(8));
+  assert.equal(env.log.alerts.at(-1), '密碼須含非空白字元，且最多 1024 字');
+  assert.deepEqual(env.credentials(), previous);
+});
+
 test('隨機金鑰、鹽、密碼使用多組 UUID，產生的密碼只顯示一次且採拒絕取樣（L2-16）', () => {
   const env = makeEnv();
   vm.runInContext('Math.random = () => { throw new Error("不可用 Math.random"); };', env.ctx);
@@ -600,6 +621,16 @@ test('拿不到鎖時一律拒絕登入且不計數、不雜湊', () => {
   assert.equal(list(env, token).ok, true);
 });
 
+test('登入允許 1024 字，超過上限時回密碼錯誤且跳過雜湊', () => {
+  const env = makeEnv();
+  const password = env.password.padEnd(1024, '字');
+  env.setPassword(password);
+  assert.equal(env.login(password).ok, true);
+  const hmacBefore = env.log.hmacCalls;
+  assert.deepEqual(env.login(password + '字'), badPassword);
+  assert.equal(env.log.hmacCalls, hmacBefore);
+});
+
 test('錯誤計數只寫快取，近 24 小時的 B3 每分鐘最多更新一次', () => {
   const env = makeEnv();
   env.setPassword(env.password);
@@ -747,6 +778,22 @@ test('日期比較伺服器時間的台灣日界，與其他篩選條件可交�
   assert.deepEqual(Object.keys(result.rows[0]), headers);
 });
 
+test('機台、檢查人員與類別使用精確篩選', () => {
+  const env = makeEnv({ setup: true, rows: [
+    headers,
+    record(1, { machine: 'G1', inspector: 'QA-A', category: 'RUN' }),
+    record(2, { machine: 'G11', inspector: 'QA-A', category: 'RUN' }),
+    record(3, { machine: 'G1', inspector: 'QA-AB', category: 'RUN' }),
+    record(4, { machine: 'G1', inspector: 'qa-a', category: 'RUN' }),
+    record(5, { machine: 'G1', inspector: 'QA-A', category: 'RUN-2' }),
+    record(6, { machine: 'G1', inspector: 'QA-A', category: 'run' }),
+  ] });
+  const { token } = env.login(env.password);
+  assert.deepEqual(ids(list(env, token, { filter: { machine: 'G1' } })), [6, 5, 4, 3, 1].map(idOf));
+  assert.deepEqual(ids(list(env, token, { filter: { inspector: 'QA-A' } })), [6, 5, 2, 1].map(idOf));
+  assert.deepEqual(ids(list(env, token, { filter: { category: 'RUN' } })), [4, 3, 2, 1].map(idOf));
+});
+
 test('非法日期、反向日期、欄位型別與長度被拒絕，非法 limit 回預設 30', () => {
   const rows = [headers, ...Array.from({ length: 105 }, (_, i) => record(i + 1))];
   const env = makeEnv({ setup: true, rows });
@@ -824,15 +871,15 @@ test('掃描上限續頁會保留上一頁最後命中的紀錄作為錨點', ()
   assert.equal(list(env, token, { filter: { ngOnly: true }, cursor: first.nextCursor }).reset, true);
 });
 
-test('日期提前停止前再掃一整個區塊，容忍少量倒序', () => {
+test('日期篩選在第一個全舊區塊後仍能找到第二塊的倒序紀錄', () => {
   const rows = [headers, ...Array.from({ length: 8000 }, (_, i) =>
     record(i + 1, { time: new Date(start - 5 * 24 * hour) }))];
-  rows[7999][1] = new Date(start);
+  // 由尾端掃描時，第 1 塊全舊，第 2 塊有一筆符合日期。
   rows[5999][1] = new Date(start);
   const env = makeEnv({ setup: true, rows });
   const { token } = env.login(env.password);
   const response = list(env, token, { filter: { dateFrom: '2026-12-11' } });
-  assert.deepEqual(ids(response), [idOf(7999), idOf(5999)]);
+  assert.deepEqual(ids(response), [idOf(5999)]);
   assert.equal(response.nextCursor, null);
   const reads = env.log.guard.events.filter(event => event.sheet === '檢查紀錄' && event.op === 'read');
   assert.deepEqual(reads.map(event => event.range[0]), [1, 6002, 4002, 2002]);
