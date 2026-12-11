@@ -21,14 +21,14 @@ function correction(status) {
 }
 
 function setup({ recordRows = [NEW_HEADERS, record()], copySheets = [new FakeSheet(MARKER, [[MAGIC]])],
-  correctionRows, copyId = COPY_ID, lockFails } = {}) {
+  correctionRows, copyId = COPY_ID, sourceTimeZone, copyTimeZone, lockFails } = {}) {
   const records = new FakeSheet(RECORDS, recordRows);
   const machines = new FakeSheet(MACHINES, [['機台號碼', '區域'], ['001', 'TRUE'], [61, '1E5']]);
-  const source = new FakeSpreadsheet([records, machines], SOURCE_ID);
+  const source = new FakeSpreadsheet([records, machines], SOURCE_ID, sourceTimeZone);
   if (correctionRows) {
     source.sheets.push(new FakeSheet(CORRECTIONS, [V37_OLD_CORRECTION_HEADERS, ...correctionRows]));
   }
-  const copy = new FakeSpreadsheet(copySheets, COPY_ID);
+  const copy = new FakeSpreadsheet(copySheets, COPY_ID, copyTimeZone);
   const props = { COPY_SHEET_ID: copyId };
   const fake = createFakeGlobals({ active: source, byId: { [COPY_ID]: copy, [SOURCE_ID]: source }, props, lockFails });
   const ctx = loadGas(fake.globals);
@@ -73,10 +73,13 @@ test('副本缺標記分頁或 A1 不正確時不寫入任何試算表', () => {
   }
 });
 
-test('prepareCopy 只初始化空白副本，重跑回報已就緒', () => {
+test('prepareCopy 先對齊空白副本的時區再初始化，重跑回報已就緒', () => {
   const blank = new FakeSheet('工作表1');
-  const env = setup({ copySheets: [blank] });
+  const env = setup({ copySheets: [blank], copyTimeZone: 'Etc/UTC' });
   assert.match(env.ctx.prepareCopy(), /已建立/);
+  assert.deepEqual(writes(env).map((e) => e.op), ['setSpreadsheetTimeZone', 'insertSheet', 'setValues']);
+  assert.equal(env.copy.getSpreadsheetTimeZone(), 'Asia/Taipei');
+  assert.deepEqual(writes(env, env.source), []);
   assert.deepEqual(env.copy.getSheets().map((s) => s.name), [blank.name, MARKER]);
   assert.deepEqual(env.copy.getSheetByName(MARKER).rows, [
     [MAGIC, ''], ['最後同步時間', ''], ['筆數', ''], ['簽章', ''],
@@ -87,6 +90,14 @@ test('prepareCopy 只初始化空白副本，重跑回報已就緒', () => {
   assert.equal(env.events.some((e) => e.write), false);
 });
 
+test('prepareCopy 也會對齊已標記副本的時區', () => {
+  const env = setup({ sourceTimeZone: 'Asia/Tokyo', copyTimeZone: 'Etc/UTC' });
+  assert.match(env.ctx.prepareCopy(), /已就緒/);
+  assert.equal(env.copy.getSpreadsheetTimeZone(), 'Asia/Tokyo');
+  assert.deepEqual(writes(env).map((e) => e.op), ['setSpreadsheetTimeZone']);
+  assert.deepEqual(writes(env, env.source), []);
+});
+
 test('prepareCopy 拒絕已有資料或含多個分頁的未標記副本', () => {
   const cases = [
     [new FakeSheet('工作表1', [['既有資料']])],
@@ -94,7 +105,7 @@ test('prepareCopy 拒絕已有資料或含多個分頁的未標記副本', () =>
     [new FakeSheet(MARKER, [['錯誤標記']])],
   ];
   for (const copySheets of cases) {
-    const env = setup({ copySheets });
+    const env = setup({ copySheets, copyTimeZone: 'Etc/UTC' });
     assert.throws(() => env.ctx.prepareCopy(), /副本必須只有一個空白分頁/);
     assert.equal(env.events.some((e) => e.write), false);
   }
@@ -291,13 +302,34 @@ test('兩張資料分頁各寫一次，flush 之後才寫中繼資料和指令�
   assert.equal(errorAt, '');
 });
 
+test('每次同步寫資料前先對齊不同的副本時區', () => {
+  const env = setup({ sourceTimeZone: 'Asia/Taipei', copyTimeZone: 'Etc/UTC' });
+  for (const sync of [env.ctx.syncCopy, env.ctx.syncCopyDaily]) {
+    env.copy.setSpreadsheetTimeZone('Etc/UTC'); // 模擬同步之間變更副本時區
+    env.events.length = 0;
+    assert.equal(sync().synced, true);
+    const actions = writes(env).filter((e) => e.op === 'setSpreadsheetTimeZone' || e.op === 'setValues');
+    assert.deepEqual(actions.map((e) => e.sheet || e.op), ['setSpreadsheetTimeZone', RECORDS, MACHINES, MARKER]);
+    assert.equal(actions[0].timeZone, 'Asia/Taipei');
+    assert.equal(env.copy.getSpreadsheetTimeZone(), 'Asia/Taipei');
+    assert.deepEqual(writes(env, env.source), []);
+    assert.equal(env.source.getSpreadsheetTimeZone(), 'Asia/Taipei');
+  }
+});
+
+test('試算表時區相同時照常同步，無須設定時區', () => {
+  const env = setup({ sourceTimeZone: 'Asia/Tokyo', copyTimeZone: 'Asia/Tokyo' });
+  assert.equal(env.ctx.syncCopy().synced, true);
+  assert.equal(env.events.some((e) => e.op === 'setSpreadsheetTimeZone'), false);
+});
+
 test('正式表只有讀取呼叫，來源資料全在鎖內讀取，副本全在鎖外寫入', () => {
   const env = setup({ correctionRows: [correction('完成')] });
   env.ctx.syncCopy();
   assert.deepEqual(writes(env, env.source), []);
-  const reads = env.events.filter((e) => e.spreadsheet === env.source);
+  const reads = env.events.filter((e) => e.spreadsheet === env.source && e.op === 'read');
   assert.deepEqual(reads.map((e) => e.sheet), [RECORDS, MACHINES, CORRECTIONS]);
-  assert.ok(reads.every((e) => e.op === 'read' && e.locked));
+  assert.ok(reads.every((e) => e.locked));
   assert.ok(writes(env).every((e) => !e.locked));
   assert.equal(env.log.guard.held, false);
 });

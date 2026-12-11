@@ -183,8 +183,21 @@ export class FakeSheet {
 }
 
 export class FakeSpreadsheet {
-  constructor(sheets = [], id = randomUUID()) { this.sheets = sheets; this.id = id; this.guard = null; }
+  constructor(sheets = [], id = randomUUID(), timeZone = 'Asia/Taipei') {
+    this.sheets = sheets;
+    this.id = id;
+    this.guard = null;
+    this.timeZone = timeZone;
+  }
   getId() { return this.id; }
+  getSpreadsheetTimeZone() {
+    touch(this.guard, 'getSpreadsheetTimeZone', false, { spreadsheet: this });
+    return this.timeZone;
+  }
+  setSpreadsheetTimeZone(timeZone) {
+    touch(this.guard, 'setSpreadsheetTimeZone', true, { spreadsheet: this, timeZone });
+    this.timeZone = timeZone;
+  }
   attach_(sheet) {
     sheet.guard = this.guard;
     sheet.spreadsheet = this;

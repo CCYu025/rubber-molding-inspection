@@ -210,7 +210,7 @@ Sheet ID 一律存在 Apps Script 的 Script Properties，**不寫進 repo**。�
 1. 以指令碼屬性的 `COPY_SHEET_ID` 開啟副本。ID 必須與正式表不同，且副本的 `_副本標記` 分頁 A1 必須含正確標記。
 2. 最多等 3 秒取得指令碼鎖，在鎖內讀取正式表的「檢查紀錄」「機台清單」和「品名更正紀錄」。檢查紀錄的整列標題須與 `RECORD_HEADERS` 一致。系統忙碌而拿不到鎖，或有品名更正狀態為「進行中」時，跳過該輪，只更新副本 B5「最後檢查時間」。跳過原因僅記在 Apps Script 執行記錄。
 3. 解鎖後，以檢查紀錄筆數和最後一列紀錄 ID、機台清單全部值、更正紀錄各列狀態（含列數）計算 SHA-256 簽章。簽章相同且沒有較新的手動變更時，只更新最後檢查時間。副本尚未完成同步或有上次錯誤時會重試整份同步。
-4. 每張資料分頁只用一次 `setValues` 寫入完整範圍，包含要補空的舊列與舊欄。寫入前先將第 2 列起的文字欄設成純文字，並跳脫形似公式的字串。兩張資料分頁寫入並 `flush` 後才更新成功中繼資料。同步失敗時會嘗試留下錯誤資訊並重新丟出例外，供 Apps Script 觸發器通知。
+4. 完整同步寫入前，若時區不同，先將副本時區設成正式表時區，讓「伺服器時間」與「規格時間戳記」讀回時維持相同時間。每張資料分頁只用一次 `setValues` 寫入完整範圍，包含要補空的舊列與舊欄。寫入前先將第 2 列起的文字欄設成純文字，並跳脫形似公式的字串。兩張資料分頁寫入並 `flush` 後才更新成功中繼資料。同步失敗時會嘗試留下錯誤資訊並重新丟出例外，供 Apps Script 觸發器通知。
 
 副本 `_副本標記` 分頁 A1 為 `RUBBER_INSPECTION_COPY_V1`。A2:A7 固定寫入以下欄名，對應的值位於 B 欄。
 
@@ -225,4 +225,4 @@ Sheet ID 一律存在 Apps Script 的 Script Properties，**不寫進 repo**。�
 
 指令碼屬性另有 `SYNC_SIG`（最近一次成功同步的簽章）、`SYNC_DIRTY_AT`（`markCopyDirty` 收到正式表的手動變更時記下的毫秒時間）和 `SYNC_DONE_DIRTY_AT`（上次完成同步前、讀取正式表之前取得的手動變更時間）。同步期間收到的新變更留待下一輪處理。
 
-管理者執行 `prepareCopy` 驗證或建立標記，執行 `installSyncTriggers` 安裝 `syncCopy`、`syncCopyDaily` 與 `markCopyDirty` 觸發器，並可透過選單呼叫 `syncNow`。操作順序見 [後端部署步驟](deploy-gas.md#40-期部署步驟紀錄副本同步)。
+管理者執行 `prepareCopy` 驗證或建立標記並對齊副本時區，執行 `installSyncTriggers` 安裝 `syncCopy`、`syncCopyDaily` 與 `markCopyDirty` 觸發器，並可透過選單呼叫 `syncNow`。操作順序見 [後端部署步驟](deploy-gas.md#40-期部署步驟紀錄副本同步)。

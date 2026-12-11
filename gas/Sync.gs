@@ -47,17 +47,28 @@ function isCopyMarked_(marker) {
   return marker !== null && marker.getRange(1, 1).getValues()[0][0] === COPY_MARKER;
 }
 
+function alignCopyTimeZone_(source, copy) {
+  var timeZone = source.getSpreadsheetTimeZone();
+  if (copy.getSpreadsheetTimeZone() !== timeZone) copy.setSpreadsheetTimeZone(timeZone);
+}
+
 function prepareCopy() {
-  var copy = openCopy_(SpreadsheetApp.getActiveSpreadsheet());
-  if (isCopyMarked_(copy.getSheetByName(COPY_MARKER_SHEET))) {
+  var source = SpreadsheetApp.getActiveSpreadsheet();
+  var copy = openCopy_(source);
+  var marker = copy.getSheetByName(COPY_MARKER_SHEET);
+  var marked = isCopyMarked_(marker);
+  if (!marked) {
+    var sheets = copy.getSheets();
+    if (sheets.length !== 1 || sheets[0].getLastRow() !== 0 || sheets[0].getName() === COPY_MARKER_SHEET) {
+      throw new Error('副本必須只有一個空白分頁，且不得已有不正確的副本標記');
+    }
+  }
+  alignCopyTimeZone_(source, copy);
+  if (marked) {
     console.log('查閱副本已就緒');
     return '查閱副本已就緒';
   }
-  var sheets = copy.getSheets();
-  if (sheets.length !== 1 || sheets[0].getLastRow() !== 0 || sheets[0].getName() === COPY_MARKER_SHEET) {
-    throw new Error('副本必須只有一個空白分頁，且不得已有不正確的副本標記');
-  }
-  var marker = copy.insertSheet(COPY_MARKER_SHEET);
+  marker = copy.insertSheet(COPY_MARKER_SHEET);
   marker.getRange(1, 1, 7, 2).setValues([[COPY_MARKER, '']].concat(
     COPY_META_LABELS.map(function (label) { return [label, '']; })
   ));
@@ -107,6 +118,7 @@ function runSync_(force) {
       if (meta[0][0] === signature && meta[2][0] === '') return recordCopyCheck_(marker, '無變更');
     }
 
+    alignCopyTimeZone_(source, copy);
     writeCopySheet_(copy, SHEET_RECORDS, records, InspectionLogic.textColumns());
     writeCopySheet_(copy, SHEET_MACHINES, machines, null);
     SpreadsheetApp.flush();
