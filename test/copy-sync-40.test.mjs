@@ -176,7 +176,10 @@ test('縮小副本範圍用單次資料寫入補空白列與欄', () => {
   const copyRecords = new FakeSheet(RECORDS, [
     [...NEW_HEADERS, '舊欄'], [...record(), '舊值'], record('old-2'), record('old-3'),
   ]);
-  const env = setup({ copySheets: [new FakeSheet(MARKER, [[MAGIC]]), copyRecords] });
+  const copyMachines = new FakeSheet(MACHINES, [
+    ['機台號碼', '區域'], ['H2', ''], ['G1', ''], ['舊機台 1', ''], ['舊機台 2', ''],
+  ]);
+  const env = setup({ copySheets: [new FakeSheet(MARKER, [[MAGIC]]), copyRecords, copyMachines] });
   env.ctx.syncCopy();
   assert.equal(copyRecords.getLastRow(), 2);
   assert.equal(copyRecords.getLastColumn(), NEW_HEADERS.length);
@@ -184,6 +187,23 @@ test('縮小副本範圍用單次資料寫入補空白列與欄', () => {
   const actions = writes(env, env.copy, RECORDS);
   assert.deepEqual(actions.filter((e) => e.op === 'setValues').map((e) => e.range), [[1, 1, 4, NEW_HEADERS.length + 1]]);
   assert.ok(actions.every((e) => e.op !== 'clear' && e.op !== 'deleteRows'));
+
+  const recordTextRanges = Array.from(env.ctx.InspectionLogic.textColumns(), (column) => {
+    const letter = String.fromCharCode(64 + column);
+    return letter + '2:' + letter + '4';
+  });
+  assert.deepEqual(
+    actions.filter((e) => e.op === 'setNumberFormat').map((e) => [e.format, Array.from(e.a1s)]),
+    [['@', recordTextRanges]],
+    '檢查紀錄的文字欄格式應涵蓋補空白的第 4 列',
+  );
+
+  assert.deepEqual(copyMachines.rows.slice(3), [['', ''], ['', '']]);
+  assert.deepEqual(
+    writes(env, env.copy, MACHINES).filter((e) => e.op === 'setNumberFormat').map((e) => [e.format, e.range]),
+    [['@', [2, 1, 4, 2]]],
+    '機台清單的文字欄格式應涵蓋補空白的第 5 列',
+  );
 });
 
 test('擴充副本的列和欄後才寫入完整資料', () => {
