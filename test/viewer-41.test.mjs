@@ -227,12 +227,17 @@ function makeEnv(options = {}) {
     ctx.setViewerPassword();
     confirmations.length = 0;
   };
+  const generatePassword = (consent) => {
+    confirmations.push(consent);
+    ctx.generateViewerPassword();
+    confirmations.length = 0;
+  };
   const login = (password, remember = false) => post({ action: 'login', password, remember });
   const password = freshPassword();
   if (options.setup) setPassword(password);
   const credentials = () => JSON.parse(props['viewer.credentials'] ?? 'null');
   return {
-    ...fake, ctx, active, records, machines, marker, other, props, prompts, post, setPassword, login,
+    ...fake, ctx, active, records, machines, marker, other, props, prompts, post, setPassword, generatePassword, login,
     password, credentials, advance: (ms) => { now += ms; }, now: () => now,
     settings: () => active.getSheetByName('查閱設定'),
   };
@@ -351,7 +356,7 @@ test('設定和登入皆 NFKC，PBKDF2 正確使用隨機鹽與多次迭代（L2
   env.setPassword(fullWidth, ascii);
   const state = env.credentials();
   assert.equal(state.algorithm, 'PBKDF2-HMAC-SHA256');
-  assert.ok(state.iterations >= 1000);
+  assert.equal(state.iterations, 600);
   assert.equal(Buffer.from(state.salt, 'base64url').length, 32);
   assert.equal(state.hash, pbkdf2Sync(ascii, Buffer.from(state.salt, 'base64url'), state.iterations, 32, 'sha256')
     .toString('base64url'));
@@ -362,6 +367,24 @@ test('設定和登入皆 NFKC，PBKDF2 正確使用隨機鹽與多次迭代（L2
   assert.ok(!JSON.stringify(env.settings().rows).includes(state.hash));
   assert.ok(!JSON.stringify(env.settings().rows).includes(state.salt));
   assert.notEqual(state.salt, state.key);
+});
+
+test('舊密碼保留 60000 次迭代驗證，換密碼後使用 600 次', () => {
+  const env = makeEnv({ realHash: true, setup: true });
+  const previous = env.credentials();
+  previous.iterations = 60000;
+  previous.hash = pbkdf2Sync(env.password, Buffer.from(previous.salt, 'base64url'), previous.iterations, 32, 'sha256')
+    .toString('base64url');
+  env.props['viewer.credentials'] = JSON.stringify(previous);
+  const hmacBefore = env.log.hmacCalls;
+  assert.equal(env.login(env.password).ok, true);
+  assert.equal(env.log.hmacCalls - hmacBefore, previous.iterations + 1);
+  assert.deepEqual(env.credentials(), previous);
+
+  const next = freshPassword();
+  env.setPassword(next);
+  assert.equal(env.credentials().iterations, 600);
+  assert.equal(env.login(next).ok, true);
 });
 
 test('兩次輸入不符與取消均不變更密碼；弱密碼須明確批准並顯示紅字（L2-14）', () => {
@@ -393,20 +416,90 @@ test('隨機金鑰、鹽、密碼使用多組 UUID，產生的密碼只顯示一
   let digests = 0;
   env.globals.Utilities.computeDigest = (...args) => {
     digests++;
-    return digests === 1 ? Array(32).fill(-1) : [...Array(20).fill(-1), ...Array.from({ length: 12 }, (_, i) => i)];
+    if (digests === 1) return Array(32).fill(-1);
+    if (digests === 2) return Array(32).fill(49); // 全數字候選，應整組重抽
+    if (digests === 3) return [...Array(20).fill(-1), ...Array.from({ length: 12 }, (_, i) => i)];
+    return digest(...args);
   };
-  env.ctx.generateViewerPassword();
-  assert.equal(env.log.alerts.length, 1);
-  const shown = env.log.alerts[0].split('\n')[1];
+  env.generatePassword('YES');
+  assert.deepEqual(env.log.alerts[0], '產生隨機密碼\n將產生新的查閱密碼並取代目前密碼，所有裝置需重新輸入，確定？');
+  assert.equal(env.log.alerts.length, 2);
+  const [, shown, notice] = env.log.alerts[1].split('\n');
   assert.match(shown, /^[A-HJ-NP-Za-km-z2-9]{10}$/);
-  assert.equal(digests, 2);
-  assert.equal(env.log.uuidCalls, 8);
-  assert.equal(env.credentials(), null);
+  assert.equal(notice, '請立即抄下，關閉後無法再看到');
+  assert.equal(digests, 5);
+  assert.equal(env.log.uuidCalls, 20);
+  assert.equal(env.credentials().weak, false);
+  assert.equal(env.login(shown).ok, true);
   assert.ok(!JSON.stringify(env.settings().rows).includes(shown));
-  env.globals.Utilities.computeDigest = digest;
-  env.setPassword(env.password);
-  assert.equal(env.log.uuidCalls, 16);
+  assert.ok(!JSON.stringify(env.props).includes(shown));
   assert.deepEqual(env.log.messages, []);
+  assert.deepEqual(env.log.errors, []);
+});
+
+test('確認產生隨機密碼後在鎖內設定強密碼，並撤銷舊通行證', () => {
+  const env = makeEnv({ realHash: true });
+  const weak = String(randomInt(10000000, 99999999));
+  env.setPassword(weak, weak, 'YES');
+  const previous = env.credentials();
+  const { token } = env.login(weak);
+  assert.equal(list(env, token).ok, true);
+  const hmac = env.globals.Utilities.computeHmacSha256Signature;
+  env.globals.Utilities.computeHmacSha256Signature = (...args) => {
+    assert.equal(env.log.guard.held, true);
+    return hmac(...args);
+  };
+  env.log.guard.events.length = 0;
+  env.generatePassword('YES');
+  env.globals.Utilities.computeHmacSha256Signature = hmac;
+  const [, shown] = env.log.alerts.at(-1).split('\n');
+  const next = env.credentials();
+  assert.equal(next.iterations, 600);
+  assert.equal(next.weak, false);
+  assert.equal(next.gen, previous.gen + 1);
+  assert.notEqual(next.key, previous.key);
+  assert.equal(next.hash, pbkdf2Sync(shown, Buffer.from(next.salt, 'base64url'), 600, 32, 'sha256').toString('base64url'));
+  const writes = env.log.guard.events.filter(event => event.op === 'setProperty' || (event.write && event.sheet));
+  assert.ok(writes.every(event => event.locked));
+  assert.equal(env.settings().rows[1][1], '符合規則');
+  assert.equal(env.settings().fontColors['2,2'], '#000000');
+  assert.deepEqual(list(env, token), authError);
+  assert.deepEqual(env.login(weak), badPassword);
+  assert.equal(env.login(shown).ok, true);
+});
+
+test('拒絕產生隨機密碼或拿不到鎖時不變更設定，也不顯示新密碼', () => {
+  const env = makeEnv({ setup: true });
+  const previous = env.credentials();
+  const { token } = env.login(env.password);
+  const previousRows = structuredClone(env.settings().rows);
+  const uuidBefore = env.log.uuidCalls;
+  env.log.alerts.length = 0;
+  env.generatePassword('NO');
+  assert.equal(env.log.alerts.length, 1);
+  assert.equal(env.log.uuidCalls, uuidBefore);
+  assert.deepEqual(env.credentials(), previous);
+  assert.deepEqual(env.settings().rows, previousRows);
+
+  env.state.lockFails = true;
+  env.log.alerts.length = 0;
+  env.generatePassword('YES');
+  assert.equal(env.log.alerts.length, 2);
+  assert.equal(env.log.alerts.at(-1), '系統忙碌，請稍後再試');
+  assert.deepEqual(env.credentials(), previous);
+  assert.deepEqual(env.settings().rows, previousRows);
+  env.state.lockFails = false;
+  assert.equal(list(env, token).ok, true);
+});
+
+test('隨機密碼已更換但設定分頁寫入失敗時，仍顯示新密碼與狀態提示', () => {
+  const env = makeEnv({ setup: true });
+  env.settings().getRange = () => { throw new Error('分頁無法寫入'); };
+  env.generatePassword('YES');
+  const [, shown, notice, status] = env.log.alerts.at(-1).split('\n');
+  assert.equal(notice, '請立即抄下，關閉後無法再看到');
+  assert.equal(status, '查閱設定分頁更新失敗，請用「更新狀態」重試。');
+  assert.equal(env.login(shown).ok, true);
 });
 
 test('拒絕錯誤簽章、解碼錯誤、格式版本不符與未知世代（L2-1）', () => {
@@ -539,7 +632,7 @@ test('API 和選單只能寫查閱設定，資料與標記保持不變（L2-9）
   const env = makeEnv();
   const snapshot = structuredClone([env.records.rows, env.machines.rows, env.marker.rows, env.other.rows]);
   env.ctx.onOpen();
-  env.ctx.generateViewerPassword();
+  env.generatePassword('YES');
   env.setPassword(env.password);
   env.advance(minute);
   env.login(freshPassword());

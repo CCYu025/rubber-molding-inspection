@@ -12,7 +12,7 @@ const VIEWER_QUERY_ERROR = '查詢條件不正確';
 const VIEWER_WRONG_PASSWORD = '密碼不對，請再試一次';
 const VIEWER_NO_PASSWORD = '管理者尚未設定查閱密碼';
 const VIEWER_HASH_ALGORITHM = 'PBKDF2-HMAC-SHA256';
-var VIEWER_HASH_ITERATIONS = 60000;
+var VIEWER_HASH_ITERATIONS = 600;
 
 function viewerCopy_() {
   // Web App 執行若沒有容器情境，一律拒絕。選單與觸發器可取得綁定試算表。
@@ -177,15 +177,18 @@ function viewerRandomBytes_() {
 
 function viewerRandomPassword_() {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ' + 'abcdefghijkmnopqrstuvwxyz' + '23456789';
-  let password = '';
-  while (password.length < 10) {
-    for (const byte of viewerRandomBytes_()) {
-      const candidate = byte & 255;
-      if (candidate >= alphabet.length) continue;
-      password += alphabet[candidate];
-      if (password.length === 10) break;
+  let password;
+  do {
+    password = '';
+    while (password.length < 10) {
+      for (const byte of viewerRandomBytes_()) {
+        const candidate = byte & 255;
+        if (candidate >= alphabet.length) continue;
+        password += alphabet[candidate];
+        if (password.length === 10) break;
+      }
     }
-  }
+  } while (!ViewerLogic.isStrong(password));
   return password;
 }
 
@@ -354,8 +357,29 @@ function viewerMenu_(work) {
   }
 }
 
+function viewerSavePassword_(ui, password, weak, successMessage) {
+  // 對話框會暫停指令碼並使鎖失效，所以在對話框關閉後重新驗證並取鎖。
+  const copy = viewerCopy_();
+  if (!copy) return ui.alert(VIEWER_COPY_REQUIRED);
+  const message = viewerLocked_(VIEWER_BUSY, () => {
+    const settings = { algorithm: VIEWER_HASH_ALGORITHM, iterations: VIEWER_HASH_ITERATIONS,
+      salt: viewerEncode_(viewerRandomBytes_()), weak };
+    settings.hash = viewerHash_(password, settings);
+    const current = viewerCredentials_();
+    const next = viewerRotate_({ ...settings, gen: current ? current.gen : 0, setAt: Date.now() });
+    try {
+      setupViewerSheet(copy, next);
+    } catch {
+      // 密碼已更換，即使分頁更新失敗也要向管理者顯示隨機密碼。
+      return successMessage + '\n查閱設定分頁更新失敗，請用「更新狀態」重試。';
+    }
+    return successMessage;
+  });
+  ui.alert(message);
+}
+
 function setViewerPassword() {
-  viewerMenu_((copy, ui) => {
+  viewerMenu_((_copy, ui) => {
     const first = ui.prompt('設定查閱密碼', '請輸入查閱密碼。輸入文字不會遮罩。', ui.ButtonSet.OK_CANCEL);
     if (first.getSelectedButton() !== ui.Button.OK) return;
     const second = ui.prompt('設定查閱密碼', '請再輸入一次查閱密碼。', ui.ButtonSet.OK_CANCEL);
@@ -365,30 +389,16 @@ function setViewerPassword() {
     if (!password.trim() || password.length > 1024) return ui.alert('密碼須含非空白字元，且最多 1024 字');
     const weak = !ViewerLogic.isStrong(password);
     if (weak && ui.alert('這組密碼太弱', '選擇「是」仍要使用，選擇「否」取消。', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
-    const settings = { algorithm: VIEWER_HASH_ALGORITHM, iterations: VIEWER_HASH_ITERATIONS,
-      salt: viewerEncode_(viewerRandomBytes_()), weak };
-    settings.hash = viewerHash_(password, settings);
-    // 對話框會暫停指令碼並使鎖失效，所以在對話框關閉後重新驗證並取鎖。
-    const checked = viewerCopy_();
-    if (!checked) return ui.alert(VIEWER_COPY_REQUIRED);
-    const message = viewerLocked_(VIEWER_BUSY, () => {
-      const current = viewerCredentials_();
-      const next = viewerRotate_({ ...settings, gen: current ? current.gen : 0, setAt: Date.now() });
-      setupViewerSheet(checked, next);
-      return '已設定查閱密碼，所有裝置需重新輸入';
-    });
-    ui.alert(message);
+    viewerSavePassword_(ui, password, weak, '已設定查閱密碼，所有裝置需重新輸入');
   });
 }
 
 function generateViewerPassword() {
-  viewerMenu_((copy, ui) => {
-    const prepared = viewerLocked_(false, () => {
-      setupViewerSheet(copy, viewerCredentials_());
-      return true;
-    });
-    if (!prepared) return ui.alert(VIEWER_BUSY);
-    ui.alert('隨機密碼（僅顯示一次）\n' + viewerRandomPassword_());
+  viewerMenu_((_copy, ui) => {
+    const confirm = ui.alert('產生隨機密碼', '將產生新的查閱密碼並取代目前密碼，所有裝置需重新輸入，確定？', ui.ButtonSet.YES_NO);
+    if (confirm !== ui.Button.YES) return;
+    const password = viewerRandomPassword_();
+    viewerSavePassword_(ui, password, false, '新的查閱密碼\n' + password + '\n請立即抄下，關閉後無法再看到');
   });
 }
 
