@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createHmac, pbkdf2Sync, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 import inspection from '../shared/logic.js';
@@ -17,6 +17,166 @@ const hour = 3600000;
 const minute = 60000;
 const freshPassword = () => randomBytes(16).toString('hex') + '字';
 const idOf = (n) => String(n);
+
+const identifier = /[$_\p{ID_Start}][$\p{ID_Continue}\u200c\u200d]*/u;
+const number = /(?:0x[\da-f_]+|0b[01_]+|0o[0-7_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:e[+-]?\d[\d_]*)?)n?/i;
+const gasToken = new RegExp([
+  /\s+|\/\*[^]*?\*\/|\/\/[^\r\n\u2028\u2029]*/,
+  /'(?:\\[^]|[^'\\])*'|"(?:\\[^]|[^"\\])*"/,
+  /\|\|=|&&=|\?\?=|=>/,
+  number, identifier, /./,
+].map(re => re.source).join('|'), 'isuy');
+const regexLiteral = /\/(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\]\\\r\n])*\]|[^/\\[\r\n])+\/[a-z]*/y;
+const templatePart = /(?:\\[^]|[^`\\$]|\$(?!\{))*(?:`|\$\{)/y;
+const beforeRegex = new Set(['=', '(', '[', '{', ',', ':', ';', '!', '&', '|', '?', '~', '=>',
+  'return', 'throw', 'case', 'typeof', 'void', 'yield']);
+
+function gasTokenStreams(source) {
+  const streams = [];
+  let index = 0;
+  function readCode(interpolation = false) {
+    const tokens = [];
+    streams.push(tokens);
+    let braces = 0;
+    while (index < source.length) {
+      if (interpolation && source[index] === '}' && braces === 0) {
+        index++;
+        return;
+      }
+      if (source[index] === '`') {
+        tokens.push({ value: '<常值>', index: index++ });
+        // 樣板文字略過，每個插值內仍有須掃描的程式碼。
+        while (index < source.length) {
+          templatePart.lastIndex = index;
+          const part = templatePart.exec(source)?.[0];
+          if (!part) { index = source.length; break; }
+          index += part.length;
+          if (part.endsWith('`')) break;
+          readCode(true);
+        }
+        continue;
+      }
+      gasToken.lastIndex = regexLiteral.lastIndex = index;
+      const previous = tokens.at(-1)?.value;
+      const regex = source[index] === '/' && !['/', '*'].includes(source[index + 1]) &&
+        (!previous || beforeRegex.has(previous)) && regexLiteral.exec(source);
+      const value = regex ? regex[0] : gasToken.exec(source)[0];
+      const ignored = /^\s|^\/[/\*]/.test(value);
+      if (!ignored) {
+        const literal = regex || /^['"]/.test(value);
+        tokens.push({ value: literal ? '<常值>' : value, index });
+        if (value === '{') braces++;
+        if (value === '}') braces--;
+      }
+      index += value.length;
+    }
+  }
+  readCode();
+  return streams;
+}
+
+function afterGroup(tokens, start) {
+  const open = tokens[start].value;
+  const close = { '(': ')', '[': ']', '{': '}' }[open];
+  let depth = 1;
+  for (let i = start + 1; i < tokens.length; i++) {
+    if (tokens[i].value === open) depth++;
+    if (tokens[i].value === close && --depth === 0) return i + 1;
+  }
+  return tokens.length;
+}
+
+function unsupportedClassMember(tokens, start) {
+  let i = start + 1;
+  const value = (offset = 0) => tokens[i + offset]?.value;
+  if (value() && value() !== 'extends' && /^[$_\p{ID_Start}]/u.test(value())) i++;
+  if (value() === 'extends') {
+    i++;
+    while (value() && value() !== '{') {
+      i = value() === '(' || value() === '[' ? afterGroup(tokens, i) : i + 1;
+    }
+  }
+  if (value() !== '{') return null;
+  i++;
+  while (value() && value() !== '}') {
+    if (value() === ';') {
+      i++;
+      continue;
+    }
+    const member = tokens[i];
+    if (value() === 'static' && value(1) === '{') return [member, '類別靜態區塊'];
+    const endOfName = ['(', ';', '}', '='];
+    if (value() === 'static' && !endOfName.includes(value(1))) i++;
+    if (['get', 'set', 'async'].includes(value()) && !endOfName.includes(value(1))) i++;
+    if (value() === '*') i++;
+    i = value() === '[' ? afterGroup(tokens, i) : i + 1;
+    if (value() !== '(') return [member, '類別欄位宣告'];
+    i = afterGroup(tokens, i);
+    if (value() !== '{') return null;
+    i = afterGroup(tokens, i);
+  }
+  return null;
+}
+
+function unsupportedGasSyntax(source) {
+  const findings = [];
+  for (const tokens of gasTokenStreams(source)) {
+    for (const [i, token] of tokens.entries()) {
+      const { value } = token;
+      if (['||=', '&&=', '??='].includes(value)) findings.push([token, '邏輯指派 ' + value]);
+      if (/^(?:\d|\.\d)/.test(value) && value.includes('_')) findings.push([token, '數字分隔符']);
+      if (value === '#') findings.push([token, '類別私有欄位']);
+      if (value === 'class' && tokens[i - 1]?.value !== '.') {
+        const member = unsupportedClassMember(tokens, i);
+        if (member) findings.push(member);
+      }
+    }
+  }
+  return findings.map(([token, rule]) => {
+    const line = source.slice(0, token.index).split(/\r\n?|\n/).length;
+    return line + ' ' + rule;
+  });
+}
+
+test('Apps Script 語法掃描辨識禁用語法，略過字串、註解與一般方法', () => {
+  for (const op of ['||=', '&&=', '??=']) assert.deepEqual(unsupportedGasSyntax('x ' + op + ' y;'), ['1 邏輯指派 ' + op]);
+  for (const literal of ['1_000', '0xAB_CD', '0b10_11', '0o1_2', '.1_2', '1e1_2']) {
+    assert.deepEqual(unsupportedGasSyntax('const x = ' + literal + ';'), ['1 數字分隔符']);
+  }
+  assert.ok(unsupportedGasSyntax('class Example { #name; }').includes('1 類別私有欄位'));
+  assert.deepEqual(unsupportedGasSyntax('/* 1/2 */x ||= y;'), ['1 邏輯指派 ||=']);
+  assert.deepEqual(unsupportedGasSyntax('const text = `1_000 ${{ value: `${x ??= y}` }.value}`;'), ['1 邏輯指派 ??=']);
+  assert.deepEqual(unsupportedGasSyntax('class Example { static /* 註解 */ {} }'), ['1 類別靜態區塊']);
+  for (const member of ['static value = 0;', 'static value', 'static [key] = 0;', 'static "name" = 0;', 'value = 0;']) {
+    assert.deepEqual(unsupportedGasSyntax('class Example extends mixin({}) {\n' + member + '\n}'), ['2 類別欄位宣告']);
+  }
+  const valid = [
+    '// x ||= 1_000; class Example { static x; }',
+    '/* x &&= y; #name; */',
+    'const a1_000 = "// x ??= 1_000; #name";',
+    "const b = 'class Example { static {} }';",
+    'const c = `class Example { static x = 1_000; }`;',
+    "const re = /^'[#]name|1_000$/; const d = a1_000 / 2;",
+    'class Example { static value() {} static get size() { return 1; } [key]() {} async *items() {} }',
+    'const obj = { static: 3, class() {} };',
+  ].join('\n');
+  assert.deepEqual(unsupportedGasSyntax(valid), []);
+});
+
+test('gas/*.gs、viewer-gas/*.gs、shared/*.js 通過 Apps Script 語法掃描', () => {
+  const findings = [];
+  for (const [folder, extension] of [['gas', '.gs'], ['viewer-gas', '.gs'], ['shared', '.js']]) {
+    const dir = new URL('../' + folder + '/', import.meta.url);
+    const files = readdirSync(dir, { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.endsWith(extension));
+    assert.ok(files.length, folder + ' 沒有可掃描的 ' + extension + ' 檔');
+    for (const { name } of files) {
+      const source = readFileSync(new URL(name, dir), 'utf8');
+      findings.push(...unsupportedGasSyntax(source).map(hit => folder + '/' + name + ':' + hit));
+    }
+  }
+  assert.deepEqual(findings, []);
+});
 
 function record(n, {
   time = new Date(start), client = '2026-12-11 11:00:00', machine = 'G1',

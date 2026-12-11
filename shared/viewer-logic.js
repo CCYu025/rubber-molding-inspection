@@ -196,7 +196,7 @@ var ViewerLogic = (() => {
       }
       next = first - 1;
       if (checkOlderBlock && allOlder && hasOlder) return { rows, nextCursor: null };
-      sawOlder ||= hasOlder;
+      sawOlder = sawOlder || hasOlder;
     }
     return { rows, nextCursor: next >= 2 ? cursorFor(next, anchor || boundary) : null };
   }
