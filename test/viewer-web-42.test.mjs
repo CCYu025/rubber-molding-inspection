@@ -15,6 +15,7 @@ const KEY = 'rmi:viewer-token';
 const SAMPLE_RECORD = 'sample-record';
 const SAMPLE_PASSWORD = 'sample-form-input';
 const NETWORK_ERROR = '連不上，請確認網路後再試';
+const FORMAT_ERROR = '資料格式不正確，請稍後再試';
 const AUTH = { ok: false, code: 'AUTH', error: '通行證無效' };
 const META = { count: 4, lastSync: '2026-12-11T16:30:00Z', stale: true, machines: ['H2', 'H3'] };
 const row = (overrides = {}) => ({
@@ -139,6 +140,7 @@ function viewHarness({ respond = () => page(), local = fakeStorage(), session = 
   };
   context.window = context;
   vm.createContext(context);
+  vm.runInContext('delete Object.hasOwn;', context);
   vm.runInContext(read('view-core.js'), context);
   vm.runInContext(read('view.js'), context);
   return {
@@ -231,9 +233,12 @@ test('L2.2／L2.9 登入只存通行證與到期，未記住使用 sessionStorag
     assert.deepEqual([...target.data], [[KEY, JSON.stringify(PASS)]]);
     assert.deepEqual([...other.data], []);
     app.history.back();
+    app.get('password').value = SAMPLE_PASSWORD;
     app.get('logout').click();
     assert.deepEqual([...target.data], []);
     assert.equal(app.get('login').hidden, false);
+    assert.equal(app.get('remember').checked, false);
+    assert.equal(app.get('password').value, '');
     assert.equal(app.get('rows').children.length, 0);
     assert.equal(app.requests.length, 2);
   }
@@ -379,7 +384,6 @@ test('L2.4 組字不查詢，compositionend 後 400 ms 送出；送出表單立�
   query.dispatch('compositionstart');
   query.value = 'ㄇ';
   query.dispatch('input');
-  app.get('filters').dispatch('submit');
   app.advance(500);
   assert.equal(app.requests.length, 1);
   query.dispatch('compositionend');
@@ -399,6 +403,65 @@ test('L2.4 組字不查詢，compositionend 後 400 ms 送出；送出表單立�
   app.advance(500);
   assert.equal(app.requests.length, 3);
   assert.equal(app.requests[2].body.filter.q, '品名');
+  await letRequestsFinish();
+});
+
+test('L2 複驗：compositionstart 取消已排程查詢，組字時其他篩選沿用完成的搜尋值', async () => {
+  const app = loggedIn();
+  const query = app.get('query');
+  query.value = '舊品名';
+  app.get('filters').dispatch('submit');
+  await letRequestsFinish();
+  query.value = '新';
+  query.dispatch('input');
+  app.advance(200);
+  query.dispatch('compositionstart');
+  query.value = '新ㄨ';
+  query.dispatch('input', { isComposing: true });
+  app.advance(600);
+  assert.equal(app.requests.length, 2, '組字前排程的 timer 已取消');
+
+  app.get('ng').checked = true;
+  app.get('ng').dispatch('change');
+  assert.equal(app.requests[2].body.filter.q, '舊品名', '組字半成品不會送出');
+
+  query.value = '新品名';
+  query.dispatch('compositionend');
+  app.advance(399);
+  assert.equal(app.requests.length, 3);
+  app.advance(1);
+  assert.equal(app.requests[3].body.filter.q, '新品名');
+  await letRequestsFinish();
+});
+
+test('L2 複驗：blur 後即使沒收到 compositionend，後續輸入仍會查詢', async () => {
+  const app = loggedIn();
+  const query = app.get('query');
+  query.dispatch('compositionstart');
+  query.value = '半成品';
+  query.dispatch('input', { isComposing: true });
+  query.dispatch('blur');
+  app.advance(500);
+  assert.equal(app.requests.length, 1);
+  query.value = '完成品名';
+  query.dispatch('input');
+  app.advance(400);
+  assert.equal(app.requests.length, 2);
+  assert.equal(app.requests[1].body.filter.q, '完成品名');
+  await letRequestsFinish();
+});
+
+test('L2 複驗：組字狀態卡住時，搜尋表單仍立即送出目前的輸入值', async () => {
+  const app = loggedIn();
+  const query = app.get('query');
+  query.dispatch('compositionstart');
+  query.value = ' 手動查詢 ';
+  query.dispatch('input', { isComposing: true });
+  app.get('filters').dispatch('submit');
+  assert.equal(app.requests.length, 2);
+  assert.equal(app.requests[1].body.filter.q, '手動查詢');
+  app.advance(400);
+  assert.equal(app.requests.length, 2);
   await letRequestsFinish();
 });
 
@@ -429,6 +492,71 @@ test('L2.5 空頁有游標繼續找，空頁無游標才顯示沒有符合條件
   assert.equal(app.requests[1].body.cursor, 'scan-boundary');
   assert.equal(app.get('list-status').textContent, '沒有符合條件的紀錄');
   assert.equal(app.get('more').hidden, true);
+});
+
+test('L2 複驗：末頁沒有新紀錄但先前有命中，保留列表且不顯示沒有符合條件', async () => {
+  const app = loggedIn({ respond: (_, n) => n === 1 ? page([row()], 'older') : page() });
+  await letRequestsFinish();
+  const firstCard = app.get('rows').children[0];
+  app.get('more').click();
+  await letRequestsFinish();
+  assert.deepEqual(app.get('rows').children, [firstCard]);
+  assert.equal(app.get('list-status').hidden, true);
+  assert.equal(app.get('more').hidden, true);
+});
+
+test('L2 複驗：列表成功回應缺欄或型別錯誤時，結束讀取並可重試', async () => {
+  const badPages = [
+    ['缺 meta', { meta: undefined }],
+    ['meta 型別錯誤', { meta: [] }],
+    ['缺 machines', { meta: { ...META, machines: undefined } }],
+    ['machines 型別錯誤', { meta: { ...META, machines: 'H2' } }],
+    ['機台代碼型別錯誤', { meta: { ...META, machines: [5] } }],
+    ['筆數型別錯誤', { meta: { ...META, count: '4' } }],
+    ['延遲標記型別錯誤', { meta: { ...META, stale: 1 } }],
+    ['同步時間型別錯誤', { meta: { ...META, lastSync: 0 } }],
+    ['缺 rows', { rows: undefined }],
+    ['rows 型別錯誤', { rows: 'rows' }],
+    ['紀錄型別錯誤', { rows: [42] }],
+    ['游標型別錯誤', { nextCursor: 42 }],
+  ];
+  for (const [label, bad] of badPages) {
+    const app = loggedIn({ respond: (_, n) => n === 1 ? page([], null, bad) : page([row()]) });
+    assert.equal(app.get('list-status').textContent, '讀取中', label);
+    await letRequestsFinish();
+    assert.equal(app.get('list-status').textContent, FORMAT_ERROR, label);
+    assert.equal(app.get('rows').children.length, 0, label);
+    assert.equal(app.get('list-retry').hidden, false, label);
+    assert.equal(app.get('more').disabled, false, label);
+    await app.get('list-retry').click();
+    assert.equal(app.requests[1].options.body, app.requests[0].options.body, label);
+    assert.equal(app.get('rows').children.length, 1, label);
+    assert.equal(app.get('list-status').hidden, true, label);
+    assert.equal(app.get('list-retry').hidden, true, label);
+  }
+});
+
+test('L2 複驗：更多頁面的渲染失敗時保留舊卡片，還原按鈕並重試原游標', async () => {
+  const app = loggedIn({ respond: (_, n) => {
+    if (n === 1) return page([row()], 'older');
+    if (n === 2) return page([row({ 模號: '同頁第一筆' }), row({ 品名: { toString: null } })]);
+    return page([row({ 模號: '同頁第一筆' })]);
+  } });
+  await letRequestsFinish();
+  const first = app.get('rows').children[0];
+  await app.get('more').click();
+  await letRequestsFinish();
+  assert.equal(app.get('list-status').textContent, FORMAT_ERROR);
+  assert.equal(app.get('rows').children.length, 1);
+  assert.equal(app.get('rows').children[0], first);
+  assert.equal(app.get('more').disabled, false);
+  assert.equal(app.get('more').hidden, false);
+  assert.equal(app.get('list-retry').hidden, false);
+  await app.get('list-retry').click();
+  assert.equal(app.requests[2].options.body, app.requests[1].options.body);
+  assert.equal(app.requests[2].body.cursor, 'older');
+  assert.equal(app.get('rows').children.length, 2);
+  assert.equal(app.get('list-status').hidden, true);
 });
 
 test('L2.6 模號、品名、異常內容與改善處置措施以純文字呈現', async () => {
@@ -482,33 +610,97 @@ test('W11 缺欄才取 detail，防爆膜有一欄即顯示整組並標示超出
   assert.match(membranes[1].children[1].textContent, /超出規格/);
 });
 
+test('L2 複驗：空時間欄與 lastSync:null 都顯示破折號', async () => {
+  const missingTimes = row({ 伺服器時間: '', 規格時間戳記: null, 用戶端時間: ' ' });
+  const app = loggedIn({ respond: () => page([missingTimes], null, { meta: { ...META, lastSync: null } }) });
+  await letRequestsFinish();
+  assert.equal(app.get('sync').textContent, '資料更新：—');
+  const card = app.get('rows').children[0];
+  assert.equal(card.children[0].children[0].textContent, '—');
+  card.click();
+  for (const field of ['伺服器時間', '規格時間戳記', '用戶端時間']) {
+    const line = app.get('fields').children.find((item) => item.children[0].textContent === field);
+    assert.equal(line.children[1].textContent, '—', field);
+  }
+});
+
+test('L2 複驗：詳細成功回應缺欄、型別錯誤或渲染失敗時可重試', async () => {
+  const partial = row();
+  delete partial['外觀檢查'];
+  const badRows = [undefined, 'row', [], partial, row({ 異常內容: { toString: null } })];
+  for (const badRow of badRows) {
+    const app = loggedIn({ respond: (_, n) => {
+      if (n === 1) return page([partial]);
+      return { ok: true, row: n === 2 ? badRow : row() };
+    } });
+    await letRequestsFinish();
+    app.get('rows').children[0].click();
+    assert.equal(app.get('detail-status').textContent, '讀取中');
+    await letRequestsFinish();
+    assert.equal(app.get('detail-status').textContent, FORMAT_ERROR);
+    assert.equal(app.get('detail-retry').hidden, false);
+    assert.equal(app.get('back').disabled, false);
+    assert.equal(app.get('fields').hidden, true);
+    await app.get('detail-retry').click();
+    assert.equal(app.requests[2].options.body, app.requests[1].options.body);
+    assert.equal(app.get('detail-status').hidden, true);
+    assert.equal(app.get('fields').hidden, false);
+  }
+});
+
+test('L2 複驗：詳細直接渲染失敗後，重試改向後端取回紀錄', async () => {
+  const invalid = row({ 異常內容: { toString: null } });
+  const app = loggedIn({ respond: ({ body }) => body.action === 'list' ? page([invalid]) : { ok: true, row: row() } });
+  await letRequestsFinish();
+  app.get('rows').children[0].click();
+  assert.equal(app.requests.length, 1);
+  assert.equal(app.get('detail-status').textContent, FORMAT_ERROR);
+  assert.equal(app.get('detail-retry').hidden, false);
+  await app.get('detail-retry').click();
+  assert.equal(app.requests.length, 2);
+  assert.equal(app.requests[1].body.recordId, SAMPLE_RECORD);
+  assert.equal(app.get('fields').hidden, false);
+});
+
+function runFillLogin(cfg, hasEntry = true) {
+  const app = read('app.js').split('  function showLogin() {')[1].split('  function showLoginError')[0];
+  const fields = new Map();
+  let screen;
+  const $ = (id) => {
+    if (id === 'view-entry' && !hasEntry) return null;
+    if (!fields.has(id)) fields.set(id, { hidden: true, value: '', closest: () => ({ classList: { remove() {} } }), focus() {} });
+    return fields.get(id);
+  };
+  vm.runInNewContext('function showLogin() {' + app + '\nshowLogin();', {
+    $, cfg, Core: { loadInspectorRecord: () => ({ name: '' }) }, store: {},
+    S: { session: { inspector: '' }, init: { inspectors: [] } }, renderLoginOptions() {},
+    showScreen: (id) => { screen = id; },
+  });
+  return { entry: $('view-entry'), screen };
+}
+
 test('L2.7 設定為空則填寫頁入口隱藏，直接開查閱頁顯示尚未開放', () => {
   const config = (hostname) => {
     const window = {};
     vm.runInNewContext(read('config.js'), { window, location: { hostname } });
     return window.APP_CONFIG;
   };
-  const app = read('app.js').split('  function showLogin() {')[1].split('  function showLoginError')[0];
   assert.match(read('index.html'), /id="btn-login">進入填寫<\/button>\s*<a [^>]*id="view-entry" href="view.html" hidden>查閱紀錄<\/a>/);
   for (const host of ['localhost', '127.0.0.1', 'site.test']) {
     const cfg = config(host);
     if (host === 'site.test') cfg.viewerUrl = '';
     else assert.match(cfg.viewerUrl, /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/);
-    const fields = new Map();
-    const $ = (id) => {
-      if (!fields.has(id)) fields.set(id, { hidden: true, value: '', closest: () => ({ classList: { remove() {} } }), focus() {} });
-      return fields.get(id);
-    };
-    vm.runInNewContext('function showLogin() {' + app + '\nshowLogin();', {
-      $, cfg, Core: { loadInspectorRecord: () => ({ name: '' }) }, store: {},
-      S: { session: { inspector: '' }, init: { inspectors: [] } }, renderLoginOptions() {}, showScreen() {},
-    });
-    assert.equal($('view-entry').hidden, host === 'site.test');
+    assert.equal(runFillLogin(cfg).entry.hidden, host === 'site.test');
   }
   const closed = viewHarness({ viewerUrl: '' });
   assert.equal(closed.get('closed').hidden, false);
   assert.equal(closed.get('login').hidden, true);
   assert.equal(closed.requests.length, 0);
+});
+
+test('L2 複驗：舊填寫頁沒有查閱連結時仍可顯示登入畫面', () => {
+  const cfg = { viewerUrl: 'https://viewer.test/exec' };
+  assert.doesNotThrow(() => assert.equal(runFillLogin(cfg, false).screen, 'screen-login'));
 });
 
 test('L2.8 節流秒數無條件進位，倒數內按鈕停用並拒絕表單送出', async () => {
@@ -528,11 +720,26 @@ test('L2.8 節流秒數無條件進位，倒數內按鈕停用並拒絕表單送
   assert.equal(app.get('login-submit').disabled, false);
 });
 
+test('L2 複驗：登入遭拒且後端沒有錯誤文字時顯示預設訊息', async () => {
+  for (const response of [{ ok: false }, { ok: false, error: '' }]) {
+    const app = viewHarness({ respond: () => response });
+    await app.login();
+    assert.equal(app.get('login-error').textContent, '登入失敗，請再試一次');
+    assert.equal(app.get('login-error').hidden, false);
+    assert.equal(app.get('login-submit').disabled, false);
+  }
+});
+
 test('W4／W14 密碼管理欄、CSP、referrer 與同源版本化資源', () => {
   assert.match(html, /name="username" value="查閱" autocomplete="username" hidden/);
   assert.match(html, /type="password" autocomplete="current-password"/);
   assert.match(html, /<input[^>]*id="view-query"[^>]*maxlength="50"/);
-  assert.match(html, /http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https:\/\/script\.google\.com https:\/\/script\.googleusercontent\.com; object-src 'none'; base-uri 'none'"/);
+  const policy = "default-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'none'; form-action 'none'";
+  assert.ok(html.includes('http-equiv="Content-Security-Policy" content="' + policy + '"'));
+  for (const file of ['spec.md', 'briefs/phase-4.2.md']) {
+    const doc = readFileSync(new URL('../docs/' + file, import.meta.url), 'utf8');
+    assert.ok(doc.includes(policy), file);
+  }
   assert.match(html, /name="referrer" content="no-referrer"/);
   assert.doesNotMatch(html, /\s(?:style|on[a-z]+)=|<style\b|<script(?![^>]*\bsrc=)[^>]*>/i);
 });
@@ -563,6 +770,7 @@ test('W15 登入與列表使用 text/plain POST，網路失敗時顯示重試，
     assert.equal(request.options.method, 'POST');
     assert.equal(request.options.headers['Content-Type'], 'text/plain');
     assert.equal(request.options.cache, 'no-store');
+    assert.equal(request.options.credentials, 'omit');
   }
 });
 

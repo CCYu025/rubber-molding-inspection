@@ -1266,7 +1266,8 @@
   }
 
   function showLogin() {
-    $('view-entry').hidden = !cfg.viewerUrl;
+    var e = $('view-entry');
+    if (e) e.hidden = !cfg.viewerUrl;
     var rec = Core.loadInspectorRecord(store);
     // 預設：切換前的這位；否則上次的人員（要在名單內）
     var preset = S.session.inspector !== '' ? S.session.inspector : rec.name;

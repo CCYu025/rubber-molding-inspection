@@ -29,6 +29,12 @@ for (const [name, re] of BANNED) {
     for (const f of jsFiles) assert.ok(!re.test(read(f)), f + ' 含 ' + name);
   });
 }
+test('A-lint：view*.js 不得使用 Object.hasOwn', () => {
+  const hasOwn = /\bObject\s*(?:\??\.\s*hasOwn\b|(?:\?\.\s*)?\[\s*['"]hasOwn['"]\s*\])/;
+  for (const file of jsFiles.filter((name) => name.startsWith('view'))) {
+    assert.doesNotMatch(read(file), hasOwn, file);
+  }
+});
 test('A-lint：app.js 以 textContent 放入文字（確認有使用）', () => {
   assert.match(read('app.js'), /textContent/);
 });

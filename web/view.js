@@ -7,6 +7,7 @@
   const config = window.APP_CONFIG || {};
   const $ = (id) => document.getElementById('view-' + id);
   const NETWORK_ERROR = '連不上，請確認網路後再試';
+  const FORMAT_ERROR = '資料格式不正確，請稍後再試';
   const DETAIL_FOOTER = ['紀錄ID', '用戶端時間'];
   const TIME_FIELDS = ['伺服器時間', '規格時間戳記', '用戶端時間'];
   const CARD_FIELDS = ['伺服器時間', '機台', '檢驗類別', '模號', '品名', '檢查人員'];
@@ -96,7 +97,7 @@
     Core.clearToken(local, session);
     pass = null;
     ++listSequence;
-    clearTimeout(searchTimer);
+    cancelSearch();
     detail = null;
     listBody = null;
     listRetry = null;
@@ -151,7 +152,7 @@
       clearTimeout(throttleTimer);
       throttleUntil = Date.now() + result.retryAfterSec * 1000;
     } else {
-      message('login-error', result ? result.error : NETWORK_ERROR);
+      message('login-error', result ? result.error || '登入失敗，請再試一次' : NETWORK_ERROR);
       $('login-retry').hidden = !!result;
     }
     updateThrottle();
@@ -196,15 +197,20 @@
     if (busy) message('list-status', '讀取中');
   }
 
-  function queueSearch() {
+  function cancelSearch() {
     clearTimeout(searchTimer);
+    searchTimer = undefined;
+  }
+
+  function queueSearch() {
+    cancelSearch();
     ++listSequence; // 等候輸入結束時，已發出的舊查詢也不得更新畫面。
     setListBusy(true);
     searchTimer = setTimeout(startList, 400);
   }
 
   function startList() {
-    clearTimeout(searchTimer);
+    cancelSearch();
     if (!pass) return;
     const criteria = filters();
     const summary = [$('date').selectedOptions[0].textContent, criteria.machine || '全部機台'];
@@ -224,8 +230,26 @@
     options($('machine'), meta.machines);
   }
 
+  function isRecord(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function hasDetailFields(row) {
+    return isRecord(row) && RECORD_HEADERS.every((field) => Object.prototype.hasOwnProperty.call(row, field));
+  }
+
+  function validListPage({ meta, rows, nextCursor }) {
+    return isRecord(meta) && Array.isArray(meta.machines) && meta.machines.every((machine) => typeof machine === 'string') &&
+      Number.isInteger(meta.count) && meta.count >= 0 && typeof meta.stale === 'boolean' &&
+      (meta.lastSync === null || typeof meta.lastSync === 'string') &&
+      Array.isArray(rows) && rows.every(isRecord) &&
+      (nextCursor === null || typeof nextCursor === 'string');
+  }
+
   async function loadList(cursor, refreshed = false) {
     const sequence = ++listSequence;
+    const isCurrent = () => sequence === listSequence;
+    const retry = () => loadList(cursor, refreshed);
     const body = cursor === null ? listBody : { ...listBody, cursor };
     if (cursor === null) {
       nextCursor = null;
@@ -235,27 +259,36 @@
     }
     listRetry = null;
     setListBusy(true);
-    const { current, result } = await authorized(body, () => sequence === listSequence);
-    if (!current) return;
-    if (!result?.ok) {
-      message('list-status', result ? result.error : NETWORK_ERROR);
-      if (!result) listRetry = () => loadList(cursor, refreshed);
-      setListBusy(false);
-      return;
-    }
-    if (result.reset === true && cursor !== null) return loadList(null, true);
+    try {
+      const { current, result } = await authorized(body, isCurrent);
+      if (!current) return;
+      if (!result?.ok) {
+        message('list-status', result ? result.error : NETWORK_ERROR);
+        if (!result) listRetry = retry;
+        return;
+      }
+      if (!validListPage(result)) throw new TypeError(FORMAT_ERROR);
+      if (result.reset === true && cursor !== null) return loadList(null, true);
 
-    renderMeta(result.meta);
-    for (const row of result.rows) $('rows').append(card(row));
-    rowCount += result.rows.length;
-    nextCursor = result.nextCursor;
-    lastPageEmpty = result.rows.length === 0;
-    let status = '';
-    if (lastPageEmpty && nextCursor !== null) status = '這段期間沒找到，繼續往前找';
-    else if (!rowCount && nextCursor === null) status = '沒有符合條件的紀錄';
-    message('list-status', status);
-    if (refreshed) $('refresh').hidden = false;
-    setListBusy(false);
+      const cards = result.rows.map(card);
+      renderMeta(result.meta);
+      $('rows').append(...cards);
+      rowCount += cards.length;
+      nextCursor = result.nextCursor;
+      lastPageEmpty = cards.length === 0;
+      let status = '';
+      if (lastPageEmpty && nextCursor !== null) status = '這段期間沒找到，繼續往前找';
+      else if (!rowCount && nextCursor === null) status = '沒有符合條件的紀錄';
+      message('list-status', status);
+      if (refreshed) $('refresh').hidden = false;
+    } catch {
+      if (isCurrent()) {
+        message('list-status', FORMAT_ERROR);
+        listRetry = retry;
+      }
+    } finally {
+      if (isCurrent()) setListBusy(false);
+    }
   }
 
   function displayValue(field, value) {
@@ -301,33 +334,41 @@
     fields.hidden = false;
   }
 
-  async function showDetail() {
+  async function showDetail(forceReload = false) {
     if (!hasCurrentPass()) return;
     const selected = detail;
     const sequence = ++detailSequence;
+    const isCurrent = () => detail === selected && sequence === detailSequence && !$('detail').hidden && !leavingDetail;
     show('detail');
     $('back').disabled = false;
     $('back').focus({ preventScroll: true });
     window.scrollTo(0, 0);
     $('detail-retry').hidden = true;
     $('fields').hidden = true;
-    if (RECORD_HEADERS.every((field) => Object.hasOwn(selected.row, field))) {
+    try {
+      if (!forceReload && hasDetailFields(selected.row)) {
+        renderDetail(selected.row);
+      } else {
+        message('detail-status', '讀取中');
+        const body = { action: 'detail', token: pass.token, recordId: selected.row['紀錄ID'] };
+        const { current, result } = await authorized(body, isCurrent);
+        if (!current) return;
+        if (!result?.ok) {
+          message('detail-status', result ? result.error : NETWORK_ERROR);
+          $('detail-retry').hidden = !!result;
+          return;
+        }
+        if (!hasDetailFields(result.row)) throw new TypeError(FORMAT_ERROR);
+        renderDetail(result.row);
+        selected.row = result.row;
+      }
       message('detail-status', '');
-      renderDetail(selected.row);
-      return;
+    } catch {
+      if (isCurrent()) {
+        message('detail-status', FORMAT_ERROR);
+        $('detail-retry').hidden = false;
+      }
     }
-    message('detail-status', '讀取中');
-    const body = { action: 'detail', token: pass.token, recordId: selected.row['紀錄ID'] };
-    const { current, result } = await authorized(body, () => detail === selected && sequence === detailSequence && !$('detail').hidden && !leavingDetail);
-    if (!current) return;
-    if (!result?.ok) {
-      message('detail-status', result ? result.error : NETWORK_ERROR);
-      $('detail-retry').hidden = !!result;
-      return;
-    }
-    selected.row = result.row;
-    message('detail-status', '');
-    renderDetail(selected.row);
   }
 
   function leaveDetail() {
@@ -353,7 +394,7 @@
   $('login-retry').addEventListener('click', login);
   $('logout').addEventListener('click', () => logout());
   $('back').addEventListener('click', leaveDetail);
-  $('detail-retry').addEventListener('click', showDetail);
+  $('detail-retry').addEventListener('click', () => showDetail(true));
   $('clear').addEventListener('click', resetFilters);
   $('list-retry').addEventListener('click', () => listRetry?.());
   $('more').addEventListener('click', () => {
@@ -362,15 +403,23 @@
   for (const id of ['date', 'machine', 'category', 'ng']) $(id).addEventListener('change', startList);
   $('filters').addEventListener('submit', (event) => {
     event.preventDefault();
-    if (!composing) startList();
+    committedQuery = $('query').value;
+    startList();
   });
   $('query').addEventListener('compositionstart', () => {
     composing = true;
-    clearTimeout(searchTimer);
+    if (searchTimer !== undefined) {
+      cancelSearch();
+      message('list-status', '');
+      setListBusy(false);
+    }
   });
   $('query').addEventListener('compositionend', () => {
     composing = false;
     queueSearch();
+  });
+  $('query').addEventListener('blur', () => {
+    composing = false;
   });
   $('query').addEventListener('input', (event) => {
     if (!composing && !event.isComposing) queueSearch();
