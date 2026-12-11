@@ -1,5 +1,7 @@
 // 假的 Google Apps Script 服務，供 Node 測試使用。不連任何網路。
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+
+const signedBytes = (value) => Array.from(value, (byte) => (byte << 24) >> 24);
 
 function touch(guard, op, write = false, detail = {}) {
   if (!guard) return;
@@ -157,6 +159,7 @@ export class FakeSheet {
       }
     };
     return {
+      getRow() { return r; },
       getValues() {
         sheet.touch_('read', false, { range });
         const out = [];
@@ -175,6 +178,36 @@ export class FakeSheet {
           sheet.numberFormats[c + j] = fmt;
           for (let i = 0; i < nr; i++) sheet.cellFormats[(r + i) + ',' + (c + j)] = fmt;
         }
+      },
+      setFontColor(color) {
+        sheet.touch_('setFontColor', true, { range, color });
+        sheet.fontColors ||= {};
+        for (let i = 0; i < nr; i++) {
+          for (let j = 0; j < nc; j++) sheet.fontColors[(r + i) + ',' + (c + j)] = color;
+        }
+      },
+      createTextFinder(text) {
+        let entire = false;
+        let matchCase = false;
+        let regex = false;
+        return {
+          matchEntireCell(value) { entire = value; return this; },
+          matchCase(value) { matchCase = value; return this; },
+          useRegularExpression(value) { regex = value; return this; },
+          findNext() {
+            sheet.touch_('find', false, { range });
+            const normalize = (value) => matchCase ? value : value.toLowerCase();
+            const needle = normalize(text);
+            for (let i = 0; i < nr; i++) {
+              for (let j = 0; j < nc; j++) {
+                const cell = normalize(String(sheet.rows[r - 1 + i]?.[c - 1 + j] ?? ''));
+                const found = regex ? new RegExp(needle).test(cell) : entire ? cell === needle : cell.includes(needle);
+                if (found) return sheet.getRange(r + i, c + j);
+              }
+            }
+            return null;
+          },
+        };
       },
       setValue(v) { setValues(Array.from({ length: nr }, () => Array(nc).fill(v)), 'setValue'); },
       setValues(vals) { setValues(vals, 'setValues'); },
@@ -224,12 +257,31 @@ export class FakeSpreadsheet {
  */
 export function createFakeGlobals(opts = {}) {
   const guard = { held: false, enforce: false, violations: [], calls: [], events: [] };
-  const log = { lockAcquired: 0, lockReleased: 0, openById: [], errors: [], messages: [], alerts: [], menus: [], guard };
+  const log = { lockAcquired: 0, lockReleased: 0, openById: [], errors: [], messages: [], alerts: [], menus: [],
+    prompts: [], hmacCalls: 0, uuidCalls: 0, guard };
   if (opts.active) opts.active.setGuard(guard);
   Object.values(opts.byId || {}).forEach((s) => s.setGuard(guard));
   const props = opts.props || {};
   const state = { lockFails: !!opts.lockFails };
   const triggers = [];
+  const now = opts.now || Date.now;
+  const entries = new Map();
+  const cache = {
+    get(key) {
+      touch(guard, 'cache.get', false, { key });
+      const entry = entries.get(key);
+      return entry && entry.until > now() ? entry.value : null;
+    },
+    put(key, value, ttl) {
+      touch(guard, 'cache.put', true, { key, ttl });
+      if (ttl < 1 || ttl > 21600) throw new Error('快取時間超出範圍');
+      entries.set(key, { value, until: now() + ttl * 1000 });
+    },
+    remove(key) {
+      touch(guard, 'cache.remove', true, { key });
+      entries.delete(key);
+    },
+  };
   const globals = {
     SpreadsheetApp: {
       flush: () => {
@@ -237,7 +289,18 @@ export function createFakeGlobals(opts = {}) {
       },
       getActiveSpreadsheet: () => opts.active,
       getUi: () => ({
-        alert: (message) => log.alerts.push(message),
+        Button: { OK: 'OK', CANCEL: 'CANCEL', YES: 'YES', NO: 'NO' },
+        ButtonSet: { OK_CANCEL: 'OK_CANCEL', YES_NO: 'YES_NO' },
+        alert(title, message, buttons) {
+          log.alerts.push(message === undefined ? title : title + '\n' + message);
+          if (buttons === 'YES_NO') return opts.confirmations?.shift() ?? 'NO';
+        },
+        prompt(title, message, buttons) {
+          if (guard.held) throw new Error('對話框不能持有鎖');
+          log.prompts.push({ title, message, buttons });
+          const response = opts.prompts?.shift() ?? {};
+          return { getSelectedButton: () => response.button ?? 'CANCEL', getResponseText: () => response.text ?? '' };
+        },
         createMenu(name) {
           const items = [];
           return {
@@ -285,7 +348,10 @@ export function createFakeGlobals(opts = {}) {
     },
     PropertiesService: {
       getScriptProperties: () => ({
-        getProperty: (k) => (Object.prototype.hasOwnProperty.call(props, k) ? props[k] : null),
+        getProperty(k) {
+          touch(guard, 'getProperty', false, { key: k });
+          return Object.prototype.hasOwnProperty.call(props, k) ? props[k] : null;
+        },
         setProperty: (k, v) => {
           touch(guard, 'setProperty', false, { key: k });
           props[k] = String(v);
@@ -296,6 +362,7 @@ export function createFakeGlobals(opts = {}) {
         },
       }),
     },
+    CacheService: { getScriptCache: () => cache },
     ScriptApp: {
       getProjectTriggers: () => triggers.slice(),
       deleteTrigger: (trigger) => triggers.splice(triggers.indexOf(trigger), 1),
@@ -314,11 +381,27 @@ export function createFakeGlobals(opts = {}) {
     },
     console: { error: (...a) => log.errors.push(a.join(' ')), log: (...a) => log.messages.push(a.join(' ')) },
     Utilities: {
-      getUuid: () => randomUUID(),
+      getUuid() { log.uuidCalls++; return randomUUID(); },
       DigestAlgorithm: { SHA_256: 'sha256' },
       Charset: { UTF_8: 'utf8' },
       computeDigest: (algorithm, text, charset) => createHash(algorithm).update(text, charset).digest(),
       base64EncodeWebSafe: (bytes) => Buffer.from(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
+      base64DecodeWebSafe: (value) => signedBytes(Buffer.from(value, 'base64url')),
+      newBlob(value) {
+        const bytes = Buffer.from(value);
+        return { getBytes: () => signedBytes(bytes), getDataAsString: (charset) => bytes.toString(charset) };
+      },
+      computeHmacSha256Signature(value, key) {
+        log.hmacCalls++;
+        return signedBytes(createHmac('sha256', Buffer.from(key)).update(Buffer.from(value)).digest());
+      },
+      formatDate(date, zone, pattern) {
+        if (pattern !== 'yyyy-MM-dd HH:mm') throw new Error('不支援的日期格式');
+        const parts = new Intl.DateTimeFormat('en', { timeZone: zone, year: 'numeric', month: '2-digit',
+          day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+        const fields = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+        return fields.year + '-' + fields.month + '-' + fields.day + ' ' + fields.hour + ':' + fields.minute;
+      },
     },
   };
   return { globals, log, state };
