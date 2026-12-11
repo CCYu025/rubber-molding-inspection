@@ -1,5 +1,15 @@
 // 假的 Google Apps Script 服務，供 Node 測試使用。不連任何網路。
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+
+function touch(guard, op, write = false, detail = {}) {
+  if (!guard) return;
+  guard.calls.push(op);
+  guard.events.push({ op, write, locked: guard.held, ...detail });
+  if (write && guard.enforce && !guard.held) {
+    guard.violations.push(op);
+    throw new Error('未持有鎖就呼叫 ' + op);
+  }
+}
 
 // 模擬真實 Sheet：格式不是純文字（'@'）時，看起來像數字／布林／日期的字串會被轉型
 export function coerce(v, fmt) {
@@ -22,17 +32,12 @@ export class FakeSheet {
     this.maxCols = 26;
     this.hidden = false;
     this.formatCalls = 0; // setNumberFormat 呼叫次數（Range 或 RangeList 各算 1 次）
-    this.guard = null; // 由 createFakeGlobals 設定：{held, enforce, violations, calls}
+    this.guard = null;
+    this.spreadsheet = null;
   }
   // 寫入類操作：記錄呼叫順序；寫入路徑（enforce）上未持有鎖就記為違規並丟錯
-  touch_(op, isWrite) {
-    const g = this.guard;
-    if (!g) return;
-    g.calls.push(op);
-    if (isWrite && g.enforce && !g.held) {
-      g.violations.push(op);
-      throw new Error('未持有鎖就呼叫 ' + op);
-    }
+  touch_(op, isWrite, detail = {}) {
+    touch(this.guard, op, isWrite, { spreadsheet: this.spreadsheet, sheet: this.name, ...detail });
   }
   getName() { return this.name; }
   getMaxRows() { return Math.max(this.maxRows, this.rows.length); }
@@ -71,24 +76,52 @@ export class FakeSheet {
     });
     return last;
   }
-  getDataRange() {
-    return { getValues: () => { this.touch_('read', false); return this.rows.slice(0, this.getLastRow()).map((r) => r.slice()); } };
+  getLastColumn() {
+    let last = 0;
+    for (const row of this.rows) {
+      for (let i = row.length - 1; i >= last; i--) {
+        const v = row[i];
+        if (v !== undefined && v !== null && v !== '') {
+          last = i + 1;
+          break;
+        }
+      }
+    }
+    return last;
   }
-  setFrozenRows(n) { this.frozenRows = n; }
-  appendRow() { throw new Error('後端不應使用 appendRow（會被 Sheet 自動轉型）'); }
+  getDataRange() {
+    return this.getRange(1, 1, Math.max(1, this.getLastRow()), Math.max(1, this.getLastColumn()));
+  }
+  setFrozenRows(n) { this.touch_('setFrozenRows', true); this.frozenRows = n; }
+  appendRow() {
+    this.touch_('appendRow', true);
+    throw new Error('後端不應使用 appendRow（會被 Sheet 自動轉型）');
+  }
+  clear() {
+    this.touch_('clear', true);
+    this.rows = [];
+    this.numberFormats = {};
+    this.cellFormats = {};
+  }
+  deleteRows(row, count) {
+    this.touch_('deleteRows', true);
+    this.rows.splice(row - 1, count);
+    this.maxRows -= count;
+  }
   getRangeList(a1s) {
     const sheet = this;
     return {
       setNumberFormat(fmt) {
-        sheet.touch_('setNumberFormat', true);
+        sheet.touch_('setNumberFormat', true, { a1s, format: fmt });
         sheet.formatCalls++;
         for (const a of a1s) {
-          const m = /^([A-Z])([0-9]+)$/.exec(a);
-          if (!m) throw new Error('不支援的 A1 標記：' + a);
+          const m = /^([A-Z])([0-9]+)(?::\1([0-9]+))?$/.exec(a);
+          if (!m) throw new Error('不支援的 A1 範圍：' + a);
           const c = m[1].charCodeAt(0) - 64;
-          const r = Number(m[2]);
           sheet.numberFormats[c] = fmt;
-          sheet.cellFormats[r + ',' + c] = fmt;
+          for (let r = Number(m[2]); r <= Number(m[3] || m[2]); r++) {
+            sheet.cellFormats[r + ',' + c] = fmt;
+          }
         }
       },
       // 3.6 期：RangeList.setValue（每格設同一個值）。sheet.rangeListWrites 記錄每次呼叫的格數
@@ -110,9 +143,22 @@ export class FakeSheet {
   }
   getRange(r, c, nr = 1, nc = 1) {
     const sheet = this;
+    const range = [r, c, nr, nc];
+    const setValues = (vals, op) => {
+      sheet.touch_(op, true, { range });
+      sheet.writes++;
+      if (r + nr - 1 > sheet.getMaxRows() || c + nc - 1 > sheet.getMaxColumns()) {
+        throw new Error(op + ' 超出工作表範圍');
+      }
+      if (vals.length !== nr || vals.some((row) => row.length !== nc)) throw new Error(op + ' 資料尺寸不符');
+      for (let i = 0; i < nr; i++) {
+        while (sheet.rows.length < r + i) sheet.rows.push([]);
+        for (let j = 0; j < nc; j++) sheet.rows[r - 1 + i][c - 1 + j] = coerce(vals[i][j], sheet.cellFormats[(r + i) + ',' + (c + j)]);
+      }
+    };
     return {
       getValues() {
-        sheet.touch_('read', false);
+        sheet.touch_('read', false, { range });
         const out = [];
         for (let i = 0; i < nr; i++) {
           const row = sheet.rows[r - 1 + i] || [];
@@ -123,38 +169,50 @@ export class FakeSheet {
         return out;
       },
       setNumberFormat(fmt) {
-        sheet.touch_('setNumberFormat', true);
+        sheet.touch_('setNumberFormat', true, { range, format: fmt });
         sheet.formatCalls++;
         for (let j = 0; j < nc; j++) {
           sheet.numberFormats[c + j] = fmt;
           for (let i = 0; i < nr; i++) sheet.cellFormats[(r + i) + ',' + (c + j)] = fmt;
         }
       },
-      setValues(vals) {
-        sheet.touch_('setValues', true);
-        sheet.writes++;
-        if (r + nr - 1 > sheet.getMaxRows()) throw new Error('setValues 超出工作表範圍');
-        for (let i = 0; i < nr; i++) {
-          while (sheet.rows.length < r + i) sheet.rows.push([]);
-          for (let j = 0; j < nc; j++) sheet.rows[r - 1 + i][c - 1 + j] = coerce(vals[i][j], sheet.cellFormats[(r + i) + ',' + (c + j)]);
-        }
-      },
+      setValue(v) { setValues(Array.from({ length: nr }, () => Array(nc).fill(v)), 'setValue'); },
+      setValues(vals) { setValues(vals, 'setValues'); },
     };
   }
 }
 
 export class FakeSpreadsheet {
-  constructor(sheets = []) { this.sheets = sheets; this.guard = null; }
-  setGuard(g) { this.guard = g; this.sheets.forEach((s) => { s.guard = g; }); }
-  getSheetByName(name) { return this.sheets.find((s) => s.name === name) || null; }
+  constructor(sheets = [], id = randomUUID(), timeZone = 'Asia/Taipei') {
+    this.sheets = sheets;
+    this.id = id;
+    this.guard = null;
+    this.timeZone = timeZone;
+  }
+  getId() { return this.id; }
+  getSpreadsheetTimeZone() {
+    touch(this.guard, 'getSpreadsheetTimeZone', false, { spreadsheet: this });
+    return this.timeZone;
+  }
+  setSpreadsheetTimeZone(timeZone) {
+    touch(this.guard, 'setSpreadsheetTimeZone', true, { spreadsheet: this, timeZone });
+    this.timeZone = timeZone;
+  }
+  attach_(sheet) {
+    sheet.guard = this.guard;
+    sheet.spreadsheet = this;
+    return sheet;
+  }
+  setGuard(g) { this.guard = g; this.getSheets(); }
+  getSheets() { return this.sheets.map((s) => this.attach_(s)); }
+  getSheetByName(name) {
+    const sheet = this.sheets.find((s) => s.name === name);
+    return sheet ? this.attach_(sheet) : null;
+  }
   insertSheet(name) {
     if (this.getSheetByName(name)) throw new Error('分頁已存在：' + name);
-    if (this.guard && this.guard.enforce && !this.guard.held) {
-      this.guard.violations.push('insertSheet');
-      throw new Error('未持有鎖就呼叫 insertSheet');
-    }
-    const s = new FakeSheet(name);
-    s.guard = this.guard;
+    touch(this.guard, 'insertSheet', true, { spreadsheet: this, sheet: name });
+    const s = this.attach_(new FakeSheet(name));
     this.sheets.push(s);
     return s;
   }
@@ -165,22 +223,29 @@ export class FakeSpreadsheet {
  * opts: { active: FakeSpreadsheet, byId: {id: FakeSpreadsheet}, props: {}, lockFails: boolean }
  */
 export function createFakeGlobals(opts = {}) {
-  const guard = { held: false, enforce: false, violations: [], calls: [] };
-  const log = { lockAcquired: 0, lockReleased: 0, openById: [], errors: [], guard };
+  const guard = { held: false, enforce: false, violations: [], calls: [], events: [] };
+  const log = { lockAcquired: 0, lockReleased: 0, openById: [], errors: [], messages: [], alerts: [], menus: [], guard };
   if (opts.active) opts.active.setGuard(guard);
   Object.values(opts.byId || {}).forEach((s) => s.setGuard(guard));
   const props = opts.props || {};
   const state = { lockFails: !!opts.lockFails };
+  const triggers = [];
   const globals = {
     SpreadsheetApp: {
       flush: () => {
-        guard.calls.push('flush');
-        if (guard.enforce && !guard.held) {
-          guard.violations.push('flush');
-          throw new Error('未持有鎖就呼叫 flush');
-        }
+        touch(guard, 'flush', true);
       },
       getActiveSpreadsheet: () => opts.active,
+      getUi: () => ({
+        alert: (message) => log.alerts.push(message),
+        createMenu(name) {
+          const items = [];
+          return {
+            addItem(label, handler) { items.push({ label, handler }); return this; },
+            addToUi() { log.menus.push({ name, items }); },
+          };
+        },
+      }),
       openById: (id) => {
         log.openById.push(id);
         const s = (opts.byId || {})[id];
@@ -191,12 +256,19 @@ export function createFakeGlobals(opts = {}) {
     LockService: {
       getScriptLock: () => ({
         waitLock() {
-          guard.calls.push('waitLock');
-          if (state.lockFails) throw new Error('Lock timeout');
+          touch(guard, 'waitLock');
+          if (state.lockFails || guard.held) throw new Error('Lock timeout');
           guard.held = true;
           log.lockAcquired++;
         },
-        releaseLock() { guard.calls.push('releaseLock'); guard.held = false; log.lockReleased++; },
+        tryLock(ms) {
+          touch(guard, 'tryLock', false, { ms });
+          if (state.lockFails || guard.held) return false;
+          guard.held = true;
+          log.lockAcquired++;
+          return true;
+        },
+        releaseLock() { touch(guard, 'releaseLock'); guard.held = false; log.lockReleased++; },
       }),
     },
     ContentService: {
@@ -214,10 +286,40 @@ export function createFakeGlobals(opts = {}) {
     PropertiesService: {
       getScriptProperties: () => ({
         getProperty: (k) => (Object.prototype.hasOwnProperty.call(props, k) ? props[k] : null),
+        setProperty: (k, v) => {
+          touch(guard, 'setProperty', false, { key: k });
+          props[k] = String(v);
+        },
+        setProperties: (values) => {
+          touch(guard, 'setProperties', false, { keys: Object.keys(values) });
+          for (const [k, v] of Object.entries(values)) props[k] = String(v);
+        },
       }),
     },
-    console: { error: (...a) => log.errors.push(a.join(' ')), log() {} },
-    Utilities: { getUuid: () => randomUUID() },
+    ScriptApp: {
+      getProjectTriggers: () => triggers.slice(),
+      deleteTrigger: (trigger) => triggers.splice(triggers.indexOf(trigger), 1),
+      newTrigger(handler) {
+        const trigger = { handler, getHandlerFunction: () => handler };
+        return {
+          timeBased() { trigger.event = 'time'; return this; },
+          everyMinutes(n) { trigger.minutes = n; return this; },
+          everyDays(n) { trigger.days = n; return this; },
+          atHour(n) { trigger.hour = n; return this; },
+          forSpreadsheet(sheet) { trigger.spreadsheet = sheet; return this; },
+          onChange() { trigger.event = 'change'; return this; },
+          create() { triggers.push(trigger); return trigger; },
+        };
+      },
+    },
+    console: { error: (...a) => log.errors.push(a.join(' ')), log: (...a) => log.messages.push(a.join(' ')) },
+    Utilities: {
+      getUuid: () => randomUUID(),
+      DigestAlgorithm: { SHA_256: 'sha256' },
+      Charset: { UTF_8: 'utf8' },
+      computeDigest: (algorithm, text, charset) => createHash(algorithm).update(text, charset).digest(),
+      base64EncodeWebSafe: (bytes) => Buffer.from(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_'),
+    },
   };
   return { globals, log, state };
 }

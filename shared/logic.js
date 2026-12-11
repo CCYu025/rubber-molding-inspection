@@ -1539,6 +1539,27 @@
     return { ok: bad.length === 0, bad: bad };
   }
 
+  // 4.0 期：records、machines 含標題，corrections 只有資料列。
+  function copySignatureInput(records, machines, corrections) {
+    var lastId = records.length > 1 ? records[records.length - 1][COL.recordId] : '';
+    var statuses = corrections.map(function (row) { return cellStr(row[CORR.status]).trim(); });
+    return JSON.stringify([records.length - 1, lastId, machines, statuses]);
+  }
+
+  function hasRunningCorrection(corrections) {
+    return corrections.some(function (row) {
+      return cellStr(row[CORR.status]).trim() === CORR_RUNNING;
+    });
+  }
+
+  // 用空字串補足舊資料的範圍，並保留公式樣式的文字。數值與日期保留原型別。
+  function copyWriteRows(rows, height, width) {
+    return Array.from({ length: height }, function (_, i) {
+      var row = rows[i] || [];
+      return Array.from({ length: width }, function (_, j) { return escapeCell(blank(row[j])); });
+    });
+  }
+
   return {
     recentProducts: recentProducts,
     naturalCompare: naturalCompare,
@@ -1557,6 +1578,7 @@
     COL: COL,
     TEXT_COLUMN_NAMES: TEXT_COLUMN_NAMES,
     textColumns: textColumns,
+    escapeCell: escapeCell,
     sameHeaders: sameHeaders,
     MIN_GT_MAX_MESSAGE: MIN_GT_MAX_MESSAGE,
     SPEC_MAX_UPPER: SPEC_MAX_UPPER,
@@ -1618,6 +1640,9 @@
     blockingCorrection: blockingCorrection,
     planRewrite: planRewrite,
     verifyRewrite: verifyRewrite,
-    verifyRowIds: verifyRowIds
+    verifyRowIds: verifyRowIds,
+    copySignatureInput: copySignatureInput,
+    hasRunningCorrection: hasRunningCorrection,
+    copyWriteRows: copyWriteRows
   };
 });

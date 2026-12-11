@@ -1,4 +1,4 @@
-// 在隔離的 vm 環境載入 gas/Logic.gs 與 gas/Code.gs，模擬 Apps Script 全域。
+// 在隔離的 vm 環境載入 GAS 程式，模擬 Apps Script 全域。
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -27,6 +27,7 @@ export function loadGas(globals) {
   const ctx = vm.createContext({ ...globals });
   vm.runInContext(readFileSync(resolve(gasDir, 'Logic.gs'), 'utf8'), ctx, { filename: 'Logic.gs' });
   vm.runInContext(readFileSync(resolve(gasDir, 'Code.gs'), 'utf8'), ctx, { filename: 'Code.gs' });
+  vm.runInContext(readFileSync(resolve(gasDir, 'Sync.gs'), 'utf8'), ctx, { filename: 'Sync.gs' });
   return ctx;
 }
 
