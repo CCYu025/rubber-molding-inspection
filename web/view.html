@@ -7,11 +7,16 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>查閱檢查紀錄</title>
-<link rel="stylesheet" href="style.css?v=de113b8f80">
+<link rel="stylesheet" href="style.css?v=52edb85816">
 </head>
 <body>
-<header class="hdr">
-  <div class="hdr-main"><h1 class="view-title">查閱檢查紀錄</h1></div>
+<header class="nav">
+  <div class="nav-main">
+    <button type="button" class="nav-back" id="view-nav-back"></button>
+    <h1 class="nav-title" id="view-nav-title"></h1>
+    <div class="nav-id"></div>
+  </div>
+  <div class="nav-offline" id="view-offline" role="status" hidden>離線・需要連線才能查閱</div>
 </header>
 <main class="wrap view-wrap">
   <section class="sec" id="view-closed" hidden>
@@ -24,23 +29,28 @@
       <label class="lbl" for="view-password">查閱密碼</label>
       <input class="ctl" id="view-password" name="password" type="password" autocomplete="current-password" required>
     </div>
-    <label class="view-check"><input type="checkbox" id="view-remember">記住這台裝置（7 天）</label>
+    <button class="chk" type="button" role="checkbox" aria-checked="false" id="view-remember">
+      <span class="chk-box" aria-hidden="true"></span>記住這台裝置（7 天）
+    </button>
     <p class="form-err" id="view-login-error" role="alert" hidden></p>
-    <button class="btn btn-login" type="submit" id="view-login-submit">進入查閱</button>
-    <button class="btn view-secondary" type="button" id="view-login-retry" hidden>重試</button>
+    <button class="btn btn-primary" type="submit" id="view-login-submit">進入查閱</button>
+    <button class="btn btn-sm" type="button" id="view-login-retry" hidden>重試</button>
   </form>
 
   <section id="view-list" hidden>
-    <section class="sec">
-      <div class="view-status" role="status">
-        <p id="view-sync"></p>
-        <p id="view-count"></p>
+    <section class="sec" aria-labelledby="view-filter-title">
+      <h2 class="sec-title" id="view-filter-title">篩選</h2>
+      <div class="recent">
+        <div class="view-meta" id="view-meta" role="status" hidden>
+          <span id="view-sync"></span><span aria-hidden="true">・</span>
+          <span id="view-count"></span>
+        </div>
+        <div class="view-status">
+          <p class="recent-title view-summary" id="view-summary"></p>
+          <button class="btn btn-sm" type="button" id="view-clear">清除條件</button>
+        </div>
       </div>
-      <p class="view-stale" id="view-stale" role="status" hidden>資料超過 1 小時沒有更新，可能不是最新</p>
-      <div class="view-status view-filter-status">
-        <p class="view-summary" id="view-summary"></p>
-        <button class="btn view-secondary" type="button" id="view-clear">清除條件</button>
-      </div>
+      <p class="notice-warn" id="view-stale" role="status" hidden>資料超過 1 小時沒有更新，可能不是最新</p>
       <form id="view-filters">
         <div class="view-selects">
           <div>
@@ -61,32 +71,38 @@
             <select class="ctl" id="view-category"><option value="">全部</option></select>
           </div>
         </div>
-        <label class="view-check"><input type="checkbox" id="view-ng">只看 NG</label>
+        <button class="chk" type="button" role="checkbox" aria-checked="false" id="view-ng">
+          <span class="chk-box" aria-hidden="true"></span>只看 NG
+        </button>
         <label class="lbl" for="view-query">模號或品名</label>
         <div class="view-search">
           <input class="ctl" id="view-query" type="search" maxlength="50" enterkeyhint="search">
-          <button class="btn view-secondary" type="submit">搜尋</button>
+          <button class="btn btn-sm" type="submit">搜尋</button>
         </div>
       </form>
     </section>
-    <p class="view-feedback" id="view-refresh" role="status" hidden>資料剛更新，已重新整理</p>
-    <div id="view-rows"></div>
-    <p class="view-feedback" id="view-list-status" role="status" hidden></p>
-    <button class="btn view-secondary" type="button" id="view-list-retry" hidden>重試</button>
-    <button class="btn" type="button" id="view-more" hidden>載入更多</button>
-    <button class="btn view-secondary view-logout" type="button" id="view-logout">登出這台裝置</button>
+    <div class="toast no-bar" id="view-refresh" role="status" hidden>
+      <span class="toast-text">資料剛更新，已重新整理</span>
+    </div>
+    <ul class="mgr-list" id="view-rows" hidden></ul>
+    <p class="mgr-status view-feedback" id="view-list-status" role="status" hidden></p>
+    <button class="btn btn-sm" type="button" id="view-list-retry" hidden>重試</button>
+    <button class="btn btn-sm" type="button" id="view-more" hidden>載入更多</button>
+    <button class="btn btn-sm" type="button" id="view-logout">登出這台裝置</button>
   </section>
 
   <section id="view-detail" hidden>
-    <button class="btn view-secondary view-back" type="button" id="view-back">‹ 回列表</button>
-    <p class="view-feedback" id="view-detail-status" role="status" hidden></p>
-    <button class="btn view-secondary" type="button" id="view-detail-retry" hidden>重試</button>
-    <dl class="sec view-fields" id="view-fields" hidden></dl>
+    <p class="mgr-status view-feedback" id="view-detail-status" role="status" hidden></p>
+    <button class="btn btn-sm" type="button" id="view-detail-retry" hidden>重試</button>
+    <section class="sec view-detail" id="view-detail-content" hidden>
+      <table class="summary" aria-label="檢查紀錄"><tbody id="view-detail-rows"></tbody></table>
+      <div id="view-detail-footer"></div>
+    </section>
   </section>
 </main>
 <script src="config.js?v=822a4af2a1"></script>
 <script src="logic.js?v=28c615c76c"></script>
-<script src="view-core.js?v=99df7cbd1a"></script>
-<script src="view.js?v=bdf3b314c9"></script>
+<script src="view-core.js?v=d7c9cef882"></script>
+<script src="view.js?v=778c70a848"></script>
 </body>
 </html>

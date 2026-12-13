@@ -18,6 +18,12 @@
     ['厚度最小值', '厚度下限', true], ['厚度最大值', '厚度上限', false],
     ['防爆膜最小值', '防爆膜下限', true], ['防爆膜最大值', '防爆膜上限', false]
   ];
+  const VIEW_NAV_TABLE = {
+    closed: { title: '查閱紀錄', backText: '‹ 回選人員', target: 'index' },
+    login: { title: '查閱紀錄', backText: '‹ 回選人員', target: 'index' },
+    list: { title: '查閱紀錄', backText: '‹ 回選人員', target: 'index' },
+    detail: { title: (row) => formatTime(row['伺服器時間']), backText: '‹ 清單', target: 'list' }
+  };
 
   function isBlank(value) {
     return value == null || (typeof value === 'string' && value.trim() === '');
@@ -126,5 +132,5 @@
     return result;
   }
 
-  return { isBlank, outOfSpec, formatTime, dateRange, searchText, listRequest, isTokenCurrent, loadToken, clearToken, saveToken, retryMinutes, requestWithAuth };
+  return { VIEW_NAV_TABLE, isBlank, outOfSpec, formatTime, dateRange, searchText, listRequest, isTokenCurrent, loadToken, clearToken, saveToken, retryMinutes, requestWithAuth };
 });

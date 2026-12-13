@@ -1,26 +1,24 @@
-/* 查閱頁的登入、列表與詳細畫面。 */
+/* 查閱頁的登入、清單與明細畫面。 */
 (function () {
   'use strict';
 
   const Core = window.ViewerCore;
-  const { CATEGORIES, RECORD_HEADERS } = window.InspectionLogic;
+  const { CATEGORIES, RECORD_HEADERS, normalizeMachine } = window.InspectionLogic;
   const config = window.APP_CONFIG || {};
   const $ = (id) => document.getElementById('view-' + id);
   const NETWORK_ERROR = '連不上，請確認網路後再試';
   const FORMAT_ERROR = '資料格式不正確，請稍後再試';
   const DETAIL_FOOTER = ['紀錄ID', '用戶端時間'];
   const TIME_FIELDS = ['伺服器時間', '規格時間戳記', '用戶端時間'];
-  const CARD_FIELDS = ['伺服器時間', '機台', '檢驗類別', '模號', '品名', '檢查人員'];
-
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-  if (!config.viewerUrl) {
-    $('closed').hidden = false;
-    return;
-  }
+  const FROM_INDEX = 'viewFromIndex';
+  const BACK_GUARD_MS = 600;
+  const REFRESH_TOAST_MS = 4000;
 
   const local = storage('localStorage');
   const session = storage('sessionStorage');
-  let pass = Core.loadToken(local, session);
+  let pass;
+  let navigation;
+  let backGuardUntil = 0;
   let loginBusy = false;
   let throttleUntil = 0;
   let throttleTimer;
@@ -32,6 +30,7 @@
   let rowCount = 0;
   let lastPageEmpty = false;
   let searchTimer;
+  let refreshTimer;
   let composing = false;
   let committedQuery = '';
   let detail;
@@ -54,8 +53,58 @@
     $(id).hidden = !text;
   }
 
-  function show(screen) {
-    for (const id of ['login', 'list', 'detail']) $(id).hidden = id !== screen;
+  function status(id, text, error = false) {
+    $(id).className = (error ? 'form-err' : 'mgr-status') + ' view-feedback';
+    message(id, text);
+  }
+
+  function setNavigation(screen, row) {
+    navigation = Core.VIEW_NAV_TABLE[screen];
+    $('nav-title').textContent = typeof navigation.title === 'function' ? navigation.title(row) : navigation.title;
+    $('nav-title').className = screen === 'detail' ? 'nav-title mono' : 'nav-title';
+    $('nav-back').textContent = navigation.backText;
+  }
+
+  function show(screen, row) {
+    for (const id of ['closed', 'login', 'list', 'detail']) $(id).hidden = id !== screen;
+    setNavigation(screen, row);
+  }
+
+  function updateOffline() {
+    $('offline').hidden = navigator.onLine !== false;
+  }
+
+  function rememberEntry() {
+    try {
+      if (session?.getItem(FROM_INDEX) === '1') {
+        const state = { fromIndex: true };
+        if (history.state?.view === 'detail') state.view = 'detail';
+        history.replaceState(state, '');
+        session.removeItem(FROM_INDEX);
+      }
+    } catch { /* 儲存空間可能停用，仍可依機台返回。 */ }
+  }
+
+  function onBack() {
+    const now = Date.now();
+    if (loginBusy || leavingDetail || now < backGuardUntil) return;
+    backGuardUntil = now + BACK_GUARD_MS;
+    if (navigation.target === 'list') {
+      leaveDetail();
+    } else if (history.state?.fromIndex) {
+      history.back();
+    } else {
+      const machine = normalizeMachine(new URLSearchParams(location.search).get('m'));
+      location.replace(machine ? 'index.html?m=' + encodeURIComponent(machine) : 'index.html');
+    }
+  }
+
+  function isChecked(id) {
+    return $(id).getAttribute('aria-checked') === 'true';
+  }
+
+  function setChecked(id, checked) {
+    $(id).setAttribute('aria-checked', String(checked));
   }
 
   async function send(body) {
@@ -102,15 +151,19 @@
     listBody = null;
     listRetry = null;
     $('rows').replaceChildren();
-    $('fields').replaceChildren();
+    $('rows').hidden = true;
+    $('detail-rows').replaceChildren();
+    $('detail-footer').replaceChildren();
+    hideRefresh();
     $('sync').textContent = '';
     $('count').textContent = '';
+    $('meta').hidden = true;
     $('stale').hidden = true;
     options($('machine'), []);
     $('query').value = '';
     committedQuery = '';
     $('password').value = '';
-    $('remember').checked = false;
+    setChecked('remember', false);
     $('login-retry').hidden = true;
     message('login-error', notice);
     if (history.state?.view === 'detail') leaveDetail();
@@ -121,6 +174,7 @@
   function updateThrottle() {
     const remaining = throttleUntil - Date.now();
     const throttled = remaining > 0;
+    $('nav-back').disabled = loginBusy;
     $('login-submit').disabled = loginBusy || throttled;
     if (throttled) {
       const minutes = Core.retryMinutes(remaining / 1000);
@@ -135,7 +189,7 @@
   async function login(event) {
     event?.preventDefault();
     if (loginBusy || Date.now() < throttleUntil || !$('login').reportValidity()) return;
-    const remember = $('remember').checked;
+    const remember = isChecked('remember');
     loginBusy = true;
     updateThrottle();
     $('login-retry').hidden = true;
@@ -145,7 +199,6 @@
     if (result?.ok) {
       Core.saveToken(local, session, result, remember);
       pass = { token: result.token, expiresAt: result.expiresAt };
-      history.replaceState(null, '');
       show('list');
       resetFilters();
     } else if (result?.retryAfterSec > 0) {
@@ -173,7 +226,7 @@
     if (!composing) committedQuery = $('query').value;
     return {
       days: $('date').value, machine: $('machine').value, category: $('category').value,
-      ngOnly: $('ng').checked, q: Core.searchText(committedQuery)
+      ngOnly: isChecked('ng'), q: Core.searchText(committedQuery)
     };
   }
 
@@ -181,7 +234,7 @@
     $('date').value = '7';
     $('machine').value = '';
     $('category').value = '';
-    $('ng').checked = false;
+    setChecked('ng', false);
     $('query').value = '';
     committedQuery = '';
     composing = false;
@@ -194,12 +247,17 @@
     $('more').disabled = busy;
     $('more').textContent = lastPageEmpty ? '繼續找' : '載入更多';
     $('list-retry').hidden = !listRetry || busy;
-    if (busy) message('list-status', '讀取中');
+    if (busy) status('list-status', '讀取中');
   }
 
   function cancelSearch() {
     clearTimeout(searchTimer);
     searchTimer = undefined;
+  }
+
+  function hideRefresh() {
+    clearTimeout(refreshTimer);
+    $('refresh').hidden = true;
   }
 
   function queueSearch() {
@@ -218,7 +276,7 @@
     if (criteria.ngOnly) summary.push('只看 NG');
     if (criteria.q) summary.push(criteria.q);
     $('summary').textContent = summary.join('・');
-    $('refresh').hidden = true;
+    hideRefresh();
     listBody = Core.listRequest(pass.token, criteria, null);
     return loadList(null);
   }
@@ -226,6 +284,7 @@
   function renderMeta(meta) {
     $('sync').textContent = '資料更新：' + Core.formatTime(meta.lastSync);
     $('count').textContent = `共 ${meta.count} 筆`;
+    $('meta').hidden = false;
     $('stale').hidden = meta.stale !== true;
     options($('machine'), meta.machines);
   }
@@ -256,6 +315,7 @@
       rowCount = 0;
       lastPageEmpty = false;
       $('rows').replaceChildren();
+      $('rows').hidden = true;
     }
     listRetry = null;
     setListBusy(true);
@@ -263,27 +323,32 @@
       const { current, result } = await authorized(body, isCurrent);
       if (!current) return;
       if (!result?.ok) {
-        message('list-status', result ? result.error : NETWORK_ERROR);
+        status('list-status', result ? result.error : NETWORK_ERROR, true);
         if (!result) listRetry = retry;
         return;
       }
       if (!validListPage(result)) throw new TypeError(FORMAT_ERROR);
       if (result.reset === true && cursor !== null) return loadList(null, true);
 
-      const cards = result.rows.map(card);
+      const rows = result.rows.map(listRow);
       renderMeta(result.meta);
-      $('rows').append(...cards);
-      rowCount += cards.length;
+      $('rows').append(...rows);
+      rowCount += rows.length;
+      $('rows').hidden = rowCount === 0;
       nextCursor = result.nextCursor;
-      lastPageEmpty = cards.length === 0;
-      let status = '';
-      if (lastPageEmpty && nextCursor !== null) status = '這段期間沒找到，繼續往前找';
-      else if (!rowCount && nextCursor === null) status = '沒有符合條件的紀錄';
-      message('list-status', status);
-      if (refreshed) $('refresh').hidden = false;
+      lastPageEmpty = rows.length === 0;
+      let text = '';
+      if (lastPageEmpty && nextCursor !== null) text = '這段期間沒找到，繼續往前找';
+      else if (!rowCount && nextCursor === null) text = '沒有符合條件的紀錄';
+      status('list-status', text);
+      if (refreshed) {
+        hideRefresh();
+        $('refresh').hidden = false;
+        refreshTimer = setTimeout(hideRefresh, REFRESH_TOAST_MS);
+      }
     } catch {
       if (isCurrent()) {
-        message('list-status', FORMAT_ERROR);
+        status('list-status', FORMAT_ERROR, true);
         listRetry = retry;
       }
     } finally {
@@ -296,42 +361,59 @@
     return Core.isBlank(value) ? '—' : String(value);
   }
 
-  function card(row) {
-    const button = el('button', 'sec view-card');
+  function listRow(row) {
+    const item = el('li');
+    const button = el('button', 'mgr-row');
     button.type = 'button';
-    const summary = el('span', 'view-card-summary');
-    for (const field of CARD_FIELDS) {
-      const value = displayValue(field, row[field]);
-      summary.append(el('span', '', field === '伺服器時間' ? value : `${field} ${value}`));
+    const labels = el('span', 'view-row');
+    const headline = el('strong', 'mono', displayValue('伺服器時間', row['伺服器時間']));
+    for (const field of ['機台', '模號']) {
+      headline.append(el('span', '', `・${field} ${displayValue(field, row[field])}`));
     }
-    const marks = el('span', 'view-marks');
-    marks.append(el('span', row['判定'] === 'NG' ? 'view-mark view-mark-ng' : 'view-mark', '判定 ' + displayValue('判定', row['判定'])));
-    if (Core.outOfSpec(row).length) marks.append(el('span', 'view-mark', '超出規格'));
-    button.append(summary, marks);
+    const meta = el('span', 'view-row-meta');
+    for (const field of ['品名', '檢驗類別', '檢查人員']) {
+      meta.append(el('span', '', `${field} ${displayValue(field, row[field])}`));
+    }
+    meta.append(el('span', row['判定'] === 'NG' ? 'mark mark-ng' : '', '判定 ' + displayValue('判定', row['判定'])));
+    if (Core.outOfSpec(row).length) meta.append(el('span', 'mark mark-warn', '超出規格'));
+    labels.append(headline, meta);
+    const chevron = el('span', 'mgr-chev', '›');
+    chevron.setAttribute('aria-hidden', 'true');
+    button.append(labels, chevron);
     button.addEventListener('click', () => {
       detail = { row, button, scrollY: window.scrollY };
-      history.pushState({ view: 'detail' }, '');
+      const state = { view: 'detail' };
+      if (history.state?.fromIndex) state.fromIndex = true;
+      history.pushState(state, '');
       showDetail();
     });
-    return button;
+    item.append(button);
+    return item;
   }
 
   function renderDetail(row) {
-    const fields = $('fields');
-    fields.replaceChildren();
+    const rows = $('detail-rows');
+    const footer = $('detail-footer');
+    rows.replaceChildren();
+    footer.replaceChildren();
     const flags = Core.outOfSpec(row);
     const membranes = RECORD_HEADERS.filter((field) => field.startsWith('防爆膜'));
     const hasMembrane = membranes.some((field) => !Core.isBlank(row[field]));
-    const headers = RECORD_HEADERS.filter((field) => !DETAIL_FOOTER.includes(field)).concat(DETAIL_FOOTER);
-    for (const field of headers) {
+    for (const field of RECORD_HEADERS) {
       if (!hasMembrane && membranes.includes(field)) continue;
-      const item = el('div', DETAIL_FOOTER.includes(field) ? 'view-field view-field-foot' : 'view-field');
-      const value = el('dd', '', displayValue(field, row[field]));
-      if (flags.includes(field)) value.append(el('span', 'view-mark', '超出規格'));
-      item.append(el('dt', '', field), value);
-      fields.append(item);
+      if (DETAIL_FOOTER.includes(field)) continue;
+      const label = el('th', '', field);
+      label.scope = 'row';
+      const value = el('td', field === '判定' && row[field] === 'NG' ? 'ng' : '', displayValue(field, row[field]));
+      if (flags.includes(field)) value.append(el('span', 'mark mark-warn', '超出規格'));
+      const line = el('tr');
+      line.append(label, value);
+      rows.append(line);
     }
-    fields.hidden = false;
+    for (const field of DETAIL_FOOTER) {
+      footer.append(el('p', 'hint', `${field}：${displayValue(field, row[field])}`));
+    }
+    $('detail-content').hidden = false;
   }
 
   async function showDetail(forceReload = false) {
@@ -339,33 +421,33 @@
     const selected = detail;
     const sequence = ++detailSequence;
     const isCurrent = () => detail === selected && sequence === detailSequence && !$('detail').hidden && !leavingDetail;
-    show('detail');
-    $('back').disabled = false;
-    $('back').focus({ preventScroll: true });
+    show('detail', selected.row);
+    $('nav-back').focus({ preventScroll: true });
     window.scrollTo(0, 0);
     $('detail-retry').hidden = true;
-    $('fields').hidden = true;
+    $('detail-content').hidden = true;
     try {
       if (!forceReload && hasDetailFields(selected.row)) {
         renderDetail(selected.row);
       } else {
-        message('detail-status', '讀取中');
+        status('detail-status', '讀取中');
         const body = { action: 'detail', token: pass.token, recordId: selected.row['紀錄ID'] };
         const { current, result } = await authorized(body, isCurrent);
         if (!current) return;
         if (!result?.ok) {
-          message('detail-status', result ? result.error : NETWORK_ERROR);
+          status('detail-status', result ? result.error : NETWORK_ERROR, true);
           $('detail-retry').hidden = !!result;
           return;
         }
         if (!hasDetailFields(result.row)) throw new TypeError(FORMAT_ERROR);
         renderDetail(result.row);
         selected.row = result.row;
+        setNavigation('detail', result.row);
       }
-      message('detail-status', '');
+      status('detail-status', '');
     } catch {
       if (isCurrent()) {
-        message('detail-status', FORMAT_ERROR);
+        status('detail-status', FORMAT_ERROR, true);
         $('detail-retry').hidden = false;
       }
     }
@@ -374,10 +456,15 @@
   function leaveDetail() {
     if (leavingDetail) return;
     leavingDetail = true;
-    $('back').disabled = true;
     history.back();
   }
 
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  rememberEntry();
+  $('nav-back').addEventListener('click', onBack);
+  window.addEventListener('online', updateOffline);
+  window.addEventListener('offline', updateOffline);
+  updateOffline();
   window.addEventListener('popstate', (event) => {
     leavingDetail = false;
     if (event.state?.view === 'detail') {
@@ -390,17 +477,28 @@
     }
   });
 
+  if (!config.viewerUrl) {
+    show('closed');
+    if (history.state?.view === 'detail') leaveDetail();
+    return;
+  }
+  pass = Core.loadToken(local, session);
+
   $('login').addEventListener('submit', login);
   $('login-retry').addEventListener('click', login);
   $('logout').addEventListener('click', () => logout());
-  $('back').addEventListener('click', leaveDetail);
+  $('remember').addEventListener('click', () => setChecked('remember', !isChecked('remember')));
+  $('ng').addEventListener('click', () => {
+    setChecked('ng', !isChecked('ng'));
+    startList();
+  });
   $('detail-retry').addEventListener('click', () => showDetail(true));
   $('clear').addEventListener('click', resetFilters);
   $('list-retry').addEventListener('click', () => listRetry?.());
   $('more').addEventListener('click', () => {
     if (!listBusy && nextCursor !== null) loadList(nextCursor);
   });
-  for (const id of ['date', 'machine', 'category', 'ng']) $(id).addEventListener('change', startList);
+  for (const id of ['date', 'machine', 'category']) $(id).addEventListener('change', startList);
   $('filters').addEventListener('submit', (event) => {
     event.preventDefault();
     committedQuery = $('query').value;
@@ -410,7 +508,7 @@
     composing = true;
     if (searchTimer !== undefined) {
       cancelSearch();
-      message('list-status', '');
+      status('list-status', '');
       setListBusy(false);
     }
   });

@@ -1267,7 +1267,10 @@
 
   function showLogin() {
     var e = $('view-entry');
-    if (e) e.hidden = !cfg.viewerUrl;
+    if (e) {
+      e.href = S.machine ? 'view.html?m=' + encodeURIComponent(S.machine) : 'view.html';
+      e.hidden = !cfg.viewerUrl;
+    }
     var rec = Core.loadInspectorRecord(store);
     // 預設：切換前的這位；否則上次的人員（要在名單內）
     var preset = S.session.inspector !== '' ? S.session.inspector : rec.name;
@@ -1298,6 +1301,11 @@
   }
 
   function bindLogin() {
+    var entry = $('view-entry');
+    if (entry) entry.addEventListener('click', function (event) {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      try { window.sessionStorage.setItem('viewFromIndex', '1'); } catch (e) { /* 查閱頁仍可依機台返回 */ }
+    });
     $('l-inspector').addEventListener('change', function () {
       $('l-err').hidden = true;
       $('l-inspector').closest('.field').classList.remove('has-error');
