@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#3A3E43">
 <title>橡膠成型檢查紀錄表</title>
-<link rel="stylesheet" href="style.css?v=de113b8f80">
+<link rel="stylesheet" href="style.css?v=d45f0f6adf">
 </head>
 <body>
 <header id="hdr" class="hdr" hidden>
@@ -73,8 +73,8 @@
         <p class="hint" id="l-last" hidden></p>
         <p class="err" id="l-err" role="alert" hidden></p>
       </div>
-      <button type="button" class="btn btn-login" id="btn-login">進入填寫</button>
-      <a class="view-entry" id="view-entry" href="view.html" hidden>查閱紀錄</a>
+      <button type="button" class="btn btn-primary" id="btn-login">進入填寫</button>
+      <a class="btn btn-sm view-entry" id="view-entry" href="view.html" hidden>查閱紀錄</a>
     </section>
   </section>
 
@@ -360,7 +360,7 @@
     <div id="mgr-detail-view" hidden>
       <p class="mgr-banner" id="md-banner" role="status" hidden></p>
       <!-- 3.6-correct:begin -->
-      <p class="mgr-warn" id="md-alerts" role="status" hidden></p>
+      <p class="notice-warn" id="md-alerts" role="status" hidden></p>
       <!-- 3.6-correct:end -->
       <p class="form-err" id="md-retry-msg" role="alert" hidden>不確定是否已儲存，請按重試（不會重複）</p>
       <section class="sec">
@@ -436,7 +436,7 @@
         <p class="mc-arrow" id="mcf-arrow"></p>
         <div class="mc-name mono" id="mcf-target"></div>
       </section>
-      <p class="mc-warn" id="mcf-warn" role="status" hidden></p>
+      <p class="notice-warn" id="mcf-warn" role="status" hidden></p>
       <section class="sec mc-impact" id="mcf-impact">
         <p class="mc-head" id="mcf-head"></p>
         <ul class="mc-groups" id="mcf-groups"></ul>
@@ -545,7 +545,7 @@
   <div class="switch-in">
     <p class="switch-msg" id="mgr-panel-msg" tabindex="-1"></p>
     <ul class="mgr-diff" id="mgr-panel-lines"></ul>
-    <p class="mgr-warn" id="mgr-panel-warn" role="alert" hidden></p>
+    <p class="notice-warn" id="mgr-panel-warn" role="alert" hidden></p>
     <p class="mgr-panel-sub" id="mgr-panel-sub"></p>
     <p class="mgr-panel-retry" id="mgr-panel-retry" role="alert" hidden>不確定是否已儲存，請按重試（不會重複）</p>
     <button type="button" class="switch-btn" id="btn-mgr-panel-ok"></button>
@@ -556,6 +556,6 @@
 <script src="config.js?v=822a4af2a1"></script>
 <script src="logic.js?v=28c615c76c"></script>
 <script src="core.js?v=080b4e8906"></script>
-<script src="app.js?v=70884a1590"></script>
+<script src="app.js?v=89fc782ebd"></script>
 </body>
 </html>

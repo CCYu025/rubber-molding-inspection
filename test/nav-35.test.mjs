@@ -270,8 +270,8 @@ test('C4 成功後留在詳細頁：app.js 不再於成功後回清單；stale �
   assert.ok(!/kind === 'ok'[\s\S]{0,900}closePanelByCode\(leaveDetailByCode\)/.test(app));
   assert.match(app, /closePanelByCode\(function \(\) \{ handleStale\(m, payload\.product\); \}\)/);
   assert.match(app, /function showDetailAfterSuccess[\s\S]*Object\.assign\(m, Core\.detailStateAfterSuccess\(r\)\)[\s\S]*renderMgr\(\)[\s\S]*if \(reload\)/);
-  assert.match(css, /\.md-cur-box\.fresh \{ border: 4px solid #3A3E43/);
-  assert.match(css, /\.mgr-row\.fresh \{ box-shadow: inset 0 0 0 4px #3A3E43/);
+  assert.match(css, /\.md-cur-box\.fresh \{ border: 4px solid var\(--bar\)/);
+  assert.match(css, /\.mgr-row\.fresh \{ box-shadow: inset 0 0 0 4px var\(--bar\)/);
 });
 
 // ---------- 部署後檢查（scripts/check-deploy.mjs） ----------
