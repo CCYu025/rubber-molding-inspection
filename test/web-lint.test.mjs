@@ -469,7 +469,7 @@ test('3.3 style.css：切換、進入填寫、面板按鈕的觸控區至少 44p
   const css = read('style.css');
   assert.match(css, /\.hdr-switch\s*\{[^}]*min-height:\s*(4[4-9]|[5-9]\d)px/);
   assert.match(css, /\.switch-btn\s*\{[^}]*min-height:\s*(4[4-9]|[5-9]\d)px/);
-  assert.match(css, /\.btn-login\s*\{[^}]*min-height:\s*(4[4-9]|[5-9]\d|\d{3})px/);
+  assert.match(css, /\.btn-primary\s*\{[^}]*min-height:\s*(4[4-9]|[5-9]\d|\d{3})px/);
   assert.match(css, /\.ctl-login\s*\{[^}]*height:\s*(4[4-9]|[5-9]\d)px/);
   assert.match(css, /\.hdr-user-name\s*\{[^}]*font-size:\s*(2\d|[3-9]\d)px;\s*font-weight:\s*700/);
 });
