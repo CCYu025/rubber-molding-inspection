@@ -49,7 +49,7 @@
 
 ## 3. 字型與字級
 
-- 內文字型 `system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif`。數字、模號、機台號用等寬字 `ui-monospace, Consolas, monospace`。不從網路載入字型。
+- 內文字型 `system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif`。等寬字 `ui-monospace, Consolas, monospace` 只用在數字、時間、模號、機台號與紀錄 ID。中文一律用內文字型。不從網路載入字型。
 - 通用元件的字級如下。新畫面只能用這幾級。填寫頁的量測元件和既有的專用元件不在此限，也不做自動檢查。
 
 | 用途 | 字級 | 元件 |
@@ -162,7 +162,7 @@
   - 第一行用粗體放最重要的三項（例如時間、機台、模號），第二行放狀態標記。
   - 可以展開的分組用 `.mgr-toggle`。
   - 剛更新的列加 `.fresh`，以 4px `--bar` 內框表示。
-- **明細**：以完成畫面的 `.summary` 表為準：左欄放欄位名稱（寬 34%，15px 次文字），右欄放值，列與列之間用 1px `--sec-line` 分隔。
+- **明細**：以完成畫面的 `.summary` 表為準：左欄放欄位名稱（寬 34%，15px 次文字），右欄放值，列與列之間用 1px `--sec-line` 分隔。查閱明細加上 `.summary-text`，依第 3 節為個別值標記 `.mono`。
 - **狀態標記**：OK 用一般文字。`.mark` 是行內標記的骨架。清單上人選的 NG 用 `.mark.mark-ng`，以 4px `--ng` 內框標出 NG 字樣；明細的 NG 判定格用 `.summary td.ng`。系統判定超出規格用 `.mark.mark-warn`，以 `--warn-bg` 為底、`--warn` 為框、`--warn-text` 為字，明細的標記接在越界數值後方。
 
 ## 7. 導覽與返回
@@ -180,7 +180,7 @@
 - 返回鈕一律呼叫 `history.back()`，和系統返回手勢走同一段程式，所以結果一定相同。0.6 秒內連點兩次只算一次。
 - **跨頁返回**（從填寫頁進到 `view.html`）：
   - 入口連結由程式帶上機台參數，例如 `view.html?m=61`。
-  - 點入口時，在 `sessionStorage` 寫一個「從填寫頁進來」的記號。
+  - 點入口時，在 `sessionStorage` 寫一個「從填寫頁進來」的毫秒時間戳記。查閱頁讀取後清除，只接受最近 60 秒內的記號。
   - 查閱頁上，有這個記號就用 `history.back()` 返回；沒有記號（例如直接開網址、從書籤或主畫面捷徑進來）就用 `location.replace('index.html?m=…')`。沒有機台參數時開 `index.html`。
 - 有沒存的修改時要離開，先在畫面內詢問「放棄修改？」。
 - 送出中、儲存中，鎖住返回鈕。

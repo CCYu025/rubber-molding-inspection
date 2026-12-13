@@ -168,7 +168,7 @@ function expand(value, vars, seen = []) {
   return value.slice(0, match.index) + expand(replacement, vars, [...seen, variable]) + expand(value.slice(end), vars, seen);
 }
 
-const newSelectors = new Set(['a.btn', '.mark', '.mark-ng', '.mark-warn']);
+const newSelectors = new Set(['a.btn', '.summary.summary-text td', '.mark', '.mark-ng', '.mark-warn']);
 const colorHex = /#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{4}|[\da-f]{3})\b/gi;
 
 function snapshot(source, isBase = false) {
@@ -197,6 +197,29 @@ function snapshot(source, isBase = false) {
 
 // 基準輸入採 4.3 變更前的 origin/main:web/style.css，測試執行時只讀本機 JSON。
 export const snapshotForBase = (source) => snapshot(source, true);
+
+test('4.3 查閱入口是整塊可按的小按鈕，文字置中並去除底線', () => {
+  const entry = attributes(pages[0]).map((attrs) => Object.fromEntries(attrs)).find(({ id }) => id === 'view-entry');
+  assert.match(pages[0], /<a\b[^>]*\bid="view-entry"/);
+  assert.equal(entry.href, 'view.html');
+  assert.deepEqual(entry.class.split(/\s+/), ['btn', 'btn-sm', 'view-entry']);
+  const rules = cssRules(css);
+  const declarations = (selector) => Object.fromEntries(rules.find((rule) => rule.selector === selector).declarations);
+  assert.equal(declarations('.btn').width, '100%');
+  assert.equal(declarations('.btn-sm')['min-height'], '56px');
+  const anchor = declarations('a.btn');
+  assert.equal(anchor.display, 'flex');
+  assert.equal(anchor['align-items'], 'center');
+  assert.equal(anchor['justify-content'], 'center');
+  assert.equal(anchor['text-decoration'], 'none');
+});
+
+test('4.3 查閱明細的預設字型沿用內文字型，填寫摘要沿用原樣式', () => {
+  assert.match(pages[1], /<table class="summary summary-text"/);
+  assert.doesNotMatch(pages[0], /summary-text/);
+  const rule = cssRules(css).find(({ selector }) => selector === '.summary.summary-text td');
+  assert.deepEqual(rule.declarations, [['font-family', 'inherit']]);
+});
 
 test('設計語言 §10.1：色碼集中在 :root，HTML 不使用 style 屬性', () => checkColors(css, pages, scripts));
 test('設計語言 §10.1 自我測試：抓出 CSS、HTML 和 JS 寫死的樣式', () => {

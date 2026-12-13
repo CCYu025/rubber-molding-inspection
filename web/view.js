@@ -10,7 +10,13 @@
   const FORMAT_ERROR = '資料格式不正確，請稍後再試';
   const DETAIL_FOOTER = ['紀錄ID', '用戶端時間'];
   const TIME_FIELDS = ['伺服器時間', '規格時間戳記', '用戶端時間'];
+  const MEMBRANE_FIELDS = RECORD_HEADERS.filter((field) => field.startsWith('防爆膜'));
+  const MONO_FIELDS = new Set([
+    ...TIME_FIELDS, ...MEMBRANE_FIELDS, '紀錄ID', '機台', '模號',
+    '上模溫度', '下模溫度1', '下模溫度2', '下模溫度3', '厚度最小值', '厚度最大值', '厚度下限', '厚度上限'
+  ]);
   const FROM_INDEX = 'viewFromIndex';
+  const FROM_INDEX_MAX_AGE_MS = 60_000;
   const BACK_GUARD_MS = 600;
   const REFRESH_TOAST_MS = 4000;
 
@@ -76,12 +82,13 @@
 
   function rememberEntry() {
     try {
-      if (session?.getItem(FROM_INDEX) === '1') {
-        const state = { fromIndex: true };
-        if (history.state?.view === 'detail') state.view = 'detail';
-        history.replaceState(state, '');
-        session.removeItem(FROM_INDEX);
-      }
+      const mark = session?.getItem(FROM_INDEX);
+      if (mark == null) return;
+      session.removeItem(FROM_INDEX);
+      const timestamp = Number(mark);
+      const age = Date.now() - timestamp;
+      if (!Number.isSafeInteger(timestamp) || String(timestamp) !== mark || age < 0 || age > FROM_INDEX_MAX_AGE_MS) return;
+      history.replaceState({ ...history.state, fromIndex: true }, '');
     } catch { /* 儲存空間可能停用，仍可依機台返回。 */ }
   }
 
@@ -366,9 +373,12 @@
     const button = el('button', 'mgr-row');
     button.type = 'button';
     const labels = el('span', 'view-row');
-    const headline = el('strong', 'mono', displayValue('伺服器時間', row['伺服器時間']));
+    const headline = el('strong');
+    headline.append(el('span', 'mono', displayValue('伺服器時間', row['伺服器時間'])));
     for (const field of ['機台', '模號']) {
-      headline.append(el('span', '', `・${field} ${displayValue(field, row[field])}`));
+      const label = el('span', '', `・${field} `);
+      label.append(el('span', 'mono', displayValue(field, row[field])));
+      headline.append(label);
     }
     const meta = el('span', 'view-row-meta');
     for (const field of ['品名', '檢驗類別', '檢查人員']) {
@@ -397,21 +407,25 @@
     rows.replaceChildren();
     footer.replaceChildren();
     const flags = Core.outOfSpec(row);
-    const membranes = RECORD_HEADERS.filter((field) => field.startsWith('防爆膜'));
-    const hasMembrane = membranes.some((field) => !Core.isBlank(row[field]));
+    const hasMembrane = MEMBRANE_FIELDS.some((field) => !Core.isBlank(row[field]));
     for (const field of RECORD_HEADERS) {
-      if (!hasMembrane && membranes.includes(field)) continue;
+      if (!hasMembrane && MEMBRANE_FIELDS.includes(field)) continue;
       if (DETAIL_FOOTER.includes(field)) continue;
       const label = el('th', '', field);
       label.scope = 'row';
-      const value = el('td', field === '判定' && row[field] === 'NG' ? 'ng' : '', displayValue(field, row[field]));
+      const value = el('td', field === '判定' && row[field] === 'NG' ? 'ng' : '');
+      const text = displayValue(field, row[field]);
+      if (MONO_FIELDS.has(field)) value.append(el('span', 'mono', text));
+      else value.textContent = text;
       if (flags.includes(field)) value.append(el('span', 'mark mark-warn', '超出規格'));
       const line = el('tr');
       line.append(label, value);
       rows.append(line);
     }
     for (const field of DETAIL_FOOTER) {
-      footer.append(el('p', 'hint', `${field}：${displayValue(field, row[field])}`));
+      const item = el('p', 'hint', `${field}：`);
+      item.append(el('span', 'mono', displayValue(field, row[field])));
+      footer.append(item);
     }
     $('detail-content').hidden = false;
   }

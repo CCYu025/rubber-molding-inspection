@@ -5,9 +5,9 @@
  * 安裝時以 cache: 'reload' 抓檔；網路優先時以 no-cache 向伺服器驗證；離線後援只有導覽請求忽略查詢字串。
  * 啟用時會刪掉舊版快取。
  */
-var VERSION = 'de891cfcc0';
+var VERSION = 'fcd79fe752';
 var CACHE = 'rmi-shell-' + VERSION;
-var SHELL = ['./', 'index.html', 'view.html', 'style.css?v=52edb85816', 'config.js?v=822a4af2a1', 'logic.js?v=28c615c76c', 'core.js?v=080b4e8906', 'app.js?v=c8517056bf', 'view-core.js?v=d7c9cef882', 'view.js?v=778c70a848'];
+var SHELL = ['./', 'index.html', 'view.html', 'style.css?v=d45f0f6adf', 'config.js?v=822a4af2a1', 'logic.js?v=28c615c76c', 'core.js?v=080b4e8906', 'app.js?v=89fc782ebd', 'view-core.js?v=d7c9cef882', 'view.js?v=7b29a9c573'];
 var NETWORK_WAIT_MS = 4000;
 
 self.addEventListener('install', function (event) {
