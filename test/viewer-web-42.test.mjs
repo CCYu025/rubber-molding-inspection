@@ -14,6 +14,7 @@ const PASS = { token: 'sample-viewer-pass', expiresAt: '2026-12-13T00:00:00Z' };
 const KEY = 'rmi:viewer-token';
 const SAMPLE_RECORD = 'sample-record';
 const SAMPLE_PASSWORD = 'sample-form-input';
+const FIRST_PAGE = { filter: { dateFrom: '2026-12-06', dateTo: '2026-12-12' }, limit: 30 };
 const NETWORK_ERROR = '連不上，請確認網路後再試';
 const FORMAT_ERROR = '資料格式不正確，請稍後再試';
 const AUTH = { ok: false, code: 'AUTH', error: '通行證無效' };
@@ -69,7 +70,7 @@ class Element {
   }
 }
 
-function viewHarness({ respond = () => page(), local = fakeStorage(), session = fakeStorage(),
+function viewHarness({ respond = () => page(), warm = async () => undefined, local = fakeStorage(), session = fakeStorage(),
   viewerUrl = 'https://viewer.test/exec', online = true, initialDetail = false, initialState = null, search = '' } = {}) {
   const elements = new Map();
   for (const match of html.matchAll(/<(\w+)\b([^>]*\bid="view-([^"]+)"[^>]*)>/g)) {
@@ -92,6 +93,7 @@ function viewHarness({ respond = () => page(), local = fakeStorage(), session = 
   get('login').reportValidity = () => get('password').value !== '';
 
   const requests = [];
+  const warmups = [];
   const events = new Map();
   const registrations = [];
   const location = new URL('https://viewer.test/app/view.html' + search);
@@ -145,6 +147,11 @@ function viewHarness({ respond = () => page(), local = fakeStorage(), session = 
     setTimeout(fn, ms) { timers.set(++timerId, { fn, when: now + ms }); return timerId; },
     clearTimeout: (id) => timers.delete(id),
     async fetch(url, options) {
+      if (options.method !== 'POST') {
+        const request = { url, options };
+        warmups.push(request);
+        return warm(request);
+      }
       const request = { url, options, body: JSON.parse(options.body) };
       requests.push(request);
       const result = await respond(request, requests.length);
@@ -157,7 +164,7 @@ function viewHarness({ respond = () => page(), local = fakeStorage(), session = 
   vm.runInContext(read('view-core.js'), context);
   vm.runInContext(read('view.js'), context);
   return {
-    get, history, location, entries, advance, requests, registrations, local, session,
+    get, history, location, entries, advance, requests, warmups, registrations, local, session,
     rowButton: (i = 0) => get('rows').children[i].children[0],
     setOnline(connected) {
       context.navigator.onLine = connected;
@@ -223,9 +230,9 @@ for (const tz of ['UTC', 'America/Los_Angeles']) {
 
 test('W8 篩選內文省略預設欄、trim 搜尋並限制長度', () => {
   const empty = { days: 'all', machine: '', category: '', ngOnly: false, q: '　 ' };
-  assert.deepEqual(Core.listRequest(PASS.token, empty, null, NOW), { action: 'list', token: PASS.token, filter: {} });
+  assert.deepEqual(Core.listRequest(PASS.token, empty, null, NOW), { action: 'list', token: PASS.token, filter: {}, limit: 30 });
   assert.deepEqual(Core.listRequest(PASS.token, { ...empty, days: '7', machine: 'H2', category: '巡檢', ngOnly: true, q: ' ' + '模'.repeat(51) }, 'older', NOW), {
-    action: 'list', token: PASS.token, filter: { dateFrom: '2026-12-06', dateTo: '2026-12-12', machine: 'H2', category: '巡檢', ngOnly: true, q: '模'.repeat(50) }, cursor: 'older',
+    action: 'list', token: PASS.token, filter: { dateFrom: '2026-12-06', dateTo: '2026-12-12', machine: 'H2', category: '巡檢', ngOnly: true, q: '模'.repeat(50) }, limit: 30, cursor: 'older',
   });
 });
 
@@ -241,7 +248,7 @@ test('L2.2／L2.9 登入只存通行證與到期，未記住使用 sessionStorag
     other.setItem(KEY, JSON.stringify({ ...PASS, token: 'old-pass' }));
     await app.login(remember);
     assert.deepEqual(app.requests.map(({ body }) => body.action), ['login', 'list']);
-    assert.deepEqual(app.requests[0].body, { action: 'login', password: SAMPLE_PASSWORD, remember });
+    assert.deepEqual(app.requests[0].body, { action: 'login', password: SAMPLE_PASSWORD, remember, list: FIRST_PAGE });
     assert.deepEqual([...target.data], [[KEY, JSON.stringify(PASS)]]);
     assert.deepEqual([...other.data], []);
     assert.equal(app.get('password').value, '');
@@ -263,6 +270,120 @@ test('L2.2／L2.9 登入只存通行證與到期，未記住使用 sessionStorag
     assert.equal(app.get('rows').children.length, 0);
     assert.equal(app.requests.length, 2);
   }
+});
+
+test('4.4 登入直接顯示附帶首頁及中繼資料，並用原有游標與篩選處理續頁及 reset', async () => {
+  const app = viewHarness({ respond: ({ body }) => {
+    if (body.action === 'login') return { ok: true, ...PASS, list: page([row({ 模號: '首頁' })], 'older') };
+    if (body.cursor === 'older') return page([row({ 模號: '續頁' })], 'reset-cursor');
+    if (body.cursor === 'reset-cursor') return page([], null, { reset: true });
+    return page([row({ 模號: '重整首頁' })]);
+  } });
+  await app.login();
+  assert.deepEqual(app.requests.map(({ body }) => body.action), ['login']);
+  assert.deepEqual(app.requests[0].body.list, FIRST_PAGE);
+  assert.equal(app.get('rows').children.length, 1);
+  assert.match(app.get('rows').textContent, /首頁/);
+  assert.equal(app.get('summary').textContent, app.get('date').selectedOptions[0].textContent + '・全部機台');
+  assert.equal(app.get('sync').textContent, '資料更新：12/12 00:30');
+  assert.equal(app.get('count').textContent, '共 4 筆');
+  assert.equal(app.get('stale').hidden, false);
+  assert.equal(app.get('list-status').hidden, true);
+  assert.equal(app.get('more').hidden, false);
+  assert.equal(app.get('more').disabled, false);
+
+  app.get('more').click();
+  await letRequestsFinish();
+  const first = { action: 'list', token: PASS.token, ...FIRST_PAGE };
+  assert.deepEqual(app.requests[1].body, { ...first, cursor: 'older' });
+  assert.equal(app.get('rows').children.length, 2);
+  assert.match(app.get('rows').textContent, /首頁.*續頁/);
+  app.get('more').click();
+  await letRequestsFinish();
+  assert.deepEqual(app.requests.slice(2).map(({ body }) => body), [{ ...first, cursor: 'reset-cursor' }, first]);
+  assert.equal(app.get('rows').children.length, 1);
+  assert.match(app.get('rows').textContent, /重整首頁/);
+  assert.equal(app.get('refresh').hidden, false);
+  assert.equal(app.get('more').hidden, true);
+});
+
+for (const [label, listField] of [
+  ['舊後端省略附帶清單', {}],
+  ['附帶清單失敗', { list: { ok: false, error: '附帶查詢失敗', rows: [row({ 模號: '不得顯示' })] } }],
+  ['附帶清單格式錯誤', { list: page([row({ 模號: '不得顯示' })], 123) }],
+]) {
+  test('4.4 ' + label + '時以相同條件補抓一次，只顯示補抓結果', async () => {
+    let finishList;
+    const app = viewHarness({ respond: ({ body }) => {
+      if (body.action === 'login') return { ok: true, ...PASS, ...listField };
+      return new Promise((resolve) => { finishList = resolve; });
+    } });
+    await app.login();
+    assert.deepEqual(app.requests.map(({ body }) => body.action), ['login', 'list']);
+    assert.deepEqual(app.requests[0].body.list, FIRST_PAGE);
+    assert.deepEqual(app.requests[1].body, { action: 'list', token: PASS.token, ...FIRST_PAGE });
+    assert.equal(app.get('list-status').textContent, '讀取中');
+    assert.equal(app.get('rows').children.length, 0);
+    finishList(page([row({ 模號: '補抓結果' })]));
+    await letRequestsFinish();
+    assert.equal(app.get('rows').children.length, 1);
+    assert.match(app.get('rows').textContent, /補抓結果/);
+    assert.equal(app.get('list-status').hidden, true);
+    assert.equal(app.requests.length, 2);
+  });
+}
+
+test('4.4 登入畫面最多暖機一次，GET 不帶任何憑證或查詢參數且不讀回應', async () => {
+  let reads = 0;
+  const app = viewHarness({ respond: loginThenList, search: '?m=H2', warm: async () => ({
+    get ok() { reads++; return true; },
+    json() { reads++; },
+    text() { reads++; },
+  }) });
+  assert.equal(app.get('login').hidden, false);
+  assert.equal(app.requests.length, 0);
+  assert.equal(app.warmups.length, 1);
+  const { url, options } = app.warmups[0];
+  assert.equal(url, 'https://viewer.test/exec');
+  assert.deepEqual({ ...options }, { method: 'GET', credentials: 'omit', cache: 'no-store', mode: 'no-cors' });
+  await app.login(true);
+  app.get('logout').click();
+  await app.login();
+  assert.equal(app.get('list').hidden, false);
+  assert.equal(app.warmups.length, 1);
+  assert.equal(reads, 0);
+});
+
+test('4.4 離線、未開放或有有效通行證直接進清單時均不暖機', async () => {
+  const offline = viewHarness({ online: false });
+  assert.equal(offline.get('login').hidden, false);
+  assert.equal(offline.warmups.length, 0);
+  assert.equal(viewHarness({ viewerUrl: '' }).warmups.length, 0);
+  for (const store of ['local', 'session']) {
+    const app = viewHarness({ [store]: fakeStorage({ [KEY]: JSON.stringify(PASS) }) });
+    await letRequestsFinish();
+    assert.equal(app.warmups.length, 0);
+    assert.equal(app.get('list').hidden, false);
+    assert.deepEqual(app.requests.map(({ body }) => body.action), ['list']);
+  }
+});
+
+test('4.4 暖機未完成或拒絕時，照常登入且不改按鈕與錯誤訊息', async () => {
+  let failWarmup;
+  const app = viewHarness({
+    warm: () => new Promise((resolve, reject) => { failWarmup = reject; }),
+    respond: loginThenList,
+  });
+  assert.equal(app.get('login-submit').disabled, false);
+  assert.equal(app.get('login-error').hidden, true);
+  await app.login();
+  assert.equal(app.get('list').hidden, false);
+  failWarmup(new Error('範例暖機錯誤'));
+  await letRequestsFinish();
+  assert.equal(app.get('login-submit').disabled, false);
+  assert.equal(app.get('login-error').hidden, true);
+  app.get('logout').click();
+  assert.equal(app.warmups.length, 1);
 });
 
 test('L2.2 過期或壞通行證不會使用，啟動時會清除', () => {

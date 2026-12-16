@@ -26,6 +26,7 @@
   let navigation;
   let backGuardUntil = 0;
   let loginBusy = false;
+  let viewerWarmed = false;
   let throttleUntil = 0;
   let throttleTimer;
   let listSequence = 0;
@@ -74,6 +75,15 @@
   function show(screen, row) {
     for (const id of ['closed', 'login', 'list', 'detail']) $(id).hidden = id !== screen;
     setNavigation(screen, row);
+    if (screen === 'login') warmViewer();
+  }
+
+  async function warmViewer() {
+    if (viewerWarmed || navigator.onLine === false) return;
+    viewerWarmed = true;
+    try {
+      await fetch(config.viewerUrl, { method: 'GET', credentials: 'omit', cache: 'no-store', mode: 'no-cors' });
+    } catch { /* 暖機失敗不影響登入。 */ }
   }
 
   function updateOffline() {
@@ -200,14 +210,18 @@
     loginBusy = true;
     updateThrottle();
     $('login-retry').hidden = true;
-    const result = await send({ action: 'login', password: $('password').value, remember });
+    resetFilters();
+    const criteria = filters();
+    const firstPage = Core.listRequest(undefined, criteria, null);
+    const { filter, limit } = firstPage;
+    const result = await send({ action: 'login', password: $('password').value, remember, list: { filter, limit } });
     loginBusy = false;
     if (result) $('password').value = '';
     if (result?.ok) {
       Core.saveToken(local, session, result, remember);
       pass = { token: result.token, expiresAt: result.expiresAt };
       show('list');
-      resetFilters();
+      showFirstPage(criteria, { ...firstPage, token: pass.token }, result.list);
     } else if (result?.retryAfterSec > 0) {
       clearTimeout(throttleTimer);
       throttleUntil = Date.now() + result.retryAfterSec * 1000;
@@ -245,7 +259,6 @@
     $('query').value = '';
     committedQuery = '';
     composing = false;
-    startList();
   }
 
   function setListBusy(busy) {
@@ -275,17 +288,21 @@
   }
 
   function startList() {
-    cancelSearch();
     if (!pass) return;
     const criteria = filters();
+    return showFirstPage(criteria, Core.listRequest(pass.token, criteria, null));
+  }
+
+  function showFirstPage(criteria, body, initialPage) {
+    cancelSearch();
     const summary = [$('date').selectedOptions[0].textContent, criteria.machine || '全部機台'];
     if (criteria.category) summary.push(criteria.category);
     if (criteria.ngOnly) summary.push('只看 NG');
     if (criteria.q) summary.push(criteria.q);
     $('summary').textContent = summary.join('・');
     hideRefresh();
-    listBody = Core.listRequest(pass.token, criteria, null);
-    return loadList(null);
+    listBody = body;
+    return loadList(null, false, initialPage);
   }
 
   function renderMeta(meta) {
@@ -312,7 +329,7 @@
       (nextCursor === null || typeof nextCursor === 'string');
   }
 
-  async function loadList(cursor, refreshed = false) {
+  async function loadList(cursor, refreshed = false, initialPage) {
     const sequence = ++listSequence;
     const isCurrent = () => sequence === listSequence;
     const retry = () => loadList(cursor, refreshed);
@@ -325,16 +342,22 @@
       $('rows').hidden = true;
     }
     listRetry = null;
-    setListBusy(true);
     try {
-      const { current, result } = await authorized(body, isCurrent);
-      if (!current) return;
-      if (!result?.ok) {
-        status('list-status', result ? result.error : NETWORK_ERROR, true);
-        if (!result) listRetry = retry;
+      let result = initialPage;
+      if (result?.ok !== true || !validListPage(result)) {
+        setListBusy(true);
+        const response = await authorized(body, isCurrent);
+        if (!response.current) return;
+        result = response.result;
+        if (!result?.ok) {
+          status('list-status', result ? result.error : NETWORK_ERROR, true);
+          if (!result) listRetry = retry;
+          return;
+        }
+        if (!validListPage(result)) throw new TypeError(FORMAT_ERROR);
+      } else if (!hasCurrentPass()) {
         return;
       }
-      if (!validListPage(result)) throw new TypeError(FORMAT_ERROR);
       if (result.reset === true && cursor !== null) return loadList(null, true);
 
       const rows = result.rows.map(listRow);
@@ -481,6 +504,7 @@
   updateOffline();
   window.addEventListener('popstate', (event) => {
     leavingDetail = false;
+    if (loginBusy) return;
     if (event.state?.view === 'detail') {
       if (pass && detail) showDetail();
       else leaveDetail();
@@ -507,7 +531,10 @@
     startList();
   });
   $('detail-retry').addEventListener('click', () => showDetail(true));
-  $('clear').addEventListener('click', resetFilters);
+  $('clear').addEventListener('click', () => {
+    resetFilters();
+    startList();
+  });
   $('list-retry').addEventListener('click', () => listRetry?.());
   $('more').addEventListener('click', () => {
     if (!listBusy && nextCursor !== null) loadList(nextCursor);

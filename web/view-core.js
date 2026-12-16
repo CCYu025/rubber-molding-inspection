@@ -79,7 +79,7 @@
     if (ngOnly) filter.ngOnly = true;
     const query = searchText(q);
     if (query) filter.q = query;
-    const body = { action: 'list', token, filter };
+    const body = { action: 'list', token, filter, limit: 30 };
     if (cursor !== null) body.cursor = cursor;
     return body;
   }
