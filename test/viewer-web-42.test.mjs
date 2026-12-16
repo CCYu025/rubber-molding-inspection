@@ -307,6 +307,57 @@ test('4.4 登入直接顯示附帶首頁及中繼資料，並用原有游標與�
   assert.equal(app.get('more').hidden, true);
 });
 
+test('4.4 F17 登出後留下非預設篩選，再登入時請求與畫面皆回到預設', async () => {
+  const app = loggedIn({ respond: ({ body }) =>
+    body.action === 'login' ? { ok: true, ...PASS, list: page([row()]) } : page([row()]),
+  });
+  await letRequestsFinish();
+  const machine = app.get('machine');
+  const staleOption = machine.children.find(option => option.value === 'H2');
+  app.get('logout').click();
+  assert.equal(app.get('login').hidden, false);
+  machine.append(staleOption);
+  machine.value = 'H2';
+  app.get('date').value = 'all';
+  app.get('category').value = '首模';
+  app.get('ng').click();
+  app.get('query').value = 'M1';
+  assert.equal(app.get('ng').getAttribute('aria-checked'), 'true');
+
+  await app.login();
+  assert.deepEqual(app.requests.map(({ body }) => body.action), ['list', 'login']);
+  assert.deepEqual(app.requests[1].body.list.filter, FIRST_PAGE.filter);
+  assert.equal(app.get('list').hidden, false);
+  assert.equal(app.get('date').value, '7');
+  assert.equal(machine.value, '');
+  assert.equal(app.get('category').value, '');
+  assert.equal(app.get('ng').getAttribute('aria-checked'), 'false');
+  assert.equal(app.get('query').value, '');
+  assert.equal(app.get('summary').textContent, '近 7 天・全部機台');
+});
+
+test('4.4 F5 登入回應到達時通行證已過期，回登入畫面且不顯示附帶清單', async () => {
+  let finishLogin;
+  const app = viewHarness({ respond: () => new Promise((resolve) => { finishLogin = resolve; }) });
+  const login = app.login(true);
+  const expiresAt = new Date(NOW + 1000).toISOString();
+  app.advance(1001);
+  finishLogin({ ok: true, ...PASS, expiresAt, list: page([row()], 'older') });
+  await login;
+
+  assert.deepEqual(app.requests.map(({ body }) => body.action), ['login']);
+  assert.equal(app.get('list').hidden, true);
+  assert.equal(app.get('rows').hidden, true);
+  assert.equal(app.get('rows').children.length, 0);
+  assert.equal(app.get('meta').hidden, true);
+  assert.equal(app.get('login').hidden, false);
+  assert.equal(app.get('login-error').hidden, false);
+  assert.equal(app.get('login-error').textContent, '請重新輸入查閱密碼');
+  assert.equal(app.get('login-submit').disabled, false);
+  assert.equal(app.local.getItem(KEY), null);
+  assert.equal(app.session.getItem(KEY), null);
+});
+
 for (const [label, listField] of [
   ['舊後端省略附帶清單', {}],
   ['附帶清單失敗', { list: { ok: false, error: '附帶查詢失敗', rows: [row({ 模號: '不得顯示' })] } }],
@@ -964,6 +1015,34 @@ test('4.3 只在登入請求期間鎖定返回鈕，清單與明細讀取中仍�
   finishList({ ok: true, row: row() });
   await letRequestsFinish();
   assert.equal(app.get('list').hidden, false);
+});
+
+test('4.4 F16 登入等待期間，popstate 不切換畫面或改動瀏覽器歷史', async () => {
+  let finishLogin;
+  const app = loggedIn({ respond: ({ body }) => {
+    if (body.action === 'login') return new Promise((resolve) => { finishLogin = resolve; });
+    return page([row()]);
+  } });
+  await letRequestsFinish();
+  app.rowButton().click();
+  assert.equal(app.get('detail').hidden, false);
+  const detailState = app.history.state;
+  app.history.back();
+  app.get('logout').click();
+
+  const login = app.login();
+  assert.equal(app.get('login-submit').disabled, true);
+  const entries = JSON.stringify(app.entries);
+  app.history.forward();
+  assert.equal(app.history.state, detailState);
+  assert.equal(JSON.stringify(app.entries), entries);
+  assert.equal(app.location.pathname, '/app/view.html');
+  assert.equal(app.get('login').hidden, false);
+  assert.equal(app.get('list').hidden, true);
+  assert.equal(app.get('detail').hidden, true);
+
+  finishLogin({ ok: false, error: '測試登入失敗' });
+  await login;
 });
 
 test('4.3 清單與明細用共用樣式，詳情導覽列取該筆日期時間', async () => {

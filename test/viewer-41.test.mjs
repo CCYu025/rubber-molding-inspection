@@ -353,6 +353,15 @@ test('4.4 登入的 list 結構不合法時忽略整個欄位', () => {
   assert.deepEqual(recordReads(env), []);
 });
 
+test('4.4 M9 登入附帶的 limit 為 1.5 時忽略整個 list', () => {
+  const env = makeEnv({ setup: true });
+  const result = env.post({ action: 'login', password: env.password, list: { ...firstPage, limit: 1.5 } });
+  assert.deepEqual(result, env.login(env.password));
+  assert.equal(result.ok, true);
+  assert.equal(Object.hasOwn(result, 'list'), false);
+  assert.deepEqual(recordReads(env), []);
+});
+
 test('4.4 清單回查詢錯誤或讀取拋例外時，登入照常發通行證', () => {
   const env = makeEnv({ setup: true });
   const expected = env.login(env.password);
@@ -365,6 +374,14 @@ test('4.4 清單回查詢錯誤或讀取拋例外時，登入照常發通行證'
   assert.ok(recordReads(env).length > 0);
   env.records.rows[0] = headers;
   assert.equal(list(env, expected.token, firstPage).ok, true);
+});
+
+test('4.4 M5 附帶清單失敗時只回 ok:false 與 error', () => {
+  const env = makeEnv({ setup: true });
+  env.ctx.viewerList_ = () => ({ ...queryError, code: 'SAMPLE', rows: [] });
+  const result = env.post({ action: 'login', password: env.password, list: firstPage });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.list, queryError);
 });
 
 test('4.4 密碼錯誤、節流、尚未設定密碼或鎖忙碌時，帶 list 仍維持原回應且不讀紀錄', () => {
@@ -401,6 +418,17 @@ test('4.4 附帶首頁解鎖後才讀取，等同預設查詢，支援續頁和�
   const reset = list(env, result.token, next);
   assert.equal(reset.reset, true);
   assert.equal(ids(reset).at(-1), idOf(35));
+});
+
+test('4.4 M13 有超過 5 筆符合時，limit 5 附帶 5 筆及續頁游標', () => {
+  const rows = [headers, ...Array.from({ length: 7 }, (_, i) => record(i + 1))];
+  const env = makeEnv({ setup: true, rows });
+  const result = env.post({ action: 'login', password: env.password, list: { ...firstPage, limit: 5 } });
+  assert.equal(result.ok, true);
+  assert.equal(result.list.ok, true);
+  assert.deepEqual(ids(result.list), ['7', '6', '5', '4', '3']);
+  assert.equal(typeof result.list.nextCursor, 'string');
+  assert.ok(result.list.nextCursor.length > 0);
 });
 
 test('4.4 發證後、讀清單前換密碼，登入成功但附帶清單略過且舊證失效', () => {
