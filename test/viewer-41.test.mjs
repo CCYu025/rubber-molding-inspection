@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createHmac, pbkdf2Sync, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 import inspection from '../shared/logic.js';
+import Core from '../web/view-core.js';
 import { buildViewerLogicGs } from '../scripts/build-gas.mjs';
 import { FakeSheet, FakeSpreadsheet, createFakeGlobals } from './fakes/google.mjs';
 
@@ -252,6 +253,12 @@ const authError = { ok: false, error: '請重新輸入查閱密碼', code: 'AUTH
 const queryError = { ok: false, error: '查詢條件不正確' };
 const badPassword = { ok: false, error: '密碼不對，請再試一次' };
 const limitError = { ok: false, error: '嘗試太多次，請 1 分鐘後再試', retryAfterSec: 600 };
+const { filter, limit } = Core.listRequest(undefined, { days: '7', q: '' }, null, start);
+const firstPage = { filter, limit };
+
+function recordReads(env) {
+  return env.log.guard.events.filter(event => event.sheet === '檢查紀錄');
+}
 
 function signedPayload(payload, key) {
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
@@ -319,10 +326,158 @@ test('標記缺失或錯誤時全部 API 與選單拒絕，無法取得綁定副
 test('服務例外只回中文固定訊息且不記錄或回傳密碼、通行證', () => {
   const env = makeEnv({ setup: true });
   const { token } = env.login(env.password);
+  env.log.messages.length = 0;
   env.globals.SpreadsheetApp.getActiveSpreadsheet = () => { throw new Error(token + env.password); };
   assert.deepEqual(env.post({ action: 'meta', token }), { ok: false, error: '系統忙碌，請稍後再試' });
   assert.deepEqual(env.log.errors, []);
   assert.deepEqual(env.log.messages, []);
+});
+
+test('4.4 舊前端省略 list 時，登入只回通行證與到期且不讀清單', () => {
+  const env = makeEnv({ setup: true });
+  const result = env.login(env.password);
+  assert.equal(result.ok, true);
+  assert.deepEqual(Object.keys(result).sort(), ['expiresAt', 'ok', 'token']);
+  assert.deepEqual(recordReads(env), []);
+  assert.equal(list(env, result.token, firstPage).ok, true);
+});
+
+test('4.4 登入的 list 結構不合法時忽略整個欄位', () => {
+  const env = makeEnv({ setup: true });
+  const expected = env.login(env.password);
+  for (const list of [null, [], true, 'first', {}, { filter: [], limit }, { filter: null, limit },
+    { filter, limit: '30' }, { filter, limit: 0 }, { filter, limit: 101 },
+    { ...firstPage, cursor: null }, { ...firstPage, cursor: 'older' }, { ...firstPage, token: expected.token }]) {
+    assert.deepEqual(env.post({ action: 'login', password: env.password, list }), expected);
+  }
+  assert.deepEqual(recordReads(env), []);
+});
+
+test('4.4 M9 登入附帶的 limit 為 1.5 時忽略整個 list', () => {
+  const env = makeEnv({ setup: true });
+  const result = env.post({ action: 'login', password: env.password, list: { ...firstPage, limit: 1.5 } });
+  assert.deepEqual(result, env.login(env.password));
+  assert.equal(result.ok, true);
+  assert.equal(Object.hasOwn(result, 'list'), false);
+  assert.deepEqual(recordReads(env), []);
+});
+
+test('4.4 清單回查詢錯誤或讀取拋例外時，登入照常發通行證', () => {
+  const env = makeEnv({ setup: true });
+  const expected = env.login(env.password);
+  const bundled = (list) => env.post({ action: 'login', password: env.password, list });
+  const invalid = { filter: { dateFrom: '2026-02-30' }, limit };
+  assert.deepEqual(bundled(invalid), { ...expected, list: queryError });
+  assert.deepEqual(recordReads(env), []);
+  env.records.rows[0] = ['錯誤欄名'];
+  assert.deepEqual(bundled(firstPage), { ...expected, list: { ok: false, error: '系統忙碌，請稍後再試' } });
+  assert.ok(recordReads(env).length > 0);
+  env.records.rows[0] = headers;
+  assert.equal(list(env, expected.token, firstPage).ok, true);
+});
+
+test('4.4 M5 附帶清單失敗時只回 ok:false 與 error', () => {
+  const env = makeEnv({ setup: true });
+  env.ctx.viewerList_ = () => ({ ...queryError, code: 'SAMPLE', rows: [] });
+  const result = env.post({ action: 'login', password: env.password, list: firstPage });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.list, queryError);
+});
+
+test('4.4 密碼錯誤、節流、尚未設定密碼或鎖忙碌時，帶 list 仍維持原回應且不讀紀錄', () => {
+  const env = makeEnv();
+  const bundled = (password) => env.post({ action: 'login', password, list: firstPage });
+  assert.deepEqual(bundled(env.password), { ok: false, error: '管理者尚未設定查閱密碼' });
+  env.setPassword(env.password);
+  env.state.lockFails = true;
+  assert.deepEqual(bundled(env.password), { ...limitError, retryAfterSec: 1 });
+  env.state.lockFails = false;
+  const wrong = freshPassword();
+  for (let i = 0; i < 10; i++) assert.deepEqual(bundled(wrong), badPassword);
+  assert.deepEqual(bundled(env.password), limitError);
+  assert.deepEqual(recordReads(env), []);
+});
+
+test('4.4 附帶首頁解鎖後才讀取，等同預設查詢，支援續頁和游標重設', () => {
+  const old = record(34, { time: new Date('2026-12-04T15:59:59Z') });
+  const env = makeEnv({ setup: true, rows: [headers, ...Array.from({ length: 33 }, (_, i) => record(i + 1)), old] });
+  env.log.guard.events.length = 0;
+  const result = env.post({ action: 'login', password: env.password, remember: true, list: firstPage });
+  assert.equal(result.ok, true);
+  assert.equal(Date.parse(result.expiresAt) - start, 7 * 24 * hour);
+  const reads = recordReads(env);
+  assert.ok(reads.length > 0);
+  assert.ok(reads.every(event => !event.locked));
+  const release = env.log.guard.events.findIndex(event => event.op === 'releaseLock');
+  assert.ok(release >= 0 && release < env.log.guard.events.indexOf(reads[0]));
+  assert.deepEqual(result.list, list(env, result.token, firstPage));
+  assert.deepEqual(ids(result.list), Array.from({ length: 30 }, (_, i) => idOf(33 - i)));
+  const next = { ...firstPage, cursor: result.list.nextCursor };
+  assert.deepEqual(ids(list(env, result.token, next)), ['3', '2', '1']);
+  env.records.rows[4] = record(35);
+  const reset = list(env, result.token, next);
+  assert.equal(reset.reset, true);
+  assert.equal(ids(reset).at(-1), idOf(35));
+});
+
+test('4.4 M13 有超過 5 筆符合時，limit 5 附帶 5 筆及續頁游標', () => {
+  const rows = [headers, ...Array.from({ length: 7 }, (_, i) => record(i + 1))];
+  const env = makeEnv({ setup: true, rows });
+  const result = env.post({ action: 'login', password: env.password, list: { ...firstPage, limit: 5 } });
+  assert.equal(result.ok, true);
+  assert.equal(result.list.ok, true);
+  assert.deepEqual(ids(result.list), ['7', '6', '5', '4', '3']);
+  assert.equal(typeof result.list.nextCursor, 'string');
+  assert.ok(result.list.nextCursor.length > 0);
+});
+
+test('4.4 發證後、讀清單前換密碼，登入成功但附帶清單略過且舊證失效', () => {
+  const env = makeEnv({ setup: true });
+  const signing = env.ctx.viewerSigning_;
+  const changedPassword = freshPassword();
+  env.ctx.viewerSigning_ = () => {
+    env.ctx.viewerSigning_ = signing;
+    env.setPassword(changedPassword);
+    return signing();
+  };
+  const result = env.post({ action: 'login', password: env.password, list: firstPage });
+  assert.equal(result.ok, true);
+  assert.deepEqual(Object.keys(result).sort(), ['expiresAt', 'ok', 'token']);
+  assert.deepEqual(recordReads(env), []);
+  assert.deepEqual(list(env, result.token, firstPage), authError);
+  assert.equal(env.post({ action: 'login', password: changedPassword, list: firstPage }).list.ok, true);
+});
+
+test('4.4 通行證驗證發生例外時仍發通行證並省略附帶清單', () => {
+  const env = makeEnv({ setup: true });
+  const expected = env.login(env.password);
+  env.ctx.viewerSigning_ = () => { throw new Error('讀取查閱簽章失敗'); };
+  assert.deepEqual(env.post({ action: 'login', password: env.password, list: firstPage }), expected);
+  assert.deepEqual(recordReads(env), []);
+});
+
+test('4.4 計時只記動作與各段毫秒，清單失敗也不記憑證或紀錄', () => {
+  const env = makeEnv({ setup: true, rows: [headers, record('sample-record-id')] });
+  const hash = env.ctx.viewerHash_;
+  env.ctx.viewerHash_ = (...args) => {
+    env.advance(240);
+    return hash(...args);
+  };
+  const lastRow = env.records.getLastRow.bind(env.records);
+  env.records.getLastRow = () => {
+    env.advance(350);
+    return lastRow();
+  };
+  const result = env.post({ action: 'login', password: env.password, list: firstPage });
+  assert.equal(result.list.ok, true);
+  assert.equal(list(env, result.token, firstPage).ok, true);
+  env.records.getLastRow = () => {
+    env.advance(400);
+    throw new Error(env.password + result.token + 'sample-record-id 測試品名');
+  };
+  assert.equal(env.post({ action: 'login', password: env.password, list: firstPage }).list.ok, false);
+  assert.deepEqual(env.log.errors, []);
+  assert.deepEqual(env.log.messages, ['login 240 350', 'list 350', 'login 240 400']);
 });
 
 test('設定前的登入、選單項目及設定分頁固定格位', () => {
@@ -451,10 +606,11 @@ test('隨機金鑰、鹽、密碼使用多組 UUID，產生的密碼只顯示一
   assert.equal(digests, 5);
   assert.equal(env.log.uuidCalls, 20);
   assert.equal(env.credentials().weak, false);
+  assert.deepEqual(env.log.messages, []);
   assert.equal(env.login(shown).ok, true);
   assert.ok(!JSON.stringify(env.settings().rows).includes(shown));
   assert.ok(!JSON.stringify(env.props).includes(shown));
-  assert.deepEqual(env.log.messages, []);
+  assert.deepEqual(env.log.messages, ['login 0 0']);
   assert.deepEqual(env.log.errors, []);
 });
 

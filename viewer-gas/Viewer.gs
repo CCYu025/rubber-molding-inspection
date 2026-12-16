@@ -54,23 +54,66 @@ function doPost(event) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       return viewerReply_(viewerFail_('請使用純文字 JSON 內文'));
     }
-    if (input.action === 'login') return viewerReply_(viewerLogin_(copy, input));
+    if (input.action === 'login') {
+      const startedAt = Date.now();
+      const result = viewerLogin_(copy, input);
+      const loginMs = Date.now() - startedAt;
+      let listMs = 0;
+      if (result.ok && viewerFirstPage_(input.list)) {
+        const listStartedAt = Date.now();
+        let authorized;
+        try {
+          authorized = viewerAuthorized_(result.token);
+        } catch { /* 無法驗證通行證時省略附帶清單。 */ }
+        if (authorized) {
+          try {
+            const { filter, limit } = input.list;
+            const page = viewerList_(copy, { filter, limit });
+            result.list = page.ok ? page : viewerFail_(page.error);
+          } catch {
+            result.list = viewerFail_(VIEWER_BUSY);
+          }
+        }
+        listMs = Date.now() - listStartedAt;
+      }
+      console.log(`login ${loginMs} ${listMs}`);
+      return viewerReply_(result);
+    }
     if (!['meta', 'list', 'detail'].includes(input.action)) {
       return viewerReply_(viewerFail_('不支援的查閱操作'));
     }
-    const signing = typeof input.token === 'string' && viewerSigning_();
-    if (!signing || !ViewerLogic.verifyToken(input.token, signing.key, signing.gen, Date.now(), viewerCodec_())) {
+    if (!viewerAuthorized_(input.token)) {
       return viewerReply_(viewerFail_('請重新輸入查閱密碼', { code: 'AUTH' }));
     }
-    if (input.action === 'meta') {
-      const meta = viewerMeta_(copy);
-      viewerRefreshDataStatus_(copy);
-      return viewerReply_({ ok: true, ...meta });
+    const readStartedAt = Date.now();
+    let result;
+    try {
+      if (input.action === 'meta') {
+        const meta = viewerMeta_(copy);
+        viewerRefreshDataStatus_(copy);
+        result = { ok: true, ...meta };
+      } else {
+        result = input.action === 'list' ? viewerList_(copy, input) : viewerDetail_(copy, input.recordId);
+      }
+    } finally {
+      console.log(`${input.action} ${Date.now() - readStartedAt}`);
     }
-    return viewerReply_(input.action === 'list' ? viewerList_(copy, input) : viewerDetail_(copy, input.recordId));
+    return viewerReply_(result);
   } catch {
     return viewerReply_(viewerFail_(VIEWER_BUSY));
   }
+}
+
+function viewerFirstPage_(input) {
+  return input && typeof input === 'object' && !Array.isArray(input) &&
+    Object.keys(input).length === 2 &&
+    input.filter && typeof input.filter === 'object' && !Array.isArray(input.filter) &&
+    Number.isInteger(input.limit) && input.limit >= 1 && input.limit <= 100;
+}
+
+function viewerAuthorized_(token) {
+  const signing = typeof token === 'string' && viewerSigning_();
+  return signing && ViewerLogic.verifyToken(token, signing.key, signing.gen, Date.now(), viewerCodec_());
 }
 
 function viewerLocked_(whenBusy, work) {
